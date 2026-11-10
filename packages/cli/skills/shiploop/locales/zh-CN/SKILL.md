@@ -54,6 +54,13 @@ export FEATURE_ID="<feature-id>"
 - 停止不确定时先查看 `execution recovery`，不要自行清理进程或锁。
 - `resume`、`retry-final`、重新执行是不同动作，先读取诊断再选择。
 
+## DAG 集成与 GitAgent 修复
+
+- Feature DAG 的依赖完成不等于代码已集成；后继 Feature 只能使用 Core 发布的固定 integration baseline 和交付 SHA。
+- GitAgent repair 只能由 Core 创建授权并由默认 Host consumer 消费。Runtime 返回 `modified` 只表示候选产生，不表示候选验证、Git 提交或后继解锁成功。
+- 候选必须经过独立验证、受控 Git 提交、`integrationResult` 发布和 successor baseline 绑定；未知停止、owner/version 漂移或资源未结算时保持阻塞，不手动删锁、改库或释放租约。
+- 模型不能自行 commit、merge、push、修改官方元数据或直接操作 SQLite；正式 Git 交付继续遵循 `auto_push` 与 Core 的审批/验收边界。
+
 ## 查询入口
 
 ```bash

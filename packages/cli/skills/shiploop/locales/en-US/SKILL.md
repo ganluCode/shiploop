@@ -45,6 +45,13 @@ Same commandId/parameters replays the receipt; changed content conflicts (idempo
 An active Run for a Feature conflicts with a new execution (execution_in_progress).
 Use receipt get, then Run/Batch queries after timeouts. Inspect execution recovery before choosing resume, retry-final or new execution; they are different operations.
 
+## DAG Integration and GitAgent Repair
+
+- Feature dependency completion is not code integration. Successor Features may start only from a Core-published integration baseline and delivery SHA.
+- GitAgent repair is authorized by Core and consumed by the default Host consumer. A Runtime result of `modified` means a candidate was produced; it does not mean candidate verification, Git commit, or successor unlock succeeded.
+- Candidates must pass independent verification, controlled Git commit, `integrationResult` publication, and successor-baseline binding. Unknown stop state, owner/version drift, or unsettled resources remain blocked; never delete locks, edit the database, or release leases manually.
+- Models must not commit, merge, push, edit official metadata, or operate SQLite directly. Formal Git delivery still follows `auto_push` and Core approval/acceptance boundaries.
+
 ```bash
 shiploop project overview "$PROJECT_ID" --data-root "$DATA_ROOT" --json
 shiploop phase list --project "$PROJECT_ID" --data-root "$DATA_ROOT" --json
