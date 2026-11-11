@@ -312,7 +312,7 @@ describe('P03-9 / F-011 finalization execution', () => {
   }, 60_000);
 
   it('受信 Node Verifier 适配器用真实命令执行 Task 重验与 Feature 全量检查', async () => {
-    const script = (key: string) => `const fs=require('node:fs');const ok=fs.readFileSync('src/a.ts','utf8').includes('changed-after-pass');console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:2,targets:['tests','lint']}));if(!ok)process.exitCode=1;`;
+    const script = (key: string) => `const fs=require('node:fs');const ok=fs.readFileSync('src/a.ts','utf8').includes('changed-after-pass');console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:2,targets:[${JSON.stringify(key)}]}));if(!ok)process.exitCode=1;`;
     const definitions = ['tests', 'lint'].map(checkKey => ({
       checkKey, scope: 'task' as const, kind: 'command' as const,
       argv: [process.execPath, '-e', script(checkKey)], cwdRef: null, environmentRef: null,

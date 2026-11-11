@@ -113,6 +113,7 @@ function rejectedEvidence(operation: string, reason: string): FinalizationVerifi
 export function createNodeFinalizationVerifier(options: NodeFinalizationVerifierOptions): FinalizationVerifier {
   const now = options.nowUtcMs ?? Date.now;
   const executor = createNodeTaskVerificationExecutor({
+    reportTargets: 'check',
     processes: options.processes,
     verification: options.verification,
     atomic: options.atomic,

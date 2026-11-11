@@ -100,7 +100,7 @@ export function assembleWorkTaskVerification(options: Dependencies & {
             || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
         });
       };
-      const executor = createNodeTaskVerificationExecutor({ atomic, verification, processes: options.processes,
+      const executor = createNodeTaskVerificationExecutor({ atomic, verification, processes: options.processes, reportTargets: 'check',
         artifacts: options.artifacts, files: options.files, stopControl: options.stopControl,
         confirmProcessIdentity: async process => { assertCurrent(); await options.confirmProcessIdentity(projectId, process); },
         resolveCwd: async ref => {

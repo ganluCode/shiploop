@@ -111,7 +111,7 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
           hostInstanceId: context.anchor.hostInstanceId, executionVersion: context.anchor.executionVersion };
         const stopVerifier = createSqliteFeatureCloseoutStopVerifier({ session, key, token,
           assertLease: value => leases.assertCurrent(value), artifacts, processes: options.processes });
-        const executor = createFeatureNodeVerificationExecutor({ atomic, verification, processes: options.processes,
+        const executor = createFeatureNodeVerificationExecutor({ atomic, verification, processes: options.processes, reportTargets: 'check',
           artifacts: options.artifacts, files: options.files, nowUtcMs: now, stopControl: options.stopControl,
           confirmProcessIdentity: process => { assertCurrent(); return options.confirmProcessIdentity(projectId, process); },
           resolveCwd: async ref => {

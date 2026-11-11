@@ -112,6 +112,8 @@ export interface NodeTaskVerificationResult {
 type NodeEvidenceCollector = ReturnType<typeof createBaselineEvidenceCollector>;
 
 export interface NodeTaskVerificationOptions {
+  /** Check-scoped protocols report their own checkKey, not every sibling check. */
+  readonly reportTargets?: 'batch' | 'check';
   readonly processes: CommandProcessPort;
   readonly verification: VerificationStore;
   readonly atomic: AtomicCommandStore;
@@ -342,7 +344,8 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
         identityConfirmed = true;
         return confirmed;
       }, signal);
-      const observed = await observeNodeCheckProtocol(handle, input.targets);
+      const observed = await observeNodeCheckProtocol(handle,
+        options.reportTargets === 'check' ? [check.checkKey] : input.targets);
       captured = await evidence.collect({ projectId: input.projectId, operationId: input.evidenceOperationId ?? input.operation, checkKey: check.checkKey,
         request, handle: observed.handle, environmentRef: check.environmentRef,
         codeIdentity: input.codeIdentity ?? codeIdentity(input.codeDigest) });
