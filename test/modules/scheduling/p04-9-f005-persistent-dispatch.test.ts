@@ -75,7 +75,7 @@ function seedDispatchRun(
         .run(...keys.map(key => row[key] as never));
     };
     insert('phases', { ...phase, id: phaseId, created_at: options.createdAt, updated_at: options.createdAt });
-    insert('features', { ...feature, id: featureId, phase_id: phaseId, created_at: options.createdAt,
+    insert('features', { ...feature, id: featureId, phase_id: phaseId, branch_name: `feat/p01/f01-scan-${featureId}`, created_at: options.createdAt,
       updated_at: options.createdAt });
     insert('execution_batches', { ...batch, id: batchId, phase_id: phaseId, feature_id: featureId,
       scope_snapshot: JSON.stringify({ ...batchScope, featureIds: [featureId] }),
@@ -184,6 +184,7 @@ describe('F-005 Work 组合根的同 Run 串行派发', () => {
         gitIdentity: { name: 'Test Owner', email: 'owner@example.test', confirmed: true } } });
     fixtures.push(fixture);
     const core = await openFakeCoreApplication({
+      workTaskVerificationFactory: null, // This fixture drives Task verification explicitly.
       dataRoot: fixture.box.dataRoot,
       capabilityCatalog: fakeCatalog(),
       nowUtcMs: () => BINDING_NOW,
@@ -369,6 +370,7 @@ describe('F-005 启动门控与关闭', () => {
     const fixture = await openBindingFixture({ confirmProjectProfile: true });
     fixtures.push(fixture);
     const core = await openFakeCoreApplication({
+      workTaskVerificationFactory: null, // Startup-only fixture, no verification consumer.
       dataRoot: fixture.box.dataRoot,
       capabilityCatalog: fakeCatalog(),
       workStartupRecoveryRequired: true,

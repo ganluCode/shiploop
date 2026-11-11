@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../ports/feature-plan.js';
 import { StorageError } from '../../ports/errors.js';
+import { isFinalizationOnlyRun } from '../../ports/finalization-execution.js';
 import { TASK_TERMINAL_EVENT_TYPE } from '../../ports/execution-store.js';
 import { FEATURE_VERIFICATION_OPERATION } from '../../ports/feature-verification.js';
 import { computeDeliveryPolicyDigest, resolveDeliveryPolicyForUse } from '../../ports/delivery-policy.js';
@@ -88,13 +89,25 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         const checkKeys = [...policy.featureChecks];
         if (checkKeys.some(ref => !policy.checkDefinitions?.some(check => check.checkKey === ref))) fail('feature_check_scope_missing');
         if (!checkKeys.length) fail('feature_check_scope_missing');
+        const historicalRunIds = new Set<string>();
+        let historical = run;
+        while (isFinalizationOnlyRun(historical)) {
+          const ref = historical.inputSnapshot.finalization as { historicalRunId?: unknown };
+          if (typeof ref.historicalRunId !== 'string' || historicalRunIds.has(ref.historicalRunId)
+            || historicalRunIds.size >= 8) fail('closeout_historical_run_invalid');
+          historical = tx.getExecutionRun(projectId, ref.historicalRunId);
+          if (historical.featureId !== run.featureId || historical.batchId !== run.batchId
+            || !['failed', 'cancelled', 'succeeded'].includes(historical.status)) fail('closeout_historical_run_invalid');
+          historicalRunIds.add(historical.id);
+        }
         const anchor = proofs.map(proof => attempts.getAttempt(projectId, proof.attemptId))
           .find(attempt => attempt.runId === runId)
           // A finalization-only Run intentionally has no coding Attempt. Reuse
           // the latest passed historical Attempt as the evidence/workspace
           // anchor; the current Run remains the control and delivery envelope.
-          ?? (run.purpose === 'execute' ? undefined : proofs
+          ?? (!isFinalizationOnlyRun(run) ? undefined : proofs
             .map(proof => attempts.getAttempt(projectId, proof.attemptId))
+            .filter(attempt => historicalRunIds.has(attempt.runId))
             .sort((left, right) => right.createdAtUtcMs - left.createdAtUtcMs)[0]);
         if (!anchor) fail('closeout_attempt_anchor_missing');
         const workspace = workspaces.readWorkspace(projectId, run.featureId);

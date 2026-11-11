@@ -489,7 +489,9 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
         now(),
       );
       const runBudget = evaluateRunBudgetReservation(run, run, now());
-      if (!batchBudget.allowed || !runBudget.allowed) {
+      // This Run already owns its reservation. Completion must not reserve a third Run.
+      const existingRunBlocked = batchBudget.reasons.some(reason => reason.dimension !== 'maxRuns');
+      if (existingRunBlocked || !runBudget.allowed) {
         return result('budget_exhausted', run, featureBefore, budgetReasons(batchBudget) || budgetReasons(runBudget),
           { missingSteps: ['finalize'] });
       }

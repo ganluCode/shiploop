@@ -191,33 +191,12 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
         diagnostics.set(key(projectId, runId), result);
         return result;
       }
-      if (options.finalization === undefined && options.onHandoff === undefined) {
+      if (options.finalization === undefined) {
         const result: SchedulerRunResult = { projectId, runId, reason: 'scheduler_capability_missing',
           capabilityGaps: ['feature_finalization_consumer'], claimed: false, handoff: null };
         options.store.recordRunReason(projectId, runId, result.reason);
         diagnostics.set(key(projectId, runId), result);
         return result;
-      }
-      // Production fallback: the existing Feature closeout consumer already
-      // owns the verified checks, approval and controlled Git delivery. A
-      // finalization-only Run may reuse that path when the newer split
-      // finalization ports are not injected by the Host, while still avoiding
-      // coding claims, Attempts, Sessions and Runtime starts.
-      if (options.finalization === undefined && options.onHandoff !== undefined) {
-        try {
-          const acknowledgement = await options.onHandoff(handoff);
-          const recorded = acknowledgement?.recordHandoff !== false
-            && options.store.recordFinalVerificationHandoff(projectId, runId);
-          const result: SchedulerRunResult = { projectId, runId, reason: recorded ? 'all_passed' : 'handoff_delivery_failed',
-            capabilityGaps: [], claimed: false, handoff: recorded ? handoff : null };
-          diagnostics.set(key(projectId, runId), result);
-          return result;
-        } catch {
-          options.store.recordRunReason(projectId, runId, 'handoff_delivery_failed');
-          const result: SchedulerRunResult = { projectId, runId, reason: 'handoff_delivery_failed', capabilityGaps: [], claimed: false, handoff: null };
-          diagnostics.set(key(projectId, runId), result);
-          return result;
-        }
       }
       // 仅收尾 Run 不创建编码 Attempt，但同样受槽位/资源准入控制：忙时只持久化
       // 可查询原因并等待后续补扫，不调用 finalization、不启动 Runtime。

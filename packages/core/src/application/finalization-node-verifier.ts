@@ -15,7 +15,7 @@ import type { ArtifactFileStore } from '../ports/artifact-files.js';
 import type { ArtifactStore } from '../ports/artifact-store.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
 import type { AttemptStore } from '../ports/attempt-store.js';
-import type { CommandProcessPort } from '../ports/command-process.js';
+import type { CommandProcessIdentity, CommandProcessPort } from '../ports/command-process.js';
 import { FEATURE_VERIFICATION_OPERATION } from '../ports/feature-verification.js';
 import {
   FINALIZATION_TASK_VERIFICATION_OPERATION,
@@ -59,6 +59,7 @@ export interface NodeFinalizationVerifierOptions {
     input: FinalizationTaskRevalidationInput | FinalizationFeatureVerificationInput,
   ) => Readonly<Record<string, unknown>>;
   readonly stopControl?: VerificationStopControl;
+  readonly confirmProcessIdentity?: (identity: CommandProcessIdentity) => Promise<void>;
   readonly nowUtcMs?: () => number;
 }
 
@@ -119,7 +120,7 @@ export function createNodeFinalizationVerifier(options: NodeFinalizationVerifier
     files: options.files,
     resolveCwd: options.resolveCwd,
     resolveEnvironment: options.resolveEnvironment,
-    confirmProcessIdentity: async () => undefined,
+    confirmProcessIdentity: options.confirmProcessIdentity ?? (async () => undefined),
     nowUtcMs: now,
     ...(options.stopControl === undefined ? {} : { stopControl: options.stopControl }),
   });

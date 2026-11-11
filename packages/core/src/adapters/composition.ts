@@ -243,6 +243,7 @@ import { createBaselineRepositoryGuard } from './fs/baseline-repository-guard.js
 import { createGitPublicMetadataLock } from './fs/git-public-metadata-lock.js';
 import { createCommandProcessAdapter } from './process/command-process.js';
 import { assembleFeatureCloseout } from './feature-closeout.js';
+import { assembleFinalization } from './finalization.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { createPathService } from './fs/path-service.js';
 import { createRepositoryInspector } from './fs/repository-inspector.js';
@@ -1528,6 +1529,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     });
     const verificationStops = createVerificationStopControl();
     const workExecution = assembleWorkExecution({ session,
+      finalizationFactory: identity => assembleFinalization({ ...identity, session, resources: workResources,
+        planner: finalizationRetryPlanner, artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
+        processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
+        driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+          confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
+        lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
+        confirmProcessIdentity: async (projectId, process) => { await confirmWorkspaceProcessIdentity(projectId)(process); },
+      }),
       ...(object.workTaskVerificationFactory === null ? {} : {
       taskVerificationFactory: (object.workTaskVerificationFactory as CoreApplicationOptions['workTaskVerificationFactory'])
         ?? (identity => assembleWorkTaskVerification({ ...identity, session, resources: workResources,

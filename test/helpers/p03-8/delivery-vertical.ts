@@ -46,7 +46,6 @@ import type { CommandReceipt } from '../../../packages/core/src/ports/commands.t
 import type { TaskApprovalItemRecord } from '../../../packages/core/src/ports/plan-store.ts';
 
 const POLICY = 'ab'.repeat(32);
-const nowUtcMs = () => BINDING_NOW;
 const confirm = async (identity: { launchId: string }) => ({ launchId: identity.launchId });
 
 export interface DeliveryVertical {
@@ -79,10 +78,12 @@ export interface DeliveryVertical {
 }
 
 export async function openDeliveryVertical(options: { brokenDownstream?: boolean; noChange?: boolean; taskCommits?: boolean; finalChanges?: boolean; confirmProjectProfile?: boolean;
+  nowUtcMs?: () => number;
   repairReadme?: string;
   reserveFinalResources?: boolean;
   featureAutoFixPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').FeatureAutoFixPolicyV2;
   verificationPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').VerificationPolicyV2 } = {}): Promise<DeliveryVertical> {
+  const nowUtcMs = options.nowUtcMs ?? (() => BINDING_NOW);
   const fixture = await openBindingFixture({ secondTask: true, secondTaskDependsOnFirst: true,
     confirmProjectProfile: options.confirmProjectProfile ?? true,
     verificationPolicy: options.verificationPolicy,

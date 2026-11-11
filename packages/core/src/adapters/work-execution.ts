@@ -158,6 +158,9 @@ export function assembleWorkExecution(options: {
   readonly finalizationExecution?: FinalizationExecutionPort;
   /** P03-9 / F-012：重验 handoff 后继续最终审批/提交/完成（不启动 Runtime）。 */
   readonly finalizationCompletion?: FinalizationCompletionPort;
+  readonly finalizationFactory?: (identity: { ownerId: string; hostInstanceId: string }) => {
+    execution: FinalizationExecutionPort; completion: FinalizationCompletionPort; close(): Promise<void>;
+  };
   /**
    * P05-1 / F-005：planning 回执消费者（回执已提交后调用；Runtime 启动属于
    * 事务外后续，由 F-007 接线真实执行）。未装配时调度器保留 planning_consumer
@@ -842,6 +845,9 @@ export function assembleWorkExecution(options: {
 
   const featureCloseout = options.featureCloseoutFactory?.({ ownerId: owner, hostInstanceId });
   const taskVerification = options.taskVerificationFactory?.({ ownerId: owner, hostInstanceId });
+  const finalization = options.finalizationFactory?.({ ownerId: owner, hostInstanceId });
+  const finalizationExecution = options.finalizationExecution ?? finalization?.execution;
+  const finalizationCompletion = options.finalizationCompletion ?? finalization?.completion;
   const scheduler = createWorkScheduler({ store, featureDag, dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
@@ -853,10 +859,10 @@ export function assembleWorkExecution(options: {
     claims: app.taskClaims,
     admission: { check: ref => finalizationAdmission(ref.projectId) },
     beforeRun: async ref => { settleRun(ref.projectId, ref.runId); await options.integration?.ensure(ref.projectId,ref.runId); },
-    ...(options.finalizationExecution === undefined ? {} : {
+    ...(finalizationExecution === undefined ? {} : {
       finalization: {
         async execute(handoff: { readonly projectId: string; readonly runId: string }) {
-          const result = await options.finalizationExecution!.execute({ projectId: handoff.projectId, runId: handoff.runId });
+          const result = await finalizationExecution!.execute({ projectId: handoff.projectId, runId: handoff.runId });
           return {
             recordHandoff: result.status === 'verification_passed'
               || result.status === 'verification_failed'
@@ -865,10 +871,10 @@ export function assembleWorkExecution(options: {
         },
       },
     }),
-    ...(options.finalizationCompletion === undefined ? {} : {
+    ...(finalizationCompletion === undefined ? {} : {
       finalizationCompletion: {
         async execute(handoff: { readonly projectId: string; readonly runId: string }) {
-          return options.finalizationCompletion!.execute({ projectId: handoff.projectId, runId: handoff.runId });
+          return finalizationCompletion!.execute({ projectId: handoff.projectId, runId: handoff.runId });
         },
       },
     }),
@@ -1162,6 +1168,7 @@ export function assembleWorkExecution(options: {
       if (heartbeatTimer !== null) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
       await featureCloseout?.close();
       await taskVerification?.close();
+      await finalization?.close();
       await scheduler.close();
       const result = await execution.close();
       const pendingAttemptIds = [...new Set([...pending(), ...result.pendingAttemptIds])];

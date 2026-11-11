@@ -145,13 +145,13 @@ function sameIdentity(plan: FinalizationRetryPlan, scope: FinalizationScopeSnaps
 
 /** 只比较会扩大/改变检查范围的字段；审批/提交轴变化留给 F-012。 */
 function sameVerificationScope(plan: FinalizationRetryPlan, scope: FinalizationScopeSnapshot): boolean {
-  if (plan.finalVerification.required !== scope.finalVerification.required) return false;
-  if (JSON.stringify(plan.finalVerification.checkKeys) !== JSON.stringify(scope.finalVerification.checkKeys)) return false;
-  if (plan.revalidateTasks.length !== scope.revalidateTasks.length) return false;
-  return plan.revalidateTasks.every((task, index) => {
-    const stored = scope.revalidateTasks[index]!;
-    return task.taskId === stored.taskId
-      && JSON.stringify(task.checkKeys) === JSON.stringify(stored.checkKeys);
+  // Resume may observe already completed checks after an approval pause or a
+  // lost handoff receipt. Only shrink the remaining scope; never add new work.
+  if (plan.finalVerification.required && (!scope.finalVerification.required
+    || JSON.stringify(plan.finalVerification.checkKeys) !== JSON.stringify(scope.finalVerification.checkKeys))) return false;
+  return plan.revalidateTasks.every(task => {
+    const stored = scope.revalidateTasks.find(entry => entry.taskId === task.taskId);
+    return stored !== undefined && JSON.stringify(task.checkKeys) === JSON.stringify(stored.checkKeys);
   });
 }
 

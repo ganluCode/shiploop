@@ -302,6 +302,12 @@ describe('P03-9 / F-011 finalization execution', () => {
       expect(tableRows<{ id: string }>(f, 'SELECT id FROM verification_batches ORDER BY rowid')
         .map(batch => batch.id)).toEqual(expect.arrayContaining(oldBatches.map(batch => batch.id)));
       expect(row(f, 'SELECT status FROM runs WHERE id = ?', runId)).toMatchObject({ status: 'queued' });
+      const callsBeforeReplay = structuredClone(calls);
+      const batchesBeforeReplay = tableRows(f, 'SELECT id FROM verification_batches ORDER BY rowid');
+      expect(await serviceFor(f, recording).execute({ projectId: f.box.projectId, runId }))
+        .toMatchObject({ status: 'verification_passed', revalidatedTaskIds: [], verification: { performed: false } });
+      expect(calls).toEqual(callsBeforeReplay);
+      expect(tableRows(f, 'SELECT id FROM verification_batches ORDER BY rowid')).toEqual(batchesBeforeReplay);
     } finally { f.box.close(); }
   }, 60_000);
 
