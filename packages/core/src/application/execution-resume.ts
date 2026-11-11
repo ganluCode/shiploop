@@ -67,6 +67,17 @@ import { enqueueAuthorizedRunInTransaction } from './execution-dispatch.js';
 
 const OPERATION = EXECUTION_RESUME_OPERATION;
 
+/** A finalization resume reuses its reserved Run; every other budget gate remains applicable. */
+export function evaluateResumeBudget(batch: ExecutionBatchRecord, run: RunRecord, nowMs: number): boolean {
+  const decision = evaluateBatchBudgetReservation(batch.budgetSnapshot.batch, {
+    runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated,
+    runtimeStarts: batch.runtimeStarts, noProgressRuns: batch.noProgressRuns,
+  }, nowMs);
+  const blocked = decision.reasons.some(reason =>
+    reason.dimension !== 'maxRuns' || !isFinalizationOnlyRun(run));
+  return !blocked && evaluateRunBudgetReservation(run, run, nowMs).allowed;
+}
+
 function publicError(
   code: 'invalid_input' | 'not_found' | 'forbidden' | 'conflict' | 'resource_busy' | 'corrupt_state' | 'internal',
   reason: string,
@@ -311,16 +322,6 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       return notResumable('occupancy_unresolved');
     }
     const nowMs = now();
-    const batchBudget = evaluateBatchBudgetReservation(
-      batch.budgetSnapshot.batch,
-      {
-        runsCreated: batch.runsCreated,
-        attemptsCreated: batch.attemptsCreated,
-        runtimeStarts: batch.runtimeStarts,
-        noProgressRuns: batch.noProgressRuns,
-      },
-      nowMs,
-    );
     const runBudget = evaluateRunBudgetReservation(run, run, nowMs);
     /* P05-1 / F-010：planning resume 复用既有 Run（不新建 Run），Batch 的
      * maxRuns 维度不适用；按尝试/无进展/deadline 与 Run 尝试上限重核。 */
@@ -331,7 +332,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       if (batch.attemptsCreated >= limits.maxTotalAttempts
         || batch.noProgressRuns >= limits.maxNoProgressRuns
         || nowMs >= limits.deadlineUtcMs || !runBudget.allowed) return notResumable('budget_exhausted');
-    } else if ((!finalizationRun && !batchBudget.allowed) || !runBudget.allowed) return notResumable('budget_exhausted');
+    } else if (!evaluateResumeBudget(batch, run, nowMs)) return notResumable('budget_exhausted');
 
     /* P05-1 / F-010：planning Run 的显式 resume 走独立就绪判定（规划上下文/
      * planning Task/预算/deadline/占用/工作区；不调 coding DAG 预演，也不要求
@@ -620,12 +621,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
           || !evaluateRunBudgetReservation(run, run, nowMs).allowed) {
           return rejected('budget_exhausted');
         }
-      } else if (!evaluateBatchBudgetReservation(batch.budgetSnapshot.batch, {
-        runsCreated: batch.runsCreated,
-        attemptsCreated: batch.attemptsCreated,
-        runtimeStarts: batch.runtimeStarts,
-        noProgressRuns: batch.noProgressRuns,
-      }, nowMs).allowed || !evaluateRunBudgetReservation(run, run, nowMs).allowed) {
+      } else if (!evaluateResumeBudget(batch, run, nowMs)) {
         return rejected('budget_exhausted');
       }
 
