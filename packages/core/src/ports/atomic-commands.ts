@@ -269,10 +269,12 @@ export interface CommandTransaction {
   insertBatchBudgetRevision(input: unknown): BatchBudgetRevisionRecord;
   /**
    * P03-3 / F-009 批次预算显式修订（同一写事务内原子生效）：CAS 于当前
-   * budget_revision、仅限活动 Batch、仅增额或延期（携带累计用量的降额防御），
+   * budget_revision、活动 Batch 或经校验的失败仅收尾 Batch、仅增额或延期，
    * 单条件 UPDATE 更新当前预算并追加不可变修订行；任一步失败整组回滚。
    */
   reviseBatchBudget(input: unknown): BatchBudgetRevisionResult;
+  /** Budget-only eligibility; never reopens a failed Batch or releases resources. */
+  canReviseFailedFinalizationBudget?(projectId: string, batchId: string): boolean;
   /** 读取目标 Batch（同项目；缺失 not_found、跨项目 ownership 抛出，零写入）。 */
   getExecutionBatch(projectId: string, batchId: string): ExecutionBatchRecord;
   /** 读取父 Batch 的不可变成员范围（按 memberOrdinal；同项目归属已核验）。 */

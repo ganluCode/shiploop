@@ -21,8 +21,8 @@
  * - 仅增额或延期：evaluateBatchBudgetRevision 单调判定（计数/ deadline/Run 层
  *   上限不回退；可选资源总额不可中途引入或移除；携带累计用量的降额防御），
  *   违规固化 rejected（revision_not_increased/limit_below_used）且零业务写入；
- * - 终态 Batch 不接受修订（batch_not_active：授权已关闭，新工作需新授权；
- *   paused/interrupted 是活动集，可增额——暂停不是绕过终态的通道）；
+ * - 通用终态 Batch 不接受修订；失败的仅收尾 Batch 可在存储层重核全部编码
+ *   已通过且无活动占用后显式增额，但仍保持 failed，启动另经 retryFinal；
  * - 有效修订在同一短事务内原子提交：当前预算（budget_snapshot/
  *   budget_revision/deadline_at）+ 不可变修订行（version+1，主体/时间/理由/
  *   预算快照）+ execution.budget.revised 脱敏事件（恒 {revised:true}）+
@@ -149,7 +149,8 @@ export function submitExecutionBudgetRevise(
       entityType: 'execution_batch',
     });
   }
-  if (isExecutionTerminalStatus(batch.status)) {
+  if (isExecutionTerminalStatus(batch.status) && !(batch.status === 'failed'
+    && transaction.canReviseFailedFinalizationBudget?.(projectId, batch.id))) {
     return rejected({ reason: 'batch_not_active', entityType: 'execution_batch' });
   }
   const monotonic = evaluateBatchBudgetRevision({

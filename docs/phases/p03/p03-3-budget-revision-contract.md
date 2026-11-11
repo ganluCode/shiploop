@@ -56,6 +56,12 @@ CAS 原语）、`packages/core/src/ports/execution-budget.ts`
    `paused`/`interrupted` 不是可绕过的终态，**暂停中可增额**）→ `conflict
    batch_not_active`——授权已关闭，新工作需新授权（新 Batch），修订不是复活
    终态批次的通道。
+   仅收尾恢复例外：若单 Feature Batch 为 `failed`，最新 Run 是失败的 `finalization-only`
+   Run、所有编码 Task 已通过且无人工阻塞、活动 Run/Attempt、保留工作租约、
+   未释放派发认领或 pending Git 操作，并有可复用工作区，允许通过正式命令
+   显式增额。应用层和存储层在同一事务重核资格；仅更新预算与审计记录，Batch
+   仍为 `failed`，旧 Run 保持终态，计数不清零，后续必须另经 `execution.retryFinal`
+   授权执行。普通失败、成功、取消的 Batch 不适用该例外。
 4. **仅增额或延期**（`evaluateBatchBudgetRevision` 纯函数单调判定，携带累计
    用量防御）：计数维度（`maxRuns`/`maxTotalAttempts`/`maxRuntimeStarts`/
    `maxNoProgressRuns`）、绝对 `deadlineUtcMs` 与 Run 层上限

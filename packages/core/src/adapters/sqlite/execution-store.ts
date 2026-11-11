@@ -133,6 +133,7 @@ import type { PlanListRequest, PlanRecordPage, SettingsScopeSnapshot } from '../
 import { parseStoredSettingsPayload } from '../../ports/settings-schema.js';
 import { rejectUnknownKeys, requirePlainObject, validateStableId } from '../../ports/validation.js';
 import { parseStoredRunLabels } from './run-labels.js';
+import { isFinalizationOnlyRun } from '../../ports/finalization-execution.js';
 import type { SqliteStorageSession } from './session.js';
 import { transactSqliteConsistentRead, visibilityCondition } from './state-store.js';
 
@@ -345,13 +346,14 @@ export interface SqliteExecutionAccess {
   insertBatchBudgetRevisionInTransaction(input: unknown): BatchBudgetRevisionRecord;
   /**
    * P03-3 / F-009 批次预算显式修订（同事务原子生效）：CAS 于当前
-   * budget_revision（过期零部分更新）且仅限活动 Batch；仅增额或延期
+   * budget_revision（过期零部分更新），限活动或经校验的失败仅收尾 Batch；仅增额或延期
    * （evaluateBatchBudgetRevision 单调判定，携带累计用量防御降额到已用值
    * 以下）；一次调用原子更新当前预算（budget_snapshot/budget_revision/
    * deadline_at/revision/updated_at）并追加不可变修订行（version+1），不触碰
    * 累计计数与任何快照列；任一步失败整组回滚。
    */
   reviseBatchBudgetInTransaction(input: unknown): BatchBudgetRevisionResult;
+  canReviseFailedFinalizationBudgetInTransaction(projectId: string, batchId: string): boolean;
   /** 创建执行 Run（派发身份/上限冻结；同 Feature 活动 Run 唯一兜底）。 */
   insertExecutionRunInTransaction(input: unknown): RunRecord;
   /** 纯标签 CAS 编辑 Run；只触达 runs.labels/revision/updated_at。 */
@@ -781,6 +783,31 @@ export function createSqliteExecutionAccess(
    * P03-3 / F-009 批次预算显式修订（短事务 CAS 原语）
    * ------------------------------------------------------------ */
 
+  function failedFinalizationBudgetRevisable(row: ExecutionBatchSqlRow): boolean {
+    const db = session.database;
+    if (row.status !== 'failed' || !row.feature_id) return false;
+    const latest = db.prepare('SELECT id FROM runs WHERE project_id=? AND batch_id=? ORDER BY dispatch_ordinal DESC LIMIT 1')
+      .get(row.project_id, row.id) as { id: string } | undefined;
+    if (!latest) return false;
+    const run = getExecutionRunInTransaction(row.project_id, latest.id);
+    if (run.status !== 'failed' || run.featureId !== row.feature_id || !isFinalizationOnlyRun(run)) return false;
+    const tasks = db.prepare("SELECT status,manual_block FROM tasks WHERE project_id=? AND feature_id=? AND kind='coding'")
+      .all(row.project_id, row.feature_id) as { status: string; manual_block: number }[];
+    if (!tasks.length || tasks.some(task => task.status !== 'passed' || task.manual_block !== 0)) return false;
+    if (db.prepare("SELECT id FROM runs WHERE project_id=? AND feature_id=? AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1")
+      .get(row.project_id, row.feature_id)) return false;
+    if (db.prepare("SELECT id FROM attempts WHERE project_id=? AND feature_id=? AND status IN ('preparing','executing','verifying') LIMIT 1")
+      .get(row.project_id, row.feature_id)) return false;
+    if (db.prepare(`SELECT l.id FROM workspace_leases l JOIN attempts a ON a.project_id=l.project_id AND a.id=l.owner_id
+      WHERE a.project_id=? AND a.feature_id=? LIMIT 1`).get(row.project_id, row.feature_id)) return false;
+    if (db.prepare("SELECT id FROM run_dispatch_claims WHERE project_id=? AND feature_id=? AND state IN ('held','quarantined') LIMIT 1")
+      .get(row.project_id, row.feature_id)) return false;
+    if (db.prepare("SELECT id FROM git_operations WHERE project_id=? AND feature_id=? AND status='pending' LIMIT 1")
+      .get(row.project_id, row.feature_id)) return false;
+    return db.prepare("SELECT id FROM managed_workspaces WHERE project_id=? AND feature_id=? AND status IN ('ready','retained')")
+      .get(row.project_id, row.feature_id) !== undefined;
+  }
+
   function reviseBatchBudgetInTransaction(input: unknown): BatchBudgetRevisionResult {
     const operation = 'ExecutionStore.reviseBatchBudget';
     assertOpen(operation);
@@ -817,7 +844,8 @@ export function createSqliteExecutionAccess(
         },
       );
     }
-    if (!isExecutionActiveStatus(row.status)) {
+    const finalizationRecovery = failedFinalizationBudgetRevisable(row);
+    if (!isExecutionActiveStatus(row.status) && !finalizationRecovery) {
       throw new StorageError(
         'conflict',
         operation,
@@ -860,11 +888,12 @@ export function createSqliteExecutionAccess(
     //    不可变修订行（version+1）。任一步失败整组回滚（无部分更新）；累计
     //    计数与身份/范围/配置快照列不触碰（迁移 v9 触发器保护不可变列）。
     const timestamp = nowUtcMs();
+    const revisableStatuses = [...EXECUTION_ACTIVE_STATUSES, ...(finalizationRecovery ? ['failed'] : [])];
     const update = db
       .prepare(
         `UPDATE execution_batches SET budget_snapshot = ?, budget_revision = budget_revision + 1, ` +
           `deadline_at = ?, revision = revision + 1, updated_at = ? ` +
-          `WHERE id = ? AND project_id = ? AND budget_revision = ? AND status IN (${ACTIVE_PLACEHOLDERS})`,
+          `WHERE id = ? AND project_id = ? AND budget_revision = ? AND status IN (${revisableStatuses.map(() => '?').join(',')})`,
       )
       .run(
         JSON.stringify(valid.budgetSnapshot),
@@ -873,7 +902,7 @@ export function createSqliteExecutionAccess(
         valid.batchId,
         valid.projectId,
         valid.expectedBudgetRevision,
-        ...(EXECUTION_ACTIVE_STATUSES as readonly string[]),
+        ...revisableStatuses,
       );
     if (update.changes !== 1) {
       // 与步骤 2/3 之间的串行化窗口内状态变化：以当前行重判拒绝原因。
@@ -3654,6 +3683,13 @@ export function createSqliteExecutionAccess(
     insertExecutionBatchInTransaction,
     insertBatchBudgetRevisionInTransaction,
     reviseBatchBudgetInTransaction,
+    canReviseFailedFinalizationBudgetInTransaction(projectId, batchId) {
+      assertOpen('ExecutionStore.finalizationBudget');
+      assertInTransaction('ExecutionStore.finalizationBudget');
+      const row = session.database.prepare<[string, string], ExecutionBatchSqlRow>(`${SELECT_BATCH} WHERE project_id=? AND id=?`)
+        .get(projectId, batchId);
+      return row !== undefined && failedFinalizationBudgetRevisable(row);
+    },
     insertExecutionRunInTransaction,
     updateExecutionRunLabelsInTransaction,
     getExecutionBatchInTransaction,

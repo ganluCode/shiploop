@@ -275,6 +275,7 @@ export function createSqliteAtomicCommandStore(
           insertExecutionBatch: guarded(executions.insertExecutionBatchInTransaction),
           insertBatchBudgetRevision: guarded(executions.insertBatchBudgetRevisionInTransaction),
           reviseBatchBudget: guarded(executions.reviseBatchBudgetInTransaction),
+          canReviseFailedFinalizationBudget: guarded(executions.canReviseFailedFinalizationBudgetInTransaction),
           getExecutionBatch: guarded(executions.getExecutionBatchInTransaction),
           listExecutionBatchMemberFeatureIds: guarded(executions.listExecutionBatchMemberFeatureIdsInTransaction),
           listExecutionRunsForWorkKey: guarded(executions.listExecutionRunsForWorkKeyInTransaction),
