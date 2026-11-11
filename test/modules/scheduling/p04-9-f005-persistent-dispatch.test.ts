@@ -274,16 +274,17 @@ describe('F-005 Work 组合根的同 Run 串行派发', () => {
 
 interface FakeRun {
   readonly projectId: string; readonly id: string; readonly featureId: string;
-  readonly status: 'queued'; readonly inputSnapshot: Record<string, unknown>;
+  readonly status: 'queued' | 'paused'; readonly inputSnapshot: Record<string, unknown>;
 }
 
 function finalizationScheduler(options: {
+  readonly status?: 'queued' | 'paused';
   readonly admission?: { check(ref: SchedulerRunRef): string | null };
   readonly finalization?: { execute(handoff: { readonly projectId: string; readonly runId: string }): Promise<{ recordHandoff: boolean }> };
   readonly finalizationCompletion?: { execute(handoff: unknown): Promise<unknown> };
 }) {
   const run: FakeRun = {
-    projectId: 'p-1', id: 'r-1', featureId: 'f-1', status: 'queued',
+    projectId: 'p-1', id: 'r-1', featureId: 'f-1', status: options.status ?? 'queued',
     inputSnapshot: { schemaVersion: 1, finalization: { schemaVersion: 1, kind: 'finalization-only' } },
   };
   const recordRunReason = vi.fn();
@@ -316,6 +317,16 @@ function finalizationScheduler(options: {
 }
 
 describe('F-005 finalization-only 分流与准入', () => {
+  it('暂停的仅收尾 Run 不执行、不覆盖原暂停原因', async () => {
+    const execute = vi.fn(async () => ({ recordHandoff: true }));
+    const f = finalizationScheduler({ status: 'paused', finalization: { execute } });
+    try {
+      expect((await f.scheduler.scan()).runs).toMatchObject([{ reason: 'run_control_blocked', claimed: false }]);
+      expect(execute).not.toHaveBeenCalled();
+      expect(f.recordRunReason).not.toHaveBeenCalled();
+      expect(f.recordFinalVerificationHandoff).not.toHaveBeenCalled();
+    } finally { await f.scheduler.close(); }
+  });
   it('缺收尾消费者时只持久化可查询阻塞原因，不评估 DAG、不认领、不启动 Runtime', async () => {
     const f = finalizationScheduler({});
     try {

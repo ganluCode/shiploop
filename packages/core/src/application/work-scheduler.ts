@@ -166,6 +166,12 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     // finalization-only Run 必须在任何 DAG/认领路径之前分流：不得创建编码
     // Attempt、准备 worktree 或启动 Runtime。
     if (isFinalizationOnlyRun(run)) {
+      if (!['queued', 'running'].includes(run.status)) {
+        const result: SchedulerRunResult = { projectId, runId, reason: 'run_control_blocked',
+          capabilityGaps: [], claimed: false, handoff: null };
+        diagnostics.set(key(projectId, runId), result);
+        return result;
+      }
       const handoff: SchedulerHandoff = {
         handoffKey: `${runId}:feature_final_verification`, projectId, runId, featureId: run.featureId,
       };
