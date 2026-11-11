@@ -43,6 +43,32 @@ describe('F-008 task approval item decisions', () => {
 });
 
 describe('F-008 real command path', () => {
+  it.each(['block', 'approval'] as const)('formal approval keeps another pending %s and clears only the last gate', async kind => {
+    const f = await openBudgetFixture();
+    try {
+      const planDigest = (f.session.database.prepare('SELECT plan_digest FROM features WHERE id=?').get(f.featureId) as { plan_digest: string }).plan_digest;
+      const add = async (itemKind: 'block' | 'approval', description: string) => {
+        const revision = (f.session.database.prepare("SELECT revision FROM tasks WHERE id='t-1'").get() as { revision: number }).revision;
+        const receipt = await f.services.commands.submit(f.owner, f.envelope('task.approval.block', {
+          taskId: 't-1', planDigest, codeDigest: digest, kind: itemKind, description, responsibleParty: 'owner', artifactRefs: [],
+        }, { scope: f.scope, expectedRevision: revision }));
+        expect(receipt.status).toBe('completed');
+        if (receipt.status !== 'completed') throw new Error('block rejected');
+        return (receipt.result as { item: { id: string; revision: number } }).item;
+      };
+      const first = await add('approval', 'Final review');
+      const second = await add(kind, 'Independent remaining gate');
+      const decide = (operation: 'task.approval.approve' | 'task.approval.unblock', item: { id: string; revision: number }) =>
+        f.services.commands.submit(f.owner, f.envelope(operation, { taskId: 't-1', itemId: item.id,
+          planDigest, codeDigest: digest, artifactRefs: [], reason: 'Owner confirmed' }, { scope: f.scope, expectedRevision: item.revision }));
+      expect((await decide('task.approval.approve', first)).status).toBe('completed');
+      expect(f.session.database.prepare("SELECT manual_block FROM tasks WHERE id='t-1'").get()).toEqual({ manual_block: 1 });
+      expect((await decide(kind === 'block' ? 'task.approval.unblock' : 'task.approval.approve', second)).status).toBe('completed');
+      expect(f.session.database.prepare("SELECT manual_block FROM tasks WHERE id='t-1'").get()).toEqual({ manual_block: 0 });
+      expect(f.session.database.prepare('SELECT count(*) AS n FROM runs').get()).toEqual({ n: 0 });
+      expect(f.session.database.prepare('SELECT count(*) AS n FROM attempts').get()).toEqual({ n: 0 });
+    } finally { f.close(); }
+  });
   it.each(['task.approval.approve', 'task.approval.reject', 'task.approval.unblock'] as const)(
     '[case:f008-decision-side-effect-%s] commits one item decision without execution side effects', async operation => {
       const fixture = await openBudgetFixture();
@@ -61,7 +87,7 @@ describe('F-008 real command path', () => {
           ).run(itemId, 1_900_000_100_000, fixture.projectId, fixture.featureId, 't-1',
             1_900_000_100_000, operation === 'task.approval.unblock' ? 'block' : 'approval', feature.plan_digest, digest, fixture.owner.principalId);
         });
-        if (operation === 'task.approval.unblock') {
+        if (operation !== 'task.approval.reject') {
           fixture.session.database.prepare('UPDATE tasks SET manual_block = 1 WHERE project_id = ? AND id = ?').run(fixture.projectId, 't-1');
         }
         const before = {

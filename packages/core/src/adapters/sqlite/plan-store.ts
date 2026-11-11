@@ -1476,9 +1476,9 @@ export function createSqlitePlanAccess(
       `UPDATE task_approval_items SET status = ?, decision = ?, decision_actor = ?, decision_reason = ?, decision_code_digest = ?, decision_artifact_refs = ?, decided_at = ?, updated_at = ?, revision = revision + 1 WHERE project_id = ? AND task_id = ? AND id = ? AND revision = ? AND status = 'pending'`,
     ).run(status, input.decision, input.decisionActor, input.reason, input.codeDigest, JSON.stringify(input.artifactRefs), now, now, projectId, taskId, itemId, input.expectedRevision);
     if (result.changes !== 1) throw new StorageError('conflict', operation, '人审事项 revision 已变化');
-    if (input.decision === 'unblock') {
+    if (input.decision === 'unblock' || input.decision === 'approve') {
       const remainingBlock = session.database.prepare<[string, string], { id: string }>(
-        "SELECT id FROM task_approval_items WHERE project_id = ? AND task_id = ? AND kind = 'block' AND status = 'pending' LIMIT 1",
+        "SELECT id FROM task_approval_items WHERE project_id = ? AND task_id = ? AND (status = 'pending' OR (kind = 'approval' AND status = 'rejected')) LIMIT 1",
       ).get(projectId, taskId);
       if (remainingBlock === undefined) {
         session.database.prepare("UPDATE tasks SET manual_block = 0, revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND manual_block = 1").run(now, projectId, taskId);
