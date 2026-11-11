@@ -26,7 +26,7 @@ import {
 } from '../ports/work-recovery-reconciliation.js';
 
 const GAP_MAX = 32;
-const ARTIFACT_CHECK_MAX = 64;
+const ARTIFACT_CHECK_MAX = 256;
 
 export interface WorkRecoveryReconciler {
   reconcile(source: WorkStartupRecoveryEvidence): Promise<WorkRecoveryReconciliationResult>;

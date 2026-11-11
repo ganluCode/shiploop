@@ -30,7 +30,22 @@ export function createFeatureCloseoutVerifier(options: {
       const coordinator = createFeatureVerificationCoordinator({ ...options.coordinator, buildPlan: () => plan });
       const result = await coordinator.run({ ...input, environmentSummary: { ...input.environmentSummary,
         featureCheckScope: { kind: 'feature-task-union', checkKeys: [...plan.selectedCheckKeys] } } });
-      if (!result.batchId) throw new Error(`closeout_verification_${result.reason}`);
+      if (!result.batchId) {
+        // Only known prelaunch gates are retryable preparation failures. An
+        // executor exception may follow a process start and remains uncertain.
+        if (result.status === 'blocked') {
+          switch (result.reason) {
+            case 'stop_unconfirmed': throw new FeatureCloseoutPreparationError('feature_stop_unconfirmed');
+            case 'workspace_unavailable': throw new FeatureCloseoutPreparationError('feature_workspace_unavailable');
+            case 'tasks_not_passed': throw new FeatureCloseoutPreparationError('feature_tasks_not_passed');
+            case 'full_plan_unavailable': throw new FeatureCloseoutPreparationError('feature_check_plan_unavailable');
+          }
+        }
+        if (result.status === 'invalid' && result.reason === 'identity_changed') {
+          throw new FeatureCloseoutPreparationError('closeout_verification_identity_changed');
+        }
+        throw new Error(`closeout_verification_${result.reason}`);
+      }
       const intact = await options.verifyEvidence(key.projectId, result.batchId);
       return { passed: intact && result.status === 'passed' && !result.invalidated,
         evidenceRef: result.batchId, reason: intact ? result.reason : 'verification_evidence_invalid' };

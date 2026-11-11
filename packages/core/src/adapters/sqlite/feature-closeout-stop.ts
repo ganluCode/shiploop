@@ -22,6 +22,18 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
 }): WorkResourceStopVerifier {
   const evidence = new WeakMap<object, WorkResourceSnapshot>();
   const { session, key } = options;
+  function allowedRunIds(): Set<string> {
+    const row = session.database.prepare('SELECT purpose,input_snapshot FROM runs WHERE id=?').get(key.runId) as
+      { purpose: string; input_snapshot: string } | undefined;
+    const ids = new Set([key.runId]);
+    if (row?.purpose === 'execute') {
+      try {
+        const snapshot = JSON.parse(row.input_snapshot) as { finalization?: { historicalRunId?: unknown } };
+        if (typeof snapshot.finalization?.historicalRunId === 'string') ids.add(snapshot.finalization.historicalRunId);
+      } catch { /* identity validation below remains fail-closed */ }
+    }
+    return ids;
+  }
   const rows = (): StopRow[] => transactSqliteConsistentRead(session, 'FeatureCloseout.stop.read', () =>
     session.database.prepare(`SELECT t.id AS task_id,t.status,t.manual_block,t.execution_version,
       a.id AS attempt_id,a.run_id,a.session_id,a.invocation_id,a.owner_id,a.host_instance_id,
@@ -29,10 +41,12 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
       LEFT JOIN attempts a ON a.project_id=t.project_id AND a.task_id=t.id
         AND a.execution_version=t.execution_version AND a.status='succeeded'
       LEFT JOIN sessions s ON s.project_id=a.project_id AND s.id=a.session_id AND s.attempt_id=a.id
-      WHERE t.project_id=? AND t.feature_id=? ORDER BY t.id LIMIT 101`).all(key.projectId, key.featureId) as StopRow[]);
+      WHERE t.project_id=? AND t.feature_id=? AND t.kind='coding'
+      ORDER BY t.id LIMIT 101`).all(key.projectId, key.featureId) as StopRow[]);
   return {
     async verify(snapshot) {
       try {
+        const runIds = allowedRunIds();
         const repairs = session.database.prepare('SELECT process_identity,status,stop_confirmed FROM feature_repair_attempts WHERE project_id=? AND run_id=?')
           .all(key.projectId, key.runId) as { process_identity: string | null; status: string; stop_confirmed: number }[];
         for (const repair of repairs) {
@@ -45,7 +59,7 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
         const before = rows();
         if (before.length < 1 || before.length > 100 || before.some(row => row.status !== 'passed' || row.manual_block !== 0
           || !row.attempt_id || !row.result_ref || row.session_status !== 'stopped')) return null;
-        const anchor = before.find(row => row.attempt_id === snapshot.identity.attemptId && row.run_id === key.runId);
+        const anchor = before.find(row => row.attempt_id === snapshot.identity.attemptId && runIds.has(row.run_id));
         if (!anchor || anchor.execution_version !== snapshot.identity.executionVersion || anchor.owner_id !== snapshot.identity.owner
           || anchor.host_instance_id !== snapshot.identity.hostInstanceId || anchor.invocation_id !== snapshot.invocationId) return null;
         for (const row of before) {
@@ -54,7 +68,7 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
           const body = JSON.parse(Buffer.from(artifact.content).toString('utf8'));
           const id = body.identity;
           if (body.schemaVersion !== 1 || body.kind !== 'runtime-settlement' || !id
-            || id.projectId !== key.projectId || id.runId !== row.run_id || id.taskId !== row.task_id
+            || id.projectId !== key.projectId || !runIds.has(id.runId) || id.runId !== row.run_id || id.taskId !== row.task_id
             || id.attemptId !== row.attempt_id || id.sessionId !== row.session_id || id.invocationId !== row.invocation_id
             || id.executionVersion !== row.execution_version || id.owner !== row.owner_id || id.hostInstanceId !== row.host_instance_id
             || body.stop?.failure !== null || !validateRuntimeStopEvidence(body.stop?.evidence).confirmed) return null;

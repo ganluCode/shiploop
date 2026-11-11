@@ -3,6 +3,7 @@ import { StorageError } from '../../ports/errors.js';
 import { computeRunDispatchAuthorizationDigest } from '../../ports/execution-dispatch.js';
 import type { SqliteStorageSession } from './session.js';
 import { createSqliteFeatureResourceAccess } from './feature-resources.js';
+import { readCurrentWorkspaceWriter } from './workspace-writer.js';
 
 interface Claim {
   id: string; project_id: string; feature_id: string; run_id: string; claim_version: number;
@@ -175,12 +176,25 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
         // The latest Attempt in this generation owns the recovery decision. Also census any retained older groups.
         const target = related[0]!;
         const result = link(target);
-        const terminalStopped = result.gaps.length === 0 && db.prepare(`SELECT a.id FROM attempts a
+        const workspace = db.prepare('SELECT id FROM managed_workspaces WHERE project_id=? AND feature_id=?')
+          .get(target.project_id, target.feature_id) as { id: string } | undefined;
+        const writer = workspace && readCurrentWorkspaceWriter(session, target.project_id, workspace.id);
+        const writerMatches = writer && writer.attempt_id === target.id && writer.run_id === target.run_id
+          && writer.owner_id === target.owner_id && writer.host_instance_id === target.host_instance_id
+          && writer.execution_version === target.execution_version;
+        const terminalStopped = writerMatches && result.gaps.length === 0 && db.prepare(`SELECT a.id FROM attempts a
           JOIN sessions s ON s.attempt_id = a.id
-          JOIN managed_workspaces w ON w.attempt_id = a.id AND w.run_id = a.run_id
+          JOIN managed_workspaces w ON w.project_id = a.project_id AND w.feature_id = a.feature_id
           WHERE a.id = ? AND a.status IN ('succeeded', 'failed', 'cancelled')
             AND s.status = 'stopped' AND s.recording_watermark IS NOT NULL
-            AND (s.recording_gaps IS NULL OR s.recording_gaps = '[]') AND w.status = 'retained'
+            AND (s.recording_gaps IS NULL OR s.recording_gaps = '[]')
+            AND (w.status = 'retained' OR (w.status = 'ready' AND a.status = 'succeeded'
+              AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.status='passed' AND t.execution_version=a.execution_version)
+              AND EXISTS (SELECT 1 FROM attempt_notifications n WHERE n.attempt_id=a.id
+                AND json_extract(n.receipt,'$.disposition')='applied'
+                AND json_extract(n.receipt,'$.resultSaved')=1 AND json_extract(n.receipt,'$.stopConfirmed')=1)
+              AND EXISTS (SELECT 1 FROM git_operations g WHERE g.attempt_id=a.id
+                AND g.operation_type='task_commit' AND g.status IN ('succeeded','no_change'))))
             AND NOT EXISTS (SELECT 1 FROM attempts n WHERE n.run_id = a.run_id AND n.status IN ('preparing', 'executing', 'verifying'))
             AND NOT EXISTS (SELECT 1 FROM workspace_leases l JOIN attempts n ON n.id = l.owner_id WHERE n.run_id = a.run_id)
             AND NOT EXISTS (SELECT 1 FROM git_operations g WHERE g.run_id = a.run_id AND g.status = 'pending')

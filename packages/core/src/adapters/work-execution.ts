@@ -80,6 +80,7 @@ import type { WorkToolBridge } from '../application/work-tool-channel.js';
 import type { WorkAccessBinding } from '../ports/work-access.js';
 import { mergeEffectiveSettings, type EffectiveSettings } from '../application/effective-settings.js';
 import { publishRuntimeDocumentContext } from './runtime-document-context.js';
+import { selectFrozenTaskChecks } from './work-task-verification.js';
 
 export interface WorkRuntimeContext {
   readonly capabilityCatalog: import('../ports/runtime-capabilities.js').RuntimeCapabilityCatalog;
@@ -116,6 +117,22 @@ export type WorkRuntimeFactory = (context: WorkRuntimeContext) => {
   readonly failureRouting?: WorkFailureRoutingAssembly;
 };
 
+/**
+ * Build deterministic required-input items for a Task. A single requirements
+ * document keeps the legacy purpose; additional documents need distinct
+ * purposes because the input capture contract treats purpose as unique.
+ */
+export function buildRequirementInputItems(artifactIds: readonly string[]) {
+  return [...new Set(artifactIds)].map((artifactId, index) => ({
+    purpose: index === 0 ? 'requirements' : `requirements-${index + 1}`,
+    source: { kind: 'artifact' as const, artifactId },
+  }));
+}
+
+export function resolveWorkSessionLimit(configuredSessionLimit?: number): number {
+  return configuredSessionLimit ?? DEFAULT_WORK_TIME_LIMIT_MS;
+}
+
 export function assembleWorkExecution(options: {
   readonly integration?: { ensure(projectId:string,runId:string): Promise<void>; consumeRepairForRun?(projectId:string,runId:string):Promise<boolean>; scan?():Promise<void>; enterQuiesce?():{accepted:number}; awaitQuiesce?(budgetMs:number):Promise<{confirmed:boolean;pending:readonly string[]}>; recover?():Promise<void>; activeCount?():number };
   readonly session: SqliteStorageSession;
@@ -131,6 +148,10 @@ export function assembleWorkExecution(options: {
   readonly recordingMode?: RecordingMode;
   /** P07-4：业务终态事件提交后唤醒独立通知补扫；通知失败不得影响执行结算。 */
   readonly notificationWake?: () => void;
+  readonly taskVerificationFactory?: (identity: { ownerId: string; hostInstanceId: string }) => {
+    execute(projectId: string, attemptId: string): Promise<void>;
+    close(): Promise<void>;
+  };
   readonly nowUtcMs?: () => number;
   readonly startupRecovery: ReturnType<typeof createWorkStartupRecovery>;
   /** P03-9 / F-011：finalization-only Run 在编码认领前分流到受信重验执行。 */
@@ -820,6 +841,7 @@ export function assembleWorkExecution(options: {
   }
 
   const featureCloseout = options.featureCloseoutFactory?.({ ownerId: owner, hostInstanceId });
+  const taskVerification = options.taskVerificationFactory?.({ ownerId: owner, hostInstanceId });
   const scheduler = createWorkScheduler({ store, featureDag, dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
@@ -876,6 +898,10 @@ export function assembleWorkExecution(options: {
       const view = dag.readTaskDagView(projectId, candidate.run.id);
       const task = view.plan.tasks.find(task => task.id === taskId)!;
       const config = validateTaskExecutionConfig(task.executionConfig, 'WorkRuntime.prepare');
+      if (options.taskVerificationFactory) {
+        const settings = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project });
+        selectFrozenTaskChecks(settings.policies.verification?.value, taskId);
+      }
       // Check adapter availability before any claim, workspace process or debit.
       if (!registry.resolve(config.runtime)) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Runtime adapter is not installed', { details: { reason: 'runtime_not_found' } });
       const { schemaVersion: _schema, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
@@ -899,39 +925,47 @@ export function assembleWorkExecution(options: {
       let rework: import('../ports/context-build.js').ContextReworkInput | undefined;
       if (prior.length > 0) {
         const previous = prior[prior.length - 1]!;
+        const reservation = session.database.prepare<[string, string, string], { classification: string }>(
+          'SELECT classification FROM task_attempt_reservations WHERE project_id = ? AND task_id = ? AND attempt_key = ?',
+        ).get(projectId, taskId, previous.id);
+        const previousWasCode = reservation === undefined || reservation === null || reservation.classification === 'code';
         if (['preparing', 'executing', 'verifying'].includes(previous.status)) {
           throw new StorageError('conflict', 'WorkRuntime.prepare', 'Previous Attempt is not terminal', { details: { reason: 'previous_attempt_active' } });
         }
-        if (options.readReworkScene === undefined) {
+        if (!previousWasCode) {
+          // Infrastructure failures are retried with the original frozen input;
+          // they do not claim a code rework and must not consume a code attempt.
+        } else if (options.readReworkScene === undefined) {
           throw new StorageError('conflict', 'WorkRuntime.prepare', 'Rework scene reader is not assembled', { details: { reason: 'rework_scene_not_assembled' } });
-        }
-        const scene = await options.readReworkScene(projectId, task.featureId);
-        if (scene === null) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Rework workspace is missing', { details: { reason: 'rework_workspace_missing' } });
-        attemptId = randomUUID();
-        const evidenceIds = new Set<string>();
-        if (previous.diagnosticRef !== null) evidenceIds.add(previous.diagnosticRef);
-        for (const batch of verification.listAttemptVerificationBatches(projectId, previous.id)) {
-          for (const check of verification.listCheckResults(projectId, batch.id)) {
-            if (check.outputArtifactId !== null) evidenceIds.add(check.outputArtifactId);
+        } else {
+          const scene = await options.readReworkScene(projectId, task.featureId);
+          if (scene === null) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Rework workspace is missing', { details: { reason: 'rework_workspace_missing' } });
+          attemptId = randomUUID();
+          const evidenceIds = new Set<string>();
+          if (previous.diagnosticRef !== null) evidenceIds.add(previous.diagnosticRef);
+          for (const batch of verification.listAttemptVerificationBatches(projectId, previous.id)) {
+            for (const check of verification.listCheckResults(projectId, batch.id)) {
+              if (check.outputArtifactId !== null) evidenceIds.add(check.outputArtifactId);
+            }
           }
+          if (evidenceIds.size > 16) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Failure evidence exceeds the rework limit', { details: { reason: 'failure_evidence_limit' } });
+          if (evidenceIds.size === 0) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Previous Attempt has no failure evidence', { details: { reason: 'failure_evidence_missing' } });
+          const failureEvidenceRefs = await Promise.all([...evidenceIds].map(async artifactId => {
+            const record = await app.artifactStore.getArtifact(projectId, artifactId);
+            if (record.status !== 'ready' || record.contentHash === null || record.sizeBytes === null) {
+              throw new StorageError('conflict', 'WorkRuntime.prepare', 'Failure evidence is not a ready artifact', { details: { reason: 'failure_evidence_not_ready' } });
+            }
+            return { projectId, artifactId: record.id, kind: record.kind, purpose: 'failure-evidence',
+              version: record.version, contentHash: record.contentHash, sizeBytes: record.sizeBytes,
+              locator: record.locator, mediaType: record.mediaType, origin: { kind: 'artifact' as const } };
+          }));
+          rework = { attemptId, previousAttemptId: previous.id, previousTaskId: taskId, scene,
+            failureEvidenceRefs,
+            recovery: { selection: { mode: 'new' }, decision: validateRuntimeRecoveryDecision({ mode: 'new', reasons: ['explicit_new'] }) } };
         }
-        if (evidenceIds.size > 16) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Failure evidence exceeds the rework limit', { details: { reason: 'failure_evidence_limit' } });
-        if (evidenceIds.size === 0) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Previous Attempt has no failure evidence', { details: { reason: 'failure_evidence_missing' } });
-        const failureEvidenceRefs = await Promise.all([...evidenceIds].map(async artifactId => {
-          const record = await app.artifactStore.getArtifact(projectId, artifactId);
-          if (record.status !== 'ready' || record.contentHash === null || record.sizeBytes === null) {
-            throw new StorageError('conflict', 'WorkRuntime.prepare', 'Failure evidence is not a ready artifact', { details: { reason: 'failure_evidence_not_ready' } });
-          }
-          return { projectId, artifactId: record.id, kind: record.kind, purpose: 'failure-evidence',
-            version: record.version, contentHash: record.contentHash, sizeBytes: record.sizeBytes,
-            locator: record.locator, mediaType: record.mediaType, origin: { kind: 'artifact' as const } };
-        }));
-        rework = { attemptId, previousAttemptId: previous.id, previousTaskId: taskId, scene,
-          failureEvidenceRefs,
-          recovery: { selection: { mode: 'new' }, decision: validateRuntimeRecoveryDecision({ mode: 'new', reasons: ['explicit_new'] }) } };
       }
       const inputSnapshot = await app.executionInputPrepare.prepareExecutionInput(projectId, { featureId: task.featureId, taskId,
-        items: [...new Set(refs.map(ref => ref.artifactId))].map(artifactId => ({ purpose: 'requirements', source: { kind: 'artifact' as const, artifactId } })),
+        items: buildRequirementInputItems(refs.map(ref => ref.artifactId)),
         ...(rework === undefined ? {} : { rework }) });
       const binding = await app.stateStore.getRepositoryBinding(projectId);
       const workspace = await app.workWorkspaceAuthority.verifyPreparation(binding, task.featureId);
@@ -991,10 +1025,10 @@ export function assembleWorkExecution(options: {
         const strategy = attempt.inputSnapshot.runtimeFallback?.strategy ?? preferredStrategy;
         const nowMs = now();
         const batchDeadline = Math.min(view.batch.deadlineAtUtcMs, view.batch.budgetSnapshot.batch.deadlineUtcMs);
-        const sessionLimit = Math.min(
-          configuredSessionLimit ?? DEFAULT_WORK_TIME_LIMIT_MS,
-          Math.max(0, attempt.leaseUntilUtcMs - nowMs),
-        );
+        // The dispatch lease is renewed by the scheduler heartbeat and is not
+        // the Session deadline. The Session keeps its configured limit while
+        // resource ownership is checked and renewed independently.
+        const sessionLimit = resolveWorkSessionLimit(configuredSessionLimit);
         const deadlines = resolveExecutionDeadlines({
           nowUtcMs: nowMs,
           sessionTimeLimitMs: Math.max(1, sessionLimit),
@@ -1021,15 +1055,26 @@ export function assembleWorkExecution(options: {
           },
           recovery: attempt.inputSnapshot.recovery?.selection ?? { mode: 'new' }, cwdRoot: 'managed-work' });
         if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
-        void started.context.completion!.then(result => {
+        void started.context.completion!.then(async result => {
           if (result.stopConfirmed && result.persisted && result.error === null) active.delete(attempt.id);
           readers.delete(started.context.request.invocationId);
           routes.delete(attempt.id);
+          if (result.stopConfirmed && result.persisted && result.error === null
+            && attempts.getAttempt(attempt.projectId, attempt.id).status === 'verifying') {
+            try { await taskVerification?.execute(attempt.projectId, attempt.id); }
+            catch (error) {
+              store.recordRunReason(attempt.projectId, attempt.runId,
+                error instanceof StorageError && typeof error.details?.reason === 'string'
+                  ? error.details.reason : 'task_verification_failed');
+            }
+          }
           // Verification and code rework still own the Run after Runtime completion.
           // Keep renewing until durable settlement confirms release.
           // 完成/失败/取消共用同一结算入口：是否释放由持久事实（活动 Attempt、
           // 停止/保留的占用、Run 状态）决定，不由结果 Promise 结束本身决定。
           settleRun(attempt.projectId, attempt.runId, fence);
+          scheduler.wake(attempt.projectId, attempt.runId);
+          try { options.notificationWake?.(); } catch { /* notifications do not change settlement */ }
         }, () => undefined);
       } catch (error) {
         cancelRequested.delete(attempt.id);
@@ -1116,6 +1161,7 @@ export function assembleWorkExecution(options: {
       probeCancellation.abort();
       if (heartbeatTimer !== null) { clearTimeout(heartbeatTimer); heartbeatTimer = null; }
       await featureCloseout?.close();
+      await taskVerification?.close();
       await scheduler.close();
       const result = await execution.close();
       const pendingAttemptIds = [...new Set([...pending(), ...result.pendingAttemptIds])];

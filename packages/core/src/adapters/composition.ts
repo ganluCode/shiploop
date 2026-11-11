@@ -153,6 +153,7 @@ import { createSqliteRuntimeFallbackSwitchService } from './sqlite/runtime-fallb
 import { createSqliteAttemptAccess } from './sqlite/attempt-store.js';
 import { createSqliteAttemptLifecycleStore } from './sqlite/attempt-lifecycle-store.js';
 import { createSqliteTaskCommitter } from './sqlite/task-commit.js';
+import { createTerminalWorkspaceRecovery } from './sqlite/terminal-workspace-recovery.js';
 import { createSqliteTaskClaimStore } from './sqlite/task-claim-store.js';
 import { createSqliteWorkspacePreparationStore } from './sqlite/workspace-preparation.js';
 import { createSqliteWorkspaceRetentionStore } from './sqlite/workspace-retention.js';
@@ -163,6 +164,7 @@ import { createSqlitePlanningMigrationService } from './sqlite/planning-migratio
 import { createSqliteWorkspaceAccess } from './sqlite/workspace.js';
 import { createWorkResourceStopVerifier } from '../application/work-resource-stop.js';
 import { createTaskVerificationCompletionService } from '../application/task-verification-completion.js';
+import { assembleWorkTaskVerification } from './work-task-verification.js';
 import type { TaskVerificationCompletionService } from '../application/task-verification-completion.js';
 import { createWorkspacePreparationService } from '../application/workspace-preparation.js';
 import { createWorkspaceRetentionService } from '../application/workspace-retention.js';
@@ -317,6 +319,9 @@ export interface CoreApplicationOptions {
   readonly maintenanceGate?: MaintenanceWriteGate;
   /** Trusted static adapter assembly; never a settings/argv/env field. */
   readonly workRuntimeFactory?: WorkRuntimeFactory;
+  /** Trusted custom verifier assembly. null is for externally driven test harnesses;
+   * production Hosts omit this and always use the built-in automatic consumer. */
+  readonly workTaskVerificationFactory?: Parameters<typeof assembleWorkExecution>[0]['taskVerificationFactory'] | null;
   /** Static Host dependency; supplying it does not authorize any repair or model call. */
   readonly gitAgentRuntimeFactory?: ProductionGitAgentRuntimeFactory;
   /** Explicit trusted recording policy; omitted means required. Never supplied by Work tools. */
@@ -558,6 +563,7 @@ const ALLOWED_OPTION_KEYS = [
   'workStartupRecoveryRequired',
   'maintenanceGate',
   'workRuntimeFactory',
+  'workTaskVerificationFactory',
   'gitAgentRuntimeFactory',
   'workRecordingMode',
   'batchDeliveryFactory',
@@ -680,6 +686,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
   }
   if (object.featureDeliveryFactory !== undefined && typeof object.featureDeliveryFactory !== 'function') {
     throw validationError(context, 'featureDeliveryFactory', 'trusted_factory_required');
+  }
+  if (object.workTaskVerificationFactory !== undefined && object.workTaskVerificationFactory !== null
+    && typeof object.workTaskVerificationFactory !== 'function') {
+    throw validationError(context, 'workTaskVerificationFactory', 'trusted_factory_required');
   }
   if (object.integrationPlanFactory !== undefined && typeof object.integrationPlanFactory !== 'function') {
     throw validationError(context, 'integrationPlanFactory', 'trusted_factory_required');
@@ -1309,6 +1319,15 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     });
     const finalizationRetry: FinalizationRetryExecutionPort = createFinalizationRetryExecutionService({
       planner: finalizationRetryPlanner,
+      recoverWorkspace: async request => {
+        const recovered = await createTerminalWorkspaceRecovery({ session, resources: workResources,
+          artifacts: createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore, limits: { maxReadBytes: 16_000_000 } }),
+          processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
+          retain: input => workspaceRetentionService.retain(input), publishEvidence: publishWorkspaceEvidence, nowUtcMs,
+        })(request);
+        if (recovered) { await startupRecovery.retry(); workExecution.start(); }
+        return recovered;
+      },
       facts: createSqliteExecutionResumeFactsReader(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       }),
@@ -1509,6 +1528,17 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     });
     const verificationStops = createVerificationStopControl();
     const workExecution = assembleWorkExecution({ session,
+      ...(object.workTaskVerificationFactory === null ? {} : {
+      taskVerificationFactory: (object.workTaskVerificationFactory as CoreApplicationOptions['workTaskVerificationFactory'])
+        ?? (identity => assembleWorkTaskVerification({ ...identity, session, resources: workResources,
+        artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
+        processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
+        driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+          confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
+        lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
+        completion: () => taskVerificationCompletion,
+        confirmProcessIdentity: async (projectId, process) => { await confirmWorkspaceProcessIdentity(projectId)(process); },
+      })), }),
       integration: {
         ensure: (projectId, runId) => dagIntegration!.ensure(projectId,runId),
         consumeRepairForRun: (projectId, runId) => dagIntegration!.consumeRepairForRun(projectId,runId),

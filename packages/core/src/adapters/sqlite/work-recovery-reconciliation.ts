@@ -23,7 +23,9 @@ interface ArtifactRow {
   failure_reason: string | null; revision: number; created_at: number; updated_at: number;
 }
 
-const ARTIFACT_LIMIT = 64;
+// Match the recording recovery bound: each event may publish both a content
+// artifact and attachments, plus progress manifests and event chunks.
+const ARTIFACT_LIMIT = 256;
 const GIT_OPERATION_LIMIT = 16;
 const WORKSPACE_OPERATION_LIMIT = 16;
 const RECORDING_MESSAGE_LIMIT = 256;
@@ -265,7 +267,7 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
           refs.push(...operation.result?.evidenceRefs ?? []);
           if (operation.result?.errorRef !== null && operation.result?.errorRef !== undefined) refs.push(operation.result.errorRef);
         }
-        if (new Set(refs).size > 64) verificationGaps.push('verification_artifact_limit');
+        if (new Set(refs).size > ARTIFACT_LIMIT) verificationGaps.push('verification_artifact_limit');
         const artifacts = loadArtifacts(source.projectId, refs);
         const dispatchLink = dispatch.link(dispatchAttempt(attempt));
         const alreadyReconciled = pendingGitOperations.length === 0 && run.status === 'paused' && workspace?.status === 'retained'

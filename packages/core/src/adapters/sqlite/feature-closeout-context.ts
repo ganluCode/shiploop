@@ -83,9 +83,19 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
           }
           proofs.push({ taskId: task.id, attemptId: attempt.id, verificationBatchId: evidence.id });
         }
-        const checkKeys = policy.featureChecks.filter(ref => selected.has(ref));
+        // Feature checks are their own confirmed scope, not necessarily checks
+        // already run by individual Tasks. Task proofs above remain mandatory.
+        const checkKeys = [...policy.featureChecks];
+        if (checkKeys.some(ref => !policy.checkDefinitions?.some(check => check.checkKey === ref))) fail('feature_check_scope_missing');
         if (!checkKeys.length) fail('feature_check_scope_missing');
-        const anchor = proofs.map(proof => attempts.getAttempt(projectId, proof.attemptId)).find(attempt => attempt.runId === runId);
+        const anchor = proofs.map(proof => attempts.getAttempt(projectId, proof.attemptId))
+          .find(attempt => attempt.runId === runId)
+          // A finalization-only Run intentionally has no coding Attempt. Reuse
+          // the latest passed historical Attempt as the evidence/workspace
+          // anchor; the current Run remains the control and delivery envelope.
+          ?? (run.purpose === 'execute' ? undefined : proofs
+            .map(proof => attempts.getAttempt(projectId, proof.attemptId))
+            .sort((left, right) => right.createdAtUtcMs - left.createdAtUtcMs)[0]);
         if (!anchor) fail('closeout_attempt_anchor_missing');
         const workspace = workspaces.readWorkspace(projectId, run.featureId);
         const binding = tx.getRepositoryBinding(projectId);

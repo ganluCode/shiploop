@@ -15,6 +15,16 @@ it.each([0, 1, 2])('default Core scan settles a Feature check exit=%i without re
       strategy: { runtime: 'fake', provider: 'test-provider', model: 'fake-model' } } }) });
   try {
     const { projectId, featureId, runId } = f.fixture;
+    if (exitCode === 0) {
+      // Real Features retain Planner Tasks alongside coding Tasks. Historical
+      // planning failures/cancellations are not coding verification subjects.
+      for (const status of ['cancelled', 'failed', 'passed']) {
+        f.db.prepare(`INSERT INTO tasks (id,created_at,updated_at,project_id,feature_id,title,status,
+          acceptance,execution_config,config_source,kind)
+          VALUES (?,?,?,?,?,?,?,'{}','{}','planning','planning')`)
+          .run(`historical-plan-${status}`, Date.now(), Date.now(), projectId, featureId, `Planner ${status}`, status);
+      }
+    }
     const before = f.db.prepare('SELECT count(*) AS n FROM attempts').get();
     const runtimeBefore = f.counts().runtimeCalls;
     expect(f.db.prepare('SELECT count(*) AS n FROM workspace_leases').get()).toEqual({ n: 0 });
@@ -54,6 +64,8 @@ it.each([0, 1, 2])('default Core scan settles a Feature check exit=%i without re
     expect(f.db.prepare("SELECT status FROM git_operations WHERE operation_type='feature_final_commit'").get())
       .toMatchObject({ status: expect.stringMatching(/^(succeeded|no_change)$/) });
     expect(f.db.prepare("SELECT count(*) AS n FROM run_dispatch_claims WHERE state='held'").get()).toEqual({ n: 0 });
+    expect(f.db.prepare("SELECT status FROM tasks WHERE feature_id=? AND kind='planning' ORDER BY status").all(featureId))
+      .toEqual([{ status: 'cancelled' }, { status: 'failed' }, { status: 'passed' }]);
     await f.core.workExecution.scan();
     expect(f.db.prepare("SELECT count(*) AS n FROM verification_batches WHERE operation='FeatureVerification.full'").get()).toEqual({ n: 1 });
   } finally { await f.close(); }

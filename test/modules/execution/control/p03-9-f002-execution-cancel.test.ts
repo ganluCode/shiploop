@@ -139,6 +139,32 @@ const viewerPrincipal = (): TrustedPrincipal => Object.freeze({
 });
 
 describe('P03-9 / F-002 Run/Batch 取消意图与终态竞争', () => {
+  it.each([true, false])('已恢复的 interrupted Attempt：stopConfirmed=%s 决定能否取消旧 Batch', async stopConfirmed => {
+    const f = await openClaimFixture();
+    try {
+      const attempt = claimAttempt(f);
+      const db = f.box.session.database;
+      db.prepare("UPDATE attempts SET status = 'interrupted' WHERE id = ?").run(attempt.id);
+      db.prepare('DELETE FROM workspace_leases WHERE owner_id = ?').run(attempt.id);
+      db.prepare(`INSERT INTO state_events (id, created_at, updated_at, revision, project_id, sequence,
+        event_type, aggregate_type, aggregate_id, aggregate_revision, payload, occurred_at, run_id, attempt_id, execution_stage)
+        VALUES (?, ?, ?, 1, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM state_events),
+          'work.recovery.updated', 'run', ?, 1, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), NOW, NOW, f.box.projectId, f.ids.runId, JSON.stringify({
+          phase: 'recorded', projectId: attempt.projectId, attemptId: attempt.id, runId: attempt.runId,
+          owner: attempt.owner, hostInstanceId: attempt.hostInstanceId,
+          executionVersion: attempt.executionVersion, stopConfirmed,
+        }), NOW, f.ids.runId, attempt.id, attempt.executionStage);
+      const before = readBatch(f, f.ids.batchId);
+      const result = await submitCancel(f, { batchId: f.ids.batchId, runId: null }, before.revision);
+      expect(completedResult(result)).toMatchObject({
+        outcome: stopConfirmed ? 'cancelled' : 'stop_uncertain',
+      });
+      expect(readAttempt(f, attempt.id).status).toBe('interrupted');
+      expect(readBatch(f, f.ids.batchId).attempts_created).toBe(before.attempts_created);
+    } finally { f.box.close(); }
+  });
+
   it('无活动执行：Run 原子取消、关联已停止 operation、阻止认领且预算/历史不变', async () => {
     const f = await openClaimFixture();
     try {

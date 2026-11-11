@@ -128,6 +128,8 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
     } })) };
   };
   const core = await openCoreApplication({
+    // This fixture explicitly seeds Task verification; only Feature closeout is automatic.
+    workTaskVerificationFactory: null,
     dataRoot: fixture.box.dataRoot, nowUtcMs,
     capabilityCatalog: createStaticRuntimeCapabilityCatalog([
       { runtimeId: 'fake', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] },

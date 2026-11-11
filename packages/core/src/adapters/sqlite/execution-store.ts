@@ -2346,8 +2346,23 @@ export function createSqliteExecutionAccess(
         AND status IN (${ACTIVE_ATTEMPT_STATUSES.map(() => '?').join(', ')})`,
     ).get(projectId, ...runIds, ...ACTIVE_ATTEMPT_STATUSES)!.count;
     const interruptedAttempts = session.database.prepare<unknown[], { count: number }>(
-      `SELECT COUNT(*) AS count FROM attempts WHERE project_id = ? AND run_id IN (${placeholders})
-        AND status = 'interrupted'`,
+      // Recovery preserves interrupted history. Only a matching, latest durable
+      // stop observation plus released occupancy resolves its stop uncertainty.
+      `SELECT COUNT(*) AS count FROM attempts a WHERE a.project_id = ? AND a.run_id IN (${placeholders})
+        AND a.status = 'interrupted' AND (
+          EXISTS (SELECT 1 FROM workspace_leases l WHERE l.owner_id = a.id)
+          OR COALESCE((SELECT
+            json_extract(e.payload, '$.stopConfirmed') = 1
+            AND json_extract(e.payload, '$.projectId') = a.project_id
+            AND json_extract(e.payload, '$.runId') = a.run_id
+            AND json_extract(e.payload, '$.attemptId') = a.id
+            AND json_extract(e.payload, '$.owner') = a.owner_id
+            AND json_extract(e.payload, '$.hostInstanceId') = a.host_instance_id
+            AND json_extract(e.payload, '$.executionVersion') = a.execution_version
+            FROM state_events e WHERE e.project_id = a.project_id AND e.attempt_id = a.id
+              AND e.event_type = 'work.recovery.updated'
+              AND json_extract(e.payload, '$.phase') IN ('observed', 'recorded', 'reprobed')
+            ORDER BY e.sequence DESC LIMIT 1), 0) <> 1)`,
     ).get(projectId, ...runIds)!.count;
     const leases = session.database.prepare<unknown[], { count: number }>(
       `SELECT COUNT(*) AS count FROM workspace_leases WHERE project_id = ? AND owner_id IN

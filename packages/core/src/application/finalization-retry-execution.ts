@@ -240,6 +240,8 @@ export interface FinalizationRetryExecutionDeps {
   };
   /** 同库只读现场（Batch 状态/预算、工作区与遗留占用）。 */
   readonly facts: ExecutionResumeFactsReader;
+  /** Explicit recovery of a stopped terminal workspace through trusted retention. */
+  readonly recoverWorkspace?: (request: { projectId: string; featureId: string; historicalRunId: string; workKey: string }) => Promise<boolean>;
   readonly nowMs?: () => number;
 }
 
@@ -271,7 +273,11 @@ export function createFinalizationRetryExecutionService(
       throw error;
     }
 
-    const planResult = await deps.planner.prepare({ projectId, ...payload });
+    let planResult = await deps.planner.prepare({ projectId, ...payload });
+    if (planResult.status === 'rejected' && planResult.reason === 'workspace_invalid'
+      && await deps.recoverWorkspace?.({ projectId, ...payload })) {
+      planResult = await deps.planner.prepare({ projectId, ...payload });
+    }
     if (planResult.status === 'rejected') return rejected(planResult.reason, planResult.detail);
     const plan = planResult.plan;
     if (plan.projectId !== projectId || plan.featureId !== payload.featureId

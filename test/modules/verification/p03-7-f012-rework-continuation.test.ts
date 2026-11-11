@@ -201,6 +201,11 @@ describe('F-012 submitVerification 结果分支', () => {
     expect(leaseCount(f)).toBe(0);
     expect(f.evaluate()).toMatchObject({ reason: 'ready', readyTaskIds: ['t-1'] });
 
+    /* Retry Batch may preserve a failed Task status; a rework snapshot is the
+       only path allowed to re-claim that Task. */
+    f.box.session.database.prepare("UPDATE tasks SET status = 'failed' WHERE id = 't-1'").run();
+    expect(f.evaluate()).toMatchObject({ reason: 'ready', readyTaskIds: ['t-1'] });
+
     /* 同一工作区凭证 + 返工快照认领新 Attempt（既有调度入口）。 */
     const secondAttemptId = 'attempt-rw-1';
     const secondInput = {

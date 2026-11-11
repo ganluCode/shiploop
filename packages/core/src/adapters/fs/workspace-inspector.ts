@@ -45,6 +45,7 @@ const GIT_PREFIX = ['/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor
   '-c', 'core.untrackedCache=false', '-c', `core.hooksPath=${devNull}`,
   '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'protocol.allow=never'];
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
+const isDependencyPath = (path: string): boolean => path.split('/').includes('node_modules');
 function fail(reason: WorkspaceInspectionReason): never { throw new WorkspaceInspectionError(reason); }
 const oid = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 function inside(root: string, path: string): boolean {
@@ -308,8 +309,8 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
           ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
           ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all'],
         ]);
-        const untracked = new Set(nulRecords(untrackedBytes!).map(safeRelative));
-        const ignored = new Set(nulRecords(ignoredBytes!).map(safeRelative));
+        const untracked = new Set(nulRecords(untrackedBytes!).map(safeRelative).filter(path => !isDependencyPath(path)));
+        const ignored = new Set(nulRecords(ignoredBytes!).map(safeRelative).filter(path => !isDependencyPath(path)));
         for (const [path, entry] of tracked) {
           if (entry.indexObject !== null) { untracked.delete(path); ignored.delete(path); }
         }
@@ -337,8 +338,12 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
             for (let entry = await dir.read(); entry !== null; entry = await dir.read()) {
               budget();
               if (prefix === '' && entry.name === '.git') continue;
-              if (++count > limits.maxFiles) fail('file_limit');
               const path = safeRelative(prefix ? `${prefix}/${entry.name}` : entry.name);
+              // Package managers commonly create symlinked dependency trees.
+              // They are generated inputs, not project source, so exclude only
+              // untracked node_modules paths from the workspace evidence scan.
+              if (isDependencyPath(path) && ![...snapshot.tracked.keys()].some(tracked => tracked === path || tracked.startsWith(`${path}/`))) continue;
+              if (++count > limits.maxFiles) fail('file_limit');
               const absolute = join(directory, entry.name);
               const before = await lstat(absolute, { bigint: true });
               if (before.isSymbolicLink()) fail('symlink_rejected');

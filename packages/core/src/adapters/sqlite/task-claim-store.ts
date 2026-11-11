@@ -183,6 +183,7 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
           /* 缺失记账行不默认可替换：fail-closed 视为代码尝试（必须返工快照）。 */
           const latestIsCode = latest !== undefined
             && (latestReservation === null || latestReservation.classification === 'code');
+          const infrastructureRetry = latest !== undefined && !latestIsCode;
           const rework = snapshot.rework;
           if (rework === undefined) {
             if (latestIsCode) fail('not_ready', { eligibility: 'rework_input_required' });
@@ -198,7 +199,10 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             }
             if (previous.executionVersion >= executionVersion) fail('not_ready', { eligibility: 'stale_task' });
           }
-          const changed = db.prepare("UPDATE tasks SET status = 'running', execution_version = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND project_id = ? AND revision = ? AND execution_version = ? AND status = 'pending' AND manual_block = 0")
+          const claimableStatus = rework !== undefined || infrastructureRetry
+            ? "status IN ('pending', 'failed')"
+            : "status = 'pending'";
+          const changed = db.prepare(`UPDATE tasks SET status = 'running', execution_version = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND project_id = ? AND revision = ? AND execution_version = ? AND ${claimableStatus} AND manual_block = 0`)
             .run(executionVersion, now, task.id, valid.projectId, valid.expectedRevision, valid.executionVersion);
           if (changed.changes !== 1) fail('stale_task');
           db.prepare(`INSERT INTO attempts (id, created_at, updated_at, project_id, feature_id, run_id, task_id,

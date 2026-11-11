@@ -2,7 +2,8 @@
 export type FeatureCloseoutStage = 'pending' | 'verifying' | 'verified' | 'repairing' | 'committing' | 'completed' | 'failed' | 'blocked' | 'reconcile_required';
 /** Raised only before a Verifier process is started. */
 export class FeatureCloseoutPreparationError extends Error {
-  constructor(readonly reason: 'feature_check_scope_missing' | 'feature_check_policy_invalid' | 'closeout_verification_identity_changed') {
+  constructor(readonly reason: 'feature_check_scope_missing' | 'feature_check_policy_invalid' | 'closeout_verification_identity_changed'
+    | 'feature_stop_unconfirmed' | 'feature_workspace_unavailable' | 'feature_tasks_not_passed' | 'feature_check_plan_unavailable') {
     super(reason); this.name = 'FeatureCloseoutPreparationError';
   }
 }

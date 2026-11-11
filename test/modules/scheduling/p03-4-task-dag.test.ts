@@ -43,8 +43,14 @@ describe('P03-4 deterministic Task DAG', () => {
     try {
       f.box.session.database.prepare('UPDATE tasks SET status = ? WHERE id = ?').run(status, 't-1');
       const result = f.evaluate();
-      expect(result.readyTaskIds).toEqual([]);
-      expect(result.reason).toBe('dependency_failed');
+      if (status === 'failed') {
+        expect(result.readyTaskIds).toEqual(['t-1']);
+        expect(result.reason).toBe('ready');
+        expect(result.tasks.find(t => t.taskId === 't-1')?.reason).toBe('ready');
+      } else {
+        expect(result.readyTaskIds).toEqual([]);
+        expect(result.reason).toBe('dependency_failed');
+      }
       expect(result.tasks.find(t => t.taskId === 't-2')?.reason).toBe('dependency_failed');
     } finally { f.box.close(); }
   });
@@ -163,8 +169,8 @@ describe('P03-4 deterministic Task DAG', () => {
       db.prepare("UPDATE tasks SET status = 'failed' WHERE id = 't-1'").run();
       db.prepare("UPDATE tasks SET manual_block = 1 WHERE id = 't-2'").run();
       db.prepare("UPDATE tasks SET attempt_counter = 3, code_attempts_used = 3 WHERE id = 't-3'").run();
-      expect(f.evaluate().reason).toBe('dependency_failed');
-      expect(f.evaluate().tasks.map(t => t.reason)).toEqual(['dependency_failed', 'waiting_approval', 'budget_exhausted']);
+      expect(f.evaluate().reason).toBe('ready');
+      expect(f.evaluate().tasks.map(t => t.reason)).toEqual(['ready', 'waiting_approval', 'budget_exhausted']);
       db.prepare("UPDATE approvals SET status = 'superseded'").run();
       expect(f.evaluate().reason).toBe('waiting_approval');
     } finally { f.box.close(); }

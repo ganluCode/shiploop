@@ -16,6 +16,31 @@ import { createHash } from 'node:crypto';
 import { mapStateEvent } from '../../../packages/core/src/ports/events.ts';
 
 describe('F-004 atomic Task claim', () => {
+  it('reclaims a failed infrastructure Attempt without a code rework snapshot', async () => {
+    const f = await openClaimFixture();
+    try {
+      const first = f.store().claimTask(f.input()).receipt.attempt;
+      const db = f.box.session.database;
+      db.prepare("UPDATE attempts SET status = 'failed', execution_stage = 'runtime', ended_at = ?, error_kind = 'timeout' WHERE id = ?")
+        .run(NOW + 1, first.id);
+      db.prepare("UPDATE task_attempt_reservations SET classification = 'infrastructure', reason = 'runtime_failed:timeout' WHERE attempt_key = ?")
+        .run(first.id);
+      db.prepare("UPDATE tasks SET status = 'failed', code_attempts_used = 0 WHERE id = 't-1'").run();
+      db.prepare('DELETE FROM workspace_leases').run();
+      db.prepare('DELETE FROM execution_slot_claims').run();
+      db.prepare('DELETE FROM run_dispatch_claims').run();
+      db.prepare('DELETE FROM feature_resource_leases').run();
+      const revision = (db.prepare("SELECT revision FROM tasks WHERE id = 't-1'").get() as { revision: number }).revision;
+
+      const retry = f.store().claimTask({
+        ...f.input(), claimKey: 'infra-retry', expectedRevision: revision, executionVersion: 1,
+      });
+      expect(retry.receipt.attempt.number).toBe(2);
+      expect(retry.receipt.attempt.inputSnapshot.rework).toBeUndefined();
+      expect(retry.receipt.counts.codeAttempts).toBe(1);
+    } finally { f.box.close(); }
+  });
+
   it('commits one preparing Attempt, fencing, cumulative reservations, three gates and a public event', async () => {
     const f = await openClaimFixture();
     try {

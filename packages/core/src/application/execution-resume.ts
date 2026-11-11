@@ -325,12 +325,13 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
     /* P05-1 / F-010：planning resume 复用既有 Run（不新建 Run），Batch 的
      * maxRuns 维度不适用；按尝试/无进展/deadline 与 Run 尝试上限重核。 */
     const planningRun = run.purpose === 'plan';
+    const finalizationRun = isFinalizationOnlyRun(run);
     if (planningRun) {
       const limits = batch.budgetSnapshot.batch;
       if (batch.attemptsCreated >= limits.maxTotalAttempts
         || batch.noProgressRuns >= limits.maxNoProgressRuns
         || nowMs >= limits.deadlineUtcMs || !runBudget.allowed) return notResumable('budget_exhausted');
-    } else if (!batchBudget.allowed || !runBudget.allowed) return notResumable('budget_exhausted');
+    } else if ((!finalizationRun && !batchBudget.allowed) || !runBudget.allowed) return notResumable('budget_exhausted');
 
     /* P05-1 / F-010：planning Run 的显式 resume 走独立就绪判定（规划上下文/
      * planning Task/预算/deadline/占用/工作区；不调 coding DAG 预演，也不要求
@@ -370,12 +371,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       // P03-9 / F-012：finalization-only Run 的 input/config scope 刻意不含编码
       // Task，不能走编码 DAG 预演。它只重新核对全 Task passed、计划授权、检查
       // 政策、工作区与预算；审批/代码/Git operation 仍由 F-012 完成编排重核。
-      const finalizationOnly = isFinalizationOnlyRun(run);
-      if (finalizationOnly
+      if (finalizationRun
         && (view.plan.tasks.length === 0 || view.plan.tasks.some(task => task.status !== 'passed'))) {
         return notResumable('evidence_invalid');
       }
-      dag = finalizationOnly ? null : evaluateTaskDagAfterResume(view, nowMs);
+      dag = finalizationRun ? null : evaluateTaskDagAfterResume(view, nowMs);
       if (dag !== null) {
         const rejected = rejectReasonForDag(dag, view);
         if (rejected !== null) return notResumable(rejected);

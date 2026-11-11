@@ -1,0 +1,134 @@
+import { randomUUID } from 'node:crypto';
+import { createWorkTaskVerificationConsumer } from '../application/work-task-verification.js';
+import { createNodeTaskVerificationExecutor } from '../application/node-task-verification.js';
+import type { TaskVerificationCompletionService } from '../application/task-verification-completion.js';
+import { createArtifactVerifier } from '../application/artifact-verify.js';
+import { validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
+import { validateRuntimeExecutionResult, validateRuntimeStopEvidence } from '../ports/runtime-execution.js';
+import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
+import { isPlanningAttemptSnapshot } from '../ports/attempt-store.js';
+import { StorageError } from '../ports/errors.js';
+import { createSqliteAttemptAccess } from './sqlite/attempt-store.js';
+import { createSqliteVerificationStore } from './sqlite/verification-store.js';
+import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
+import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
+import type { assembleFeatureCloseout } from './feature-closeout.js';
+
+type Dependencies = Parameters<typeof assembleFeatureCloseout>[0];
+
+export function selectFrozenTaskChecks(copy: unknown, taskId?: string) {
+  const policy = validateConfirmedTaskVerificationPolicy(copy ?? {}, { operation: 'WorkTaskVerification.policy' });
+  const checks = policy.checkDefinitions?.filter(check => check.scope !== 'project'
+    && !(check.scope === 'module' && policy.featureChecks?.includes(check.checkKey))
+    && (!taskId || !check.requirementRefs.length || check.requirementRefs.includes(taskId))) ?? [];
+  if (!checks.length || !checks.some(check => check.required)) {
+    throw new StorageError('conflict', 'WorkTaskVerification.policy', 'Confirmed local Task checks are required',
+      { details: { reason: 'task_check_policy_missing' } });
+  }
+  return checks;
+}
+
+/** Consume only frozen policy and independently stopped Runtime evidence. */
+export function assembleWorkTaskVerification(options: Dependencies & {
+  completion(): TaskVerificationCompletionService;
+}) {
+  const { session } = options;
+  const attempts = createSqliteAttemptAccess(session);
+  const verification = createSqliteVerificationStore(session);
+  const atomic = createSqliteAtomicCommandStore(session);
+  const verifier = createArtifactVerifier({ artifacts: options.artifacts, files: options.files,
+    limits: { maxReadBytes: 4_000_000 } });
+  const cwdReader = createBaselineWorkspaceReader();
+  const now = options.nowUtcMs ?? Date.now;
+  const fail = (reason: string): never => {
+    throw new StorageError('conflict', 'WorkTaskVerification.execute', 'Task verification blocked', { details: { reason } });
+  };
+  const shutdown = new AbortController();
+  const consumer = createWorkTaskVerificationConsumer({ read: (p, a) => attempts.getAttempt(p, a),
+    async execute(attempt) {
+      if (isPlanningAttemptSnapshot(attempt.inputSnapshot)) return;
+      // Restart recovery must re-establish ownership before this consumer runs.
+      if (attempt.owner !== options.ownerId || attempt.hostInstanceId !== options.hostInstanceId) fail('verification_owner_recovery_required');
+      const projectId = attempt.projectId;
+      const view = atomic.transact('TaskVerification.authorize', tx => {
+        const run = tx.getExecutionRun(projectId, attempt.runId);
+        const batch = tx.getExecutionBatch(projectId, run.batchId);
+        if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
+          || !['queued', 'running', 'paused'].includes(run.status)
+          || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
+          || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+        return { run, batch };
+      });
+      const deadline = Math.min(view.batch.deadlineAtUtcMs,
+        (view.run.startedAtUtcMs ?? view.run.createdAtUtcMs) + view.run.runTimeLimitMs);
+      if (deadline <= now()) fail('verification_parent_deadline');
+      const body = await verifier.readVerifiedContent(projectId, attempt.inputSnapshot.group.snapshot.artifactId);
+      const snapshot = JSON.parse(Buffer.from(body.content).toString('utf8'));
+      if (snapshot.projectId !== projectId || snapshot.taskId !== attempt.taskId) fail('verification_snapshot_identity');
+      const checks = selectFrozenTaskChecks(snapshot.checkPolicy?.copy, attempt.taskId);
+      if (!attempt.diagnosticRef) fail('runtime_evidence_missing');
+      const evidence = await verifier.readVerifiedContent(projectId, attempt.diagnosticRef!);
+      const settled = JSON.parse(Buffer.from(evidence.content).toString('utf8'));
+      if (settled.kind !== 'runtime-settlement' || settled.identity?.attemptId !== attempt.id
+        || settled.identity?.sessionId !== attempt.sessionId || settled.identity?.invocationId !== attempt.invocationId
+        || settled.execution?.failure !== null || settled.recording?.complete !== true) fail('runtime_evidence_invalid');
+      const result = validateRuntimeExecutionResult(settled.execution.result);
+      const stopped = validateRuntimeStopEvidence(settled.stop.evidence);
+      if (result.terminal !== 'completed' || !stopped.confirmed) fail('runtime_not_stopped');
+      const workspace = session.database.prepare<[string, string], {
+        repository_binding_id: string; repository_binding_revision: number; repo_identity: string;
+        canonical_path: string; git_common_dir: string; branch: string; base_commit: string;
+      }>('SELECT * FROM managed_workspaces WHERE project_id=? AND feature_id=?').get(projectId, attempt.featureId);
+      if (!workspace) fail('verification_workspace_missing');
+      const baseline = { repositoryBindingId: workspace!.repository_binding_id,
+        repositoryBindingRevision: workspace!.repository_binding_revision, repoIdentity: workspace!.repo_identity,
+        canonicalPath: workspace!.canonical_path, gitCommonDir: workspace!.git_common_dir,
+        branch: workspace!.branch, baseCommit: workspace!.base_commit };
+      const inspector = await options.inspectorFor(projectId);
+      const before = verificationCodeIdentity(await inspector.inspect(baseline), { executionDigest: snapshot.checkPolicy.digest });
+      const assertCurrent = () => {
+        shutdown.signal.throwIfAborted();
+        const current = attempts.getAttempt(projectId, attempt.id);
+        if (current.status !== 'verifying' || current.executionVersion !== attempt.executionVersion
+        || current.hostInstanceId !== options.hostInstanceId) fail('verification_attempt_changed');
+        atomic.transact('TaskVerification.control', tx => {
+          const run = tx.getExecutionRun(projectId, attempt.runId);
+          const batch = tx.getExecutionBatch(projectId, run.batchId);
+          if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
+            || !['queued', 'running', 'paused'].includes(run.status)
+            || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
+            || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+        });
+      };
+      const executor = createNodeTaskVerificationExecutor({ atomic, verification, processes: options.processes,
+        artifacts: options.artifacts, files: options.files, stopControl: options.stopControl,
+        confirmProcessIdentity: async process => { assertCurrent(); await options.confirmProcessIdentity(projectId, process); },
+        resolveCwd: async ref => {
+          assertCurrent();
+          const cwd = await cwdReader.resolveContainedCwd(baseline.canonicalPath, ref);
+          if (cwd.status !== 'inside') return fail('verification_cwd_unavailable');
+          return cwd.canonicalPath;
+        },
+        resolveEnvironment: ref => { if (ref !== null) fail('verification_environment_unavailable'); return {}; },
+      });
+      const checked = await executor.start({ projectId, featureId: attempt.featureId, runId: attempt.runId, signal: shutdown.signal,
+        taskId: attempt.taskId, attemptId: attempt.id, executionVersion: attempt.executionVersion,
+        batchId: randomUUID(), operation: 'TaskVerification.local', evidenceOperationId: randomUUID(), codeDigest: before.codeDigest,
+        policyDigest: snapshot.checkPolicy.digest, environmentSummary: {}, deadlineUtcMs: deadline,
+        plan: { status: 'ready', selectedChecks: checks }, targets: checks.map(check => check.checkKey),
+        assertCurrentIdentity: async () => { assertCurrent();
+          return verificationCodeIdentity(await inspector.inspect(baseline)).codeDigest === before.codeDigest; },
+      });
+      const after = verificationCodeIdentity(await inspector.inspect(baseline), { executionDigest: snapshot.checkPolicy.digest });
+      assertCurrent();
+      await options.completion().complete({ identity: { projectId, attemptId: attempt.id, owner: attempt.owner,
+        hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion },
+        taskId: attempt.taskId, runId: attempt.runId, verificationBatchId: checked.batchId,
+        observation: { runtime: { result, stopped }, workspaceHeld: true, beforeIdentity: before, afterIdentity: after,
+          testCounts: Object.fromEntries(checked.results.filter(check => check.testCount !== null).map(check => [check.checkKey, check.testCount!])) },
+        failures: Object.fromEntries(checked.results.filter(check => check.status === 'failed').map(check => [check.checkKey, 'code' as const])),
+      });
+    },
+  });
+  return { execute: consumer.execute, async close() { shutdown.abort(); await consumer.close(); } };
+}

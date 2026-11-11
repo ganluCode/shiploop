@@ -170,10 +170,12 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
     .policies.executionLimits?.value.maxAttemptsPerTask;
   for (const id of order) {
     const task = byId.get(id)!, fact = facts.get(id)!, deps = dependencies.get(id)!;
+    const retryableFailed = task.status === 'failed' && (input.pendingTaskIds as string[]).includes(id);
     let reason: TaskDagReason;
     if (fact.manualBlock) reason = 'waiting_approval';
     else if (validPass.has(id)) reason = 'all_passed';
-    else if (['passed', 'failed', 'skipped', 'cancelled'].includes(task.status)
+    else if (['passed', 'skipped', 'cancelled'].includes(task.status)
+      || (task.status === 'failed' && !retryableFailed)
       || !(input.pendingTaskIds as string[]).includes(id)) reason = 'dependency_failed';
     else if (deps.some(dep => facts.get(dep)!.manualBlock)) reason = 'waiting_approval';
     else if (deps.some(dep => !validPass.has(dep) && ['passed', 'failed', 'skipped', 'cancelled'].includes(byId.get(dep)!.status))) reason = 'dependency_failed';
