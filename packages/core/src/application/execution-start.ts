@@ -92,7 +92,7 @@ import {
   evaluateBatchBudgetReservation,
 } from '../ports/execution-budget.js';
 import type { ExecutionBudgetProposal } from '../ports/execution-budget.js';
-import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
+import { evaluateExecutionMemberApproval, evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import type { PlanArtifactRef } from '../ports/feature-plan.js';
@@ -265,9 +265,15 @@ function submitMultiExecutionStart(
   const inputMap = new Map<string, ExecutionPreviewInputRefSummary>();
   const facts: Array<{ snapshot: typeof snapshots[number]; pendingTasks: typeof snapshots[number]['tasks']; inputs: ExecutionPreviewInputRefSummary[]; approval: { planDigest: string; checkPolicyDigest: string; decisionId: string | null } }> = [];
   for (const snapshot of snapshots) {
-    const validity = evaluatePlanApprovalValidity({ planDigest: snapshot.feature.planDigest, planStatus: snapshot.feature.planStatus, taskCount: snapshot.tasks.length,
-      decisions: transaction.listPlanApprovals(prepared.projectId, snapshot.feature.id), currentCheckPolicyDigest: checkPolicyDigest });
     const pendingTasks = snapshot.tasks.filter((task) => task.status === 'pending' || task.status === 'failed');
+    const memberCheckPolicyDigest = resolveCurrentCheckPolicyDigest(
+      global === null ? null : { scopeRevision: global.revision, payload: global.payload },
+      project === null ? null : { scopeRevision: project.revision, payload: project.payload },
+      { featureId: snapshot.feature.id, taskIds: snapshot.tasks.map(task => task.id), planDigest: snapshot.feature.planDigest,
+        decisions: transaction.listPlanApprovals(prepared.projectId, snapshot.feature.id) });
+    const validity = evaluateExecutionMemberApproval({ planDigest: snapshot.feature.planDigest, planStatus: snapshot.feature.planStatus, taskCount: snapshot.tasks.length,
+      deliveredWithoutPendingWork: pendingTasks.length === 0 && snapshot.feature.status === 'completed' && snapshot.feature.deliveryStatus === 'succeeded',
+      decisions: transaction.listPlanApprovals(prepared.projectId, snapshot.feature.id), currentCheckPolicyDigest: memberCheckPolicyDigest });
     if (!validity.valid || snapshot.feature.planDigest === null
       || pendingTasks.length === 0 && (snapshot.feature.status !== 'completed' || snapshot.feature.deliveryStatus !== 'succeeded')) return reject();
     const refs = new Map<string, PlanArtifactRef>();
@@ -286,7 +292,7 @@ function submitMultiExecutionStart(
     }
     strategyEntries.push(...snapshot.tasks.slice().map((task) => ({ taskId: task.id, featureId: snapshot.feature.id, digest: computeExecutionStrategyCopyDigest({ executionConfig: task.executionConfig, configSource: task.configSource, configSourceKey: task.configSourceKey }) })));
     permissionEntries.push(...snapshot.tasks.slice().map((task) => ({ taskId: task.id, featureId: snapshot.feature.id, digest: computeExecutionPermissionsDigest(readPermissionsFace(deps.permissions, { projectId: prepared.projectId, featureId: snapshot.feature.id, taskId: task.id }).grants) })));
-    facts.push({ snapshot, pendingTasks, inputs, approval: { planDigest: snapshot.feature.planDigest, checkPolicyDigest, decisionId: validity.currentDecisionId } });
+    facts.push({ snapshot, pendingTasks, inputs, approval: { planDigest: snapshot.feature.planDigest, checkPolicyDigest: validity.checkPolicyDigest, decisionId: validity.currentDecisionId } });
   }
   const strategies = strategyEntries.slice().sort((left, right) => left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : left.featureId < right.featureId ? -1 : 1).map(({ taskId, digest }) => ({ taskId, digest }));
   const permissions = permissionEntries.slice().sort((left, right) => left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : left.featureId < right.featureId ? -1 : 1).map(({ taskId, digest }) => ({ taskId, digest }));
@@ -305,7 +311,7 @@ function submitMultiExecutionStart(
   const runnableFacts = facts.filter(fact => fact.pendingTasks.length > 0);
   if (!budget.allowed || runnableFacts.length === 0 || runnableFacts.length > prepared.budget.batch.maxRuns) return reject();
   const batch = transaction.insertExecutionBatch({ projectId: prepared.projectId, phaseId: phase.id, featureId: first.id, batchId: randomUUID(),
-    scopeSnapshot: { schemaVersion: 1, featureIds: memberIds, previewDigest: prepared.previewDigest,
+    scopeSnapshot: { schemaVersion: 1, featureIds: memberIds, executionFeatureIds: runnableFacts.map(fact => fact.snapshot.feature.id), previewDigest: prepared.previewDigest,
       ...(prepared.authorization === undefined ? {} : { authorization: prepared.authorization }) },
     configSnapshot: { schemaVersion: 1, approval: { planDigest: prepared.planDigest, checkPolicyDigest }, concurrency: prepared.concurrency,
       tasks: strategyEntries, permissions: permissionEntries,
@@ -326,7 +332,8 @@ function submitMultiExecutionStart(
     enqueueAuthorizedRunInTransaction(transaction, { projectId: prepared.projectId, runId: run.id, source: 'start', reason: run.reason });
     runIds.push(run.id);
   }
-  const receipt = createAcceptedReceipt({ ...receiptIdentity, operation: OPERATION, operationId: batch.id, batchId: batch.id, runId: runIds[0]!, runIds });
+  const receipt = createAcceptedReceipt({ ...receiptIdentity, operation: OPERATION, operationId: batch.id, batchId: batch.id, runId: runIds[0]!,
+    ...(runIds.length > 1 ? { runIds } : {}) });
   transaction.saveReceipt(receipt);
   return receipt;
 }
@@ -412,6 +419,8 @@ function submitMultiExecutionRetry(
     const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
       global === null ? null : { scopeRevision: global.revision, payload: global.payload },
       project === null ? null : { scopeRevision: project.revision, payload: project.payload },
+      { featureId, taskIds: snapshot.tasks.map(task => task.id), planDigest: snapshot.feature.planDigest,
+        decisions: transaction.listPlanApprovals(prepared.projectId, featureId) },
     );
     const validity = evaluatePlanApprovalValidity({
       planDigest: snapshot.feature.planDigest,
@@ -726,6 +735,7 @@ export function createExecutionStartService(deps: ExecutionStartServiceDeps): Ex
       const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
         globalSettings === null ? null : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
         projectSettings === null ? null : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+        { featureId: feature.id, taskIds: snapshot.tasks.map(task => task.id), planDigest: feature.planDigest, decisions },
       );
       const validity = evaluatePlanApprovalValidity({
         planDigest: feature.planDigest,

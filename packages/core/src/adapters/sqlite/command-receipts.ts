@@ -172,10 +172,11 @@ export function createSqliteCommandReceiptAccess(
     const batch = db.prepare('SELECT scope_snapshot FROM execution_batches WHERE project_id = ? AND id = ?')
       .get(projectId, batchId) as { scope_snapshot: string } | undefined;
     if (batch === undefined) return undefined;
-    const scope = parseJsonColumn(batch.scope_snapshot, RECEIPT_READ_OPERATION, 'invalid_scope_json') as { featureIds?: unknown };
-    const members = scope?.featureIds;
-    if (!Array.isArray(members) || members.length === 0 || members.length > 16 ||
-        members.some(id => typeof id !== 'string') || new Set(members).size !== members.length) {
+    const scope = parseJsonColumn(batch.scope_snapshot, RECEIPT_READ_OPERATION, 'invalid_scope_json') as { featureIds?: unknown; executionFeatureIds?: unknown };
+    const authorized = scope?.featureIds;
+    const members = scope?.executionFeatureIds ?? authorized;
+    if (!Array.isArray(authorized) || !Array.isArray(members) || members.length === 0 || members.length > 16 ||
+        members.some(id => typeof id !== 'string' || !authorized.includes(id)) || new Set(members).size !== members.length) {
       throw new StorageError('corrupt', RECEIPT_READ_OPERATION, '固定 Batch 范围损坏', { details: { reason: 'corrupt_receipt_association' } });
     }
     if (members.length === 1) return undefined;

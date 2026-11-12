@@ -39,12 +39,14 @@ export const EXECUTION_RESUME_REJECTED_REASONS = [
   'workspace_invalid',
   /** 父预算（计数/deadline）已耗尽；resume 不重置预算。 */
   'budget_exhausted',
+  'budget_usage_unconfirmed',
   /** 已 passed Task 的持久证据不再有效，需显式重新检查/修复授权。 */
   'evidence_invalid',
   /** 目标仍有编码依赖未满足（失败/跳过/等待其他 Task）。 */
   'dependency_blocked',
   /** 启动恢复门控未开放。 */
   'startup_recovery',
+  'preflight_failed',
 ] as const;
 export type ExecutionResumeRejectedReason = (typeof EXECUTION_RESUME_REJECTED_REASONS)[number];
 
@@ -101,6 +103,7 @@ export interface PreparedExecutionResumeReady {
 }
 
 export interface PreparedExecutionResumeNotResumable {
+  readonly blockers?: readonly import('./execution-preflight.js').ExecutionPreflightIssue[];
   readonly kind: 'not_resumable';
   readonly reason: ExecutionResumeRejectedReason;
   readonly targetKind: 'run' | 'batch' | 'feature';

@@ -28,6 +28,7 @@ import {
   TASK_TERMINAL_EVENT_TYPE,
   TASK_ACTION_REQUIRED_EVENT_TYPE,
   EXECUTION_RUN_TERMINAL_EVENT_TYPE,
+  EXECUTION_RUN_PAUSED_EVENT_TYPE,
   FEATURE_FINALIZED_EVENT_TYPE,
   FEATURE_FINALIZATION_BLOCKED_EVENT_TYPE,
 } from './execution-store.js';
@@ -553,6 +554,7 @@ export const NOTIFICATION_SUMMARY_SCHEMA_VERSION = 1 as const;
  * 不产生 delivery；新订阅类型经端口版本化扩展，不猜下游渠道。
  */
 export const NOTIFICATION_SUBSCRIPTION_EVENT_TYPES = [
+  EXECUTION_RUN_PAUSED_EVENT_TYPE,
   ATTEMPT_UPDATED_EVENT_TYPE,
   TASK_TERMINAL_EVENT_TYPE,
   TASK_ACTION_REQUIRED_EVENT_TYPE,
@@ -598,6 +600,8 @@ export function deriveNotificationSummary(
 ): Readonly<Record<string, unknown>> | null {
   const aggregateId = event.aggregate.id;
   switch (event.type) {
+    case EXECUTION_RUN_PAUSED_EVENT_TYPE:
+      return {schemaVersion:NOTIFICATION_SUMMARY_SCHEMA_VERSION,kind:'run_paused',runId:aggregateId};
     case ATTEMPT_UPDATED_EVENT_TYPE: {
       const fallback = (event.payload as { fallback?: { runId: string; category: string; provider: string; model: string; fromModel?: string } }).fallback;
       return fallback ? { schemaVersion: NOTIFICATION_SUMMARY_SCHEMA_VERSION, kind: 'model_fallback',

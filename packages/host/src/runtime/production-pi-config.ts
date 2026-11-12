@@ -27,7 +27,7 @@ export interface ProductionPiConfig {
   readonly schemaVersion: 1;
   readonly providers: readonly ProductionPiProvider[];
   readonly notifications?: { readonly feishu?: { readonly enabled?: boolean;
-    readonly notify?: Partial<Record<'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>> } };
+    readonly notify?: Partial<Record<'run_started' | 'task_started' | 'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>> } };
   readonly pi_agent?: {
     readonly transient_retry_attempts?: number;
     readonly transient_retry_backoff_base_seconds?: number;
@@ -142,7 +142,7 @@ export function parseProductionPiConfig(value: unknown): ProductionPiConfig {
       const f = record(n.feishu, ['enabled', 'notify']);
       if (f.enabled !== undefined && typeof f.enabled !== 'boolean') reject();
       if (f.notify !== undefined) {
-        const switches = record(f.notify, ['task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked']);
+        const switches = record(f.notify, ['run_started', 'task_started', 'task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked']);
         if (Object.values(switches).some(v => typeof v !== 'boolean')) reject();
       }
     }

@@ -29,11 +29,13 @@ const NOW_ISO = new Date(NOW).toISOString();
 /** 夹具能力目录允许的组合：pi/anthropic + 枚举模型 claude-sonnet / claude-sonnet-2。 */
 const GLOBAL_PAYLOAD: SettingsPayload = {
   schemaVersion: 2,
+  locale: 'en-US',
   strategies: { defaultStrategy: { runtime: 'pi', provider: 'anthropic', model: 'claude-sonnet' } },
   policies: { verification: { requireChecksBeforeDone: true } },
 };
 const GLOBAL_PAYLOAD_V2: SettingsPayload = {
   schemaVersion: 2,
+  locale: 'en-US',
   strategies: { defaultStrategy: { runtime: 'pi', provider: 'anthropic', model: 'claude-sonnet-2' } },
   policies: { executionLimits: { maxConcurrentWorks: 1 } },
 };
@@ -120,6 +122,22 @@ function toPublicEvent(row: StateEventProbeRow) {
 }
 
 describe('F-009 配置幂等命令', () => {
+  it('persists a large valid project check policy with a bounded replayable receipt', async () => {
+    const s = await setup();
+    const checks = Array.from({ length: 64 }, (_, i) => ({ checkKey: `check-${i}`, scope: 'task', kind: 'command',
+      argv: ['/usr/bin/node', '/confirmed/local/check-runner.js', `check-${i}`, `test/unit/module-${i}/local.test.ts`],
+      cwdRef: null, environmentRef: null, timeout: 600000, required: true, requirementRefs: [`task-${i}`] }));
+    const payload = { ...PROJECT_PAYLOAD, policies: { verification: { checkDefinitions: checks,
+      fullFallback: { checkRefs: checks.map(check => check.checkKey) } } } };
+    const input = s.projectCreate({ payload });
+    const receipt = await s.service.submit(s.owner, input);
+    expect(receipt.status).toBe('completed');
+    if (receipt.status !== 'completed') throw new Error('expected completed');
+    expect(completedResult(receipt)).toMatchObject({ revision: 1, payloadOmitted: true, payloadDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(Buffer.byteLength(JSON.stringify(receipt.result))).toBeLessThan(16384);
+    expect(JSON.parse(s.probe.settingsRow('project', s.project.id)!.payload)).toEqual(payload);
+    expect(await s.service.submit(s.owner, input)).toEqual({ ...receipt, replayed: true });
+  });
   it('全局创建原子保存配置/创建事件/回执；结果与持久状态一致且不含执行就绪语义', async () => {
     const s = await setup();
     const input = s.globalCreate();
@@ -235,6 +253,7 @@ describe('F-009 配置幂等命令', () => {
         commandId: input.commandId,
         payload: {
           policies: { verification: { requireChecksBeforeDone: true } },
+          locale: 'en-US',
           schemaVersion: 2,
           strategies: { defaultStrategy: { model: 'claude-sonnet', provider: 'anthropic', runtime: 'pi' } },
         },

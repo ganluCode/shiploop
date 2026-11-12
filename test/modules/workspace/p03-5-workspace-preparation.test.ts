@@ -17,6 +17,9 @@ import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapt
 import { createSqliteWorkspacePreparationStore } from '../../../packages/core/src/adapters/sqlite/workspace-preparation.ts';
 import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters/sqlite/workspace.ts';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
+import { createSqliteExecutionAccess } from '../../../packages/core/src/adapters/sqlite/execution-store.ts';
+import { createSqliteRunDispatchSettlement } from '../../../packages/core/src/adapters/sqlite/dispatch-settlement.ts';
+import { enqueueAuthorizedRunInTransaction } from '../../../packages/core/src/application/execution-dispatch.ts';
 import { createCompletedReceipt } from '../../../packages/core/src/ports/commands.ts';
 import { createResultRef } from '../../../packages/core/src/ports/command-receipts.ts';
 import { validateWorkspaceBaseline } from '../../../packages/core/src/ports/workspace.ts';
@@ -28,6 +31,105 @@ import { NOW } from '../../helpers/p03-3/budget-fixture.ts';
 import { commitAll } from '../../helpers/git-repo.ts';
 import { openClaimFixture } from '../../helpers/p03-4/task-claim-fixture.ts';
 import { git } from '../../helpers/git-repo.ts';
+
+async function successorFixture(existing: boolean) {
+  const f = await fixture([[], []]);
+  const first = existing ? await f.service.prepare(f.input) : null;
+  const source = f.box.box.repoDirA;
+  const sourceBranch = git(['symbolic-ref', '--short', 'HEAD'], source).trim();
+  git(['checkout', '-b', 'verified-predecessor'], source);
+  writeFileSync(join(source, 'dependency.txt'), 'delivered dependency\n');
+  commitAll(source, 'predecessor delivery');
+  const target = git(['rev-parse', 'HEAD'], source).trim();
+  git(['checkout', sourceBranch], source);
+  const evidenceRef = first?.operation.result!.evidenceRefs[0]
+    ?? await f.options.publishEvidence(f.ids.projectId, randomUUID(), { kind: 'fixture-unstarted' });
+  createSqliteAttemptLifecycleStore(f.box.session, { workspaceAuthority: f.authority, nowUtcMs: () => NOW }).apply({
+    ...f.input.identity, runId: f.input.runId, taskId: f.input.taskId, notificationId: 'fixture-old-planning-stopped',
+    kind: 'preparation_failed', errorKind: 'configuration', evidenceRef });
+  f.box.session.database.prepare("UPDATE runs SET status='cancelled' WHERE id=?").run(f.ids.runId);
+  const dispatch = f.box.session.database.prepare('SELECT id,claim_version,owner_id,host_instance_id FROM run_dispatch_claims WHERE run_id=?').get(f.ids.runId) as
+    { id: string; claim_version: number; owner_id: string; host_instance_id: string };
+  f.box.session.transactWrite('fixture.releaseOldRun', () => createSqliteRunDispatchSettlement(f.box.session, { nowUtcMs: () => NOW })
+    .settleInTransaction({ projectId: f.ids.projectId, runId: f.ids.runId, expected: { claimId: dispatch.id,
+      claimVersion: dispatch.claim_version, ownerId: dispatch.owner_id, hostInstanceId: dispatch.host_instance_id } }));
+  const run = createSqliteExecutionAccess(f.box.session, { nowUtcMs: () => NOW });
+  const previous = f.box.session.transactWrite('fixture.readRun', () => run.getExecutionRunInTransaction(f.ids.projectId, f.ids.runId));
+  const next = f.box.session.transactWrite('fixture.successorRun', () => run.insertExecutionRunInTransaction({
+    projectId: f.ids.projectId, batchId: f.ids.batchId, featureId: f.box.featureId, runId: randomUUID(), purpose: 'execute',
+    inputSnapshot: { ...previous.inputSnapshot, workspaceBaseline: { repositoryBindingId: f.workspace.binding.id,
+      repositoryBindingRevision: f.workspace.binding.bindingRevision, baseCommit: target } }, configSnapshot: {},
+    status: 'queued', scopeDigest: previous.scopeDigest, workKey: previous.workKey, dispatchOrdinal: 2,
+    maxAttemptsPerRun: 2, runTimeLimitMs: 3600000, reason: null,
+  }));
+  f.box.atomic.transact('fixture.authorizeNewRun', tx => enqueueAuthorizedRunInTransaction(tx,
+    { projectId: f.ids.projectId, runId: next.id, source: 'start' }));
+  const claimed = createSqliteTaskClaimStore(f.box.session, { workspaceAuthority: f.authority, nowUtcMs: () => NOW })
+    .claimTask({ ...f.inputTask(1), runId: next.id, workspace: f.token }).receipt;
+  const input = { ...f.input, runId: next.id, taskId: claimed.attempt.taskId, claimKey: claimed.claimKey,
+    operationId: randomUUID(), identity: { projectId: claimed.attempt.projectId, attemptId: claimed.attempt.id,
+      owner: claimed.attempt.owner, hostInstanceId: claimed.attempt.hostInstanceId, executionVersion: claimed.attempt.executionVersion } };
+  return { ...f, first, target, input, source };
+}
+
+it.each(['clean', 'dirty', 'diverged', 'receipt-retry', 'head-retry'] as const)('integrates a verified successor baseline into a retained worktree: %s', async mode => {
+  const f = await successorFixture(true);
+  try {
+    const initial = f.first!.workspace;
+    const sourceHead = git(['rev-parse', 'HEAD'], f.source);
+    if (mode === 'dirty') writeFileSync(join(f.token.canonicalPath, 'local.txt'), 'preserve local work');
+    if (mode === 'diverged') {
+      writeFileSync(join(f.token.canonicalPath, 'local.txt'), 'preserve divergent work');
+      commitAll(f.token.canonicalPath, 'recorded divergent work');
+      // The preparation must never infer ownership of an unrecorded descendant.
+    }
+    const beforeHead = git(['rev-parse', 'HEAD'], f.token.canonicalPath);
+    if (mode === 'head-retry') {
+      const service = createWorkspacePreparationService({ ...f.options, store: { ...f.store,
+        recordCheckpoint(...args) {
+          if (args[2] === 'head') throw new Error('head_checkpoint_fault');
+          f.store.recordCheckpoint(...args);
+        } } });
+      await expect(service.prepare(f.input)).rejects.toThrow('head_checkpoint_fault');
+      expect(git(['rev-parse', 'HEAD'], f.token.canonicalPath).trim()).toBe(f.target);
+    }
+    if (mode === 'receipt-retry') {
+      f.box.session.database.exec("CREATE TRIGGER successor_receipt_fault BEFORE UPDATE ON workspace_operations WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT,'successor_receipt_fault'); END");
+      await expect(f.service.prepare(f.input)).rejects.toThrow('successor_receipt_fault');
+      expect(git(['rev-parse', 'HEAD'], f.token.canonicalPath).trim()).toBe(f.target);
+      f.box.session.database.exec('DROP TRIGGER successor_receipt_fault');
+    }
+    if (mode === 'dirty' || mode === 'diverged') {
+      await expect(f.service.prepare(f.input)).rejects.toThrow();
+      expect(git(['rev-parse', 'HEAD'], f.token.canonicalPath)).toBe(beforeHead);
+      expect(readFileSync(join(f.token.canonicalPath, 'local.txt'), 'utf8')).toContain('preserve');
+    } else {
+      const result = await f.service.prepare(f.input);
+      expect(result.operation.status).toBe('succeeded');
+      expect(result.workspace.baseCommit).toBe(initial.baseCommit);
+      expect(result.workspace.headCommit).toBe(f.target);
+      expect(result.operation.inputSnapshot.baseline).toEqual(f.first!.operation.inputSnapshot.baseline);
+      expect(readFileSync(join(f.token.canonicalPath, 'dependency.txt'), 'utf8')).toBe('delivered dependency\n');
+      expect((await f.service.prepare(f.input)).workspace.headCommit).toBe(f.target);
+      expect(f.box.session.database.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get())
+        .toEqual({ attempts_created: 2, runtime_starts: 0 });
+    }
+    expect(git(['rev-parse', 'HEAD'], f.source)).toBe(sourceHead);
+    expect(f.first!.workspace.baseCommit).toBe(initial.baseCommit);
+  } finally { f.box.close(); }
+}, 120000);
+
+it('creates a successor worktree at a verified dependency commit outside source main', async () => {
+  const f = await successorFixture(false);
+  try {
+    const sourceHead = git(['rev-parse', 'HEAD'], f.source);
+    const result = await f.service.prepare(f.input);
+    expect(result.operation.status).toBe('succeeded');
+    expect(result.workspace.baseCommit).toBe(f.target);
+    expect(result.workspace.headCommit).toBe(f.target);
+    expect(git(['rev-parse', 'HEAD'], f.source)).toBe(sourceHead);
+  } finally { f.box.close(); }
+}, 120000);
 
 it('rechecks a completed preparation and rejects an unrecorded descendant HEAD without resetting files', async () => {
   const f = await fixture();

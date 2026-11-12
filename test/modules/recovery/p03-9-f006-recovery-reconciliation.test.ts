@@ -5,7 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { createSqliteWorkRecoveryReconciliationStore } from '../../../packages/core/src/adapters/sqlite/work-recovery-reconciliation.ts';
 import { createSqliteGitOperationStore } from '../../../packages/core/src/adapters/sqlite/git-operations.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
+import { canRecoverFailedVerification } from '../../../packages/core/src/adapters/sqlite/failed-verification-recovery.ts';
+import { createSqliteAttemptAccess } from '../../../packages/core/src/adapters/sqlite/attempt-store.ts';
 import { createSqliteWorkStartupRecoveryStore } from '../../../packages/core/src/adapters/sqlite/work-startup-recovery.ts';
+import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createRecoveryGitReader } from '../../../packages/core/src/adapters/fs/recovery-git-reader.ts';
 import { createGitCommitDriver } from '../../../packages/core/src/adapters/fs/git-commit-driver.ts';
 import { createWorkspaceInspector } from '../../../packages/core/src/adapters/fs/workspace-inspector.ts';
@@ -82,9 +85,11 @@ async function publishJson(f: BindingFixture, value: unknown): Promise<string> {
 function recoveryStack(f: BindingFixture, options: {
   readonly onFinalize?: () => void;
   readonly onPublish?: (evidence: unknown) => void;
+  readonly stopConfirmed?: boolean;
 } = {}) {
+  let failure: unknown;
   const stopVerifier = createWorkResourceStopVerifier({
-    process: { recoverStop: async () => ({ confirmed: true }) },
+    process: { recoverStop: async () => ({ confirmed: options.stopConfirmed ?? true }) },
     finalize: async () => { options.onFinalize?.(); return true; },
   });
   const resources = createSqliteWorkResourceAccess(f.session, {
@@ -109,15 +114,72 @@ function recoveryStack(f: BindingFixture, options: {
   });
   const startup = createWorkStartupRecovery({
     store: createSqliteWorkStartupRecoveryStore(f.session, { nowUtcMs: () => NOW }),
-    process: { recoverStop: async () => ({ confirmed: true }) },
+    process: { recoverStop: async () => ({ confirmed: options.stopConfirmed ?? true }) },
     publishEvidence: (_projectId, evidence) => publishJson(f, evidence),
-    reconcile: reconciler.reconcile,
+    reconcile: async evidence => {
+      try { return await reconciler.reconcile(evidence); }
+      catch (error) { failure = error; throw error; }
+    },
     nowUtcMs: () => NOW,
   });
-  return { startup, reconciler, stopVerifier, resources, store };
+  return { startup, reconciler, stopVerifier, resources, store, failure: () => failure };
 }
 
 describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconciliation', () => {
+  it.each(['stopped', 'unknown', 'stale-task'] as const)('reconciles a non-code verification failure only with current ownership and stopped processes: %s', async mode => {
+    const f = await openBindingFixture({ secondTask: true });
+    try {
+      const claim = f.claimAndLaunch('t-1');
+      seedWorkspace(f, claim.receipt);
+      markRunning(f, claim.receipt);
+      seedStoppedSession(f, claim.receipt);
+      f.session.database.prepare("UPDATE attempts SET status='failed', error_kind='non_code_failure', execution_stage='verification', ended_at=? WHERE id=?")
+        .run(NOW, claim.receipt.attempt.id);
+      f.session.database.prepare("UPDATE tasks SET status='pending', execution_version=execution_version+? WHERE id='t-1'")
+        .run(mode === 'stale-task' ? 1 : 0);
+      f.session.database.prepare("UPDATE tasks SET status='passed' WHERE id='t-2'").run();
+      f.session.database.prepare("UPDATE runs SET status='paused', reason='infrastructure_error' WHERE id=?").run(f.runId);
+      const failed = f.query('SELECT * FROM attempts WHERE id=?', claim.receipt.attempt.id);
+      const task = f.query("SELECT * FROM tasks WHERE id='t-1'");
+      expect(canRecoverFailedVerification(f.session, createSqliteAttemptAccess(f.session).getAttempt(f.projectId, claim.receipt.attempt.id))).toBe(mode !== 'stale-task');
+      const stack = recoveryStack(f, { stopConfirmed: mode !== 'unknown' });
+      await stack.startup.recover();
+      await stack.startup.retry();
+      expect(stack.startup.state(), String(stack.failure())).toMatchObject({ status: mode === 'stopped' ? 'complete' : 'blocked' });
+      expect(f.query('SELECT * FROM attempts WHERE id=?', claim.receipt.attempt.id)).toEqual(failed);
+      expect(f.query("SELECT * FROM tasks WHERE id='t-1'")).toEqual(task);
+      expect(f.query("SELECT status FROM tasks WHERE id='t-2'")).toEqual({ status: 'passed' });
+      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: mode === 'stopped' ? 0 : 3 });
+      expect(f.query('SELECT status FROM managed_workspaces')).toEqual({ status: mode === 'stopped' ? 'retained' : 'quarantined' });
+    } finally { f.close(); }
+  });
+  it('recovers an unstarted claim before workspace preparation without taking over the previous writer', async () => {
+    const f = await openBindingFixture({ secondTask: true });
+    try {
+      const old = f.claimTask('t-1');
+      seedWorkspace(f, old.receipt);
+      const evidenceRef = await publishJson(f, { fixture: 'previous writer stopped before runtime' });
+      const a = old.receipt.attempt;
+      expect(createSqliteAttemptLifecycleStore(f.session, { workspaceAuthority: f.authority, nowUtcMs: () => NOW })
+        .apply({ projectId: f.projectId, attemptId: a.id, owner: a.owner, hostInstanceId: a.hostInstanceId,
+          executionVersion: a.executionVersion, runId: f.runId, taskId: a.taskId, notificationId: 'old-unstarted',
+          kind: 'preparation_failed', errorKind: 'configuration', evidenceRef }).disposition).toBe('applied');
+      const before = f.query('SELECT * FROM managed_workspaces');
+      const next = f.claimTask('t-2');
+      const stack = recoveryStack(f);
+      stack.startup.enter();
+      await stack.startup.recover();
+      expect(stack.startup.state(), String(stack.failure())).toEqual({ status: 'complete', reason: null });
+      expect(f.query('SELECT * FROM managed_workspaces')).toEqual(before);
+      expect(f.query('SELECT status FROM runs WHERE id=?', f.runId)).toEqual({ status: 'paused' });
+      expect(f.query('SELECT status FROM attempts WHERE id=?', next.receipt.attempt.id)).toEqual({ status: 'interrupted' });
+      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: 0 });
+      expect(f.query("SELECT status,code_attempts_used FROM tasks WHERE id='t-2'"))
+        .toEqual({ status: 'pending', code_attempts_used: 0 });
+      expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches'))
+        .toEqual({ attempts_created: 2, runtime_starts: 0 });
+    } finally { f.close(); }
+  });
   it('[case:stopped-holder-recovery] verifies the surviving Git/worktree facts, pauses the Run and releases only the matching recovered holder', async () => {
     const f = await openBindingFixture({ secondTask: true });
     const claim = f.claimAndLaunch('t-1');

@@ -27,6 +27,14 @@ import { createHash } from 'node:crypto';
 import { stableStringify } from './feature-plan.js';
 import type { VerificationPolicyV2 } from './settings-schema.js';
 import type { FeaturePlanStatus, PlanApprovalStatus } from './plan-store.js';
+import { featureCheckRefs, localTaskChecks } from './task-verification-policy.js';
+
+export interface FeatureCheckPolicyScope {
+  readonly featureId: string;
+  readonly taskIds: readonly string[];
+  readonly planDigest?: string | null;
+  readonly decisions?: readonly PlanApprovalDecisionIdentity[];
+}
 
 /**
  * 检查政策身份摘要的领域前缀：把摘要锚定到「Feature 计划适用检查政策 v1」
@@ -42,9 +50,20 @@ export const CHECK_POLICY_DIGEST_DOMAIN = 'shiploop:feature-plan-check-policy:v1
  * 可区分，且与任何实配政策不碰撞）。输入必须先经 settings-schema 校验
  * （有效配置合并输出），本函数只接收已校验的政策段值。
  */
-export function computeFeatureCheckPolicyDigest(verification: VerificationPolicyV2 | undefined): string {
-  const canonical = stableStringify({ verificationPolicy: verification ?? null });
-  return createHash('sha256').update(`${CHECK_POLICY_DIGEST_DOMAIN}\n${canonical}`, 'utf8').digest('hex');
+export function computeFeatureCheckPolicyDigest(verification: VerificationPolicyV2 | undefined, scope?: FeatureCheckPolicyScope): string {
+  let policy = verification;
+  const scoped = scope !== undefined && verification?.featureChecksByFeature !== undefined;
+  if (scoped) {
+    const refs = new Set([...featureCheckRefs(verification, scope.featureId),
+      ...scope.taskIds.flatMap(id => localTaskChecks(verification!, id).map(check => check.checkKey))]);
+    policy = { requireChecksBeforeDone: verification!.requireChecksBeforeDone,
+      featureChecks: [...featureCheckRefs(verification, scope.featureId)].sort(),
+      checkDefinitions: verification!.checkDefinitions?.filter(check => refs.has(check.checkKey))
+        .sort((a, b) => a.checkKey.localeCompare(b.checkKey)),
+      modules: verification!.modules };
+  }
+  const canonical = stableStringify({ verificationPolicy: policy ?? null });
+  return createHash('sha256').update(`${CHECK_POLICY_DIGEST_DOMAIN}${scoped ? ':scoped-v2' : ''}\n${canonical}`, 'utf8').digest('hex');
 }
 
 /* ------------------------------------------------------------------ *
@@ -86,6 +105,8 @@ export interface PlanApprovalDecisionIdentity {
   readonly subjectDigest: string;
   /** 决策绑定的检查政策摘要（v7 遗留升级为 null——不等于任何当前身份）。 */
   readonly checkPolicyDigest: string | null;
+  /** Verified content-addressed legacy policy, never an alternate approval. */
+  readonly checkPolicySnapshot?: VerificationPolicyV2;
   readonly status: PlanApprovalStatus;
 }
 
@@ -179,4 +200,18 @@ export function evaluatePlanApprovalValidity(input: PlanApprovalValidityInput): 
     return invalid('plan_changed', staleApproved.id);
   }
   return invalid('not_approved');
+}
+
+/** Completed inputs are not re-executed under the successor's check policy.
+ * Actual delivery/commit/evidence is independently fenced by DAG integration. */
+export function evaluateExecutionMemberApproval(input: PlanApprovalValidityInput & {
+  readonly deliveredWithoutPendingWork: boolean;
+}): PlanApprovalValidity {
+  if (!input.deliveredWithoutPendingWork) return evaluatePlanApprovalValidity(input);
+  const rejected = input.decisions.find(decision => decision.subjectDigest === input.planDigest && decision.status === 'rejected');
+  if (rejected) return evaluatePlanApprovalValidity({ ...input, decisions: [rejected] });
+  const delivered = input.decisions.find(decision => decision.subjectDigest === input.planDigest
+    && decision.status === 'approved' && decision.checkPolicyDigest !== null);
+  return evaluatePlanApprovalValidity({ ...input,
+    currentCheckPolicyDigest: delivered?.checkPolicyDigest ?? input.currentCheckPolicyDigest });
 }

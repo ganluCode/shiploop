@@ -18,6 +18,13 @@ import { openSqliteStorageSession, type SqliteStorageSession, type SqliteStorage
 type Row = Record<string, unknown>;
 const LIMIT = 256;
 const OPERATION = 'storage.upgrade';
+export function upgradeBackupFileLimit(artifactCount: number): number {
+  if (!Number.isSafeInteger(artifactCount) || artifactCount < 0 || artifactCount > Number.MAX_SAFE_INTEGER - 2) {
+    throw new TypeError('Invalid upgrade artifact count');
+  }
+  // Include the database and one spare slot for the verifier's inclusive budget check.
+  return Math.max(20_000, artifactCount + 2);
+}
 function blocked(reason: string): never {
   throw new StorageError('busy', OPERATION, '升级前执行停止核验未通过', { details: { reason } });
 }
@@ -158,14 +165,18 @@ export async function openUpgradedSqliteStorage(options: SqliteStorageSessionOpt
   try {
     if (fromVersion > 0 && fromVersion < migrations.length) {
       try {
+        const count = table(session.database, 'artifacts')
+          ? (session.database.prepare('SELECT count(*) AS count FROM artifacts').get() as { count: number }).count : 0;
+        const limits = { maxFiles: upgradeBackupFileLimit(count) };
         const service = createBackupPackageService({ session, dataRoot: options.dataRoot,
           backupRoot: join(options.dataRoot, 'backups'), files: createArtifactFileStore({ dataRoot: options.dataRoot }),
           preserveRecordingGapsForUpgrade: true,
+          limits,
           // Startup holds the OS lock, no adapters/listeners exist yet, and this gate never writes the old schema.
           maintenanceGate: createMaintenanceWriteGate() });
         const result = await service.create({ backupId: `upgrade-v${fromVersion}-${randomUUID()}`, owner: 'host-upgrade', hostInstanceId: randomUUID() });
         packagePath = result.packagePath;
-        const report = await createBackupPackageVerificationService({ dataRoot: options.dataRoot }).verify({ packagePath });
+        const report = await createBackupPackageVerificationService({ dataRoot: options.dataRoot, limits }).verify({ packagePath });
         // A rollback snapshot must faithfully retain old gaps, not invent lost
         // recording events. Ordinary restore verification still reports them as
         // incomplete; every other check must pass, including files and SQLite.

@@ -201,7 +201,7 @@ export function computeFinalizationRetryScope(plan: FinalizationRetryPlan): Fina
       checkKeys: [...plan.finalVerification.checkKeys],
     },
     approval: {
-      required: true,
+      required: plan.approval.required,
       valid: plan.approval.valid,
       approvalItemId: plan.approval.approvalItemId,
       reason: plan.approval.reason,
@@ -484,6 +484,7 @@ export function createFinalizationRetryExecutionService(
     const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
       globalSettings === null ? null : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
       projectSettings === null ? null : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+      { featureId: snapshot.feature.id, taskIds: snapshot.tasks.map(task => task.id), planDigest: snapshot.feature.planDigest, decisions },
     );
     if (checkPolicyDigest !== prepared.plan.current.checkPolicyDigest) {
       return reject('authorization_stale', 'check_policy_changed');

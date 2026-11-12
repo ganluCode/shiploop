@@ -1,0 +1,1 @@
+Read the immutable artifact bound to a Required inputs purpose in this invocation. Returns artifactId, sha256, sizeBytes and verified integrity evidence. Paths and arbitrary artifact IDs are not accepted. Read every required input before implementation; other documents are not substitutes.

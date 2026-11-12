@@ -37,13 +37,13 @@ function claimErrorReason(error: unknown): string {
     if (typeof error.details?.eligibility === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(error.details.eligibility)) {
       return error.details.eligibility;
     }
-    if (typeof error.details?.reason === 'string') return error.details.reason;
+    if (typeof error.details?.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(error.details.reason)) return error.details.reason;
   }
   if (error instanceof PublicError) {
     if (typeof error.details?.eligibility === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(error.details.eligibility)) {
       return error.details.eligibility;
     }
-    if (typeof error.details?.reason === 'string') return error.details.reason;
+    if (typeof error.details?.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(error.details.reason)) return error.details.reason;
   }
   const reason = error !== null && typeof error === 'object'
     ? (error as { readonly reason?: unknown }).reason
@@ -109,10 +109,12 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
       options.store.recordRunReason(run.projectId, run.runId, reason);
       diagnostics.set(key(run.projectId, run.runId), result);
       return result;
-    } catch {
+    } catch (error) {
+      const observed = claimErrorReason(error);
+      const diagnostic = observed === 'claim_rejected' ? 'feature_dag_admission_failed' : observed;
       const result: SchedulerRunResult = { projectId: run.projectId, runId: run.runId,
-        reason: 'scheduler_capability_missing', capabilityGaps: ['feature_dag_admission'], claimed: false, handoff: null };
-      options.store.recordRunReason(run.projectId, run.runId, result.reason);
+        reason: 'scheduler_exception', diagnostic, capabilityGaps: [], claimed: false, handoff: null };
+      options.store.recordRunReason(run.projectId, run.runId, diagnostic);
       diagnostics.set(key(run.projectId, run.runId), result);
       return result;
     }
@@ -140,7 +142,15 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     // F-006：先结算已无活动执行的派发归属/槽位（暂停/取消/终态），再评估 DAG。
     // 结算失败不影响补扫：保留当前占槽，原因由调用方记录并可查询。
     if (options.beforeRun !== undefined) {
-      try { await options.beforeRun({ projectId, runId }); } catch { /* caller owns diagnostics */ }
+      try { await options.beforeRun({ projectId, runId }); } catch (error) {
+        const observed = claimErrorReason(error);
+        const diagnostic = observed === 'claim_rejected' ? 'run_preparation_failed' : observed;
+        const result: SchedulerRunResult = { projectId, runId, reason: 'scheduler_exception', diagnostic,
+          capabilityGaps: [], claimed: false, handoff: null };
+        options.store.recordRunReason(projectId, runId, diagnostic);
+        diagnostics.set(key(projectId, runId), result);
+        return result;
+      }
     }
     const run = options.store.readRun(projectId, runId);
     if (run.purpose === GIT_AGENT_REPAIR_RUN_PURPOSE) {
@@ -320,7 +330,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     } catch (error) {
       const reason = claimErrorReason(error);
       options.store.recordRunReason(projectId, runId, reason);
-      const result: SchedulerRunResult = { projectId, runId, reason: 'claim_rejected',
+      const result: SchedulerRunResult = { projectId, runId, reason: 'claim_rejected', diagnostic: reason,
         capabilityGaps: [], claimed: false, handoff: null };
       diagnostics.set(key(projectId, runId), result);
       return result;

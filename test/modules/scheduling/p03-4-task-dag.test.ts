@@ -135,7 +135,21 @@ describe('P03-4 deterministic Task DAG', () => {
       const view = createSqliteTaskDagStore(f.box.session).readTaskDagView(f.ids.projectId, f.ids.runId);
       const changed = dimension === 'unknown_cost' ? { ...view, batch: { ...view.batch,
         budgetSnapshot: { ...view.batch.budgetSnapshot, batch: { ...view.batch.budgetSnapshot.batch, maxCostTotal: 10 } } } } : view;
-      expect(evaluateTaskDag(changed, dimension === 'deadline' ? view.batch.deadlineAtUtcMs : NOW).reason).toBe('budget_exhausted');
+      expect(evaluateTaskDag(changed, dimension === 'deadline' ? view.batch.deadlineAtUtcMs : NOW).reason)
+        .toBe(dimension === 'unknown_cost' ? 'budget_usage_unconfirmed' : 'budget_exhausted');
+    } finally { f.box.close(); }
+  });
+
+  it('compares known resource usage to limits instead of blocking any configured limit', async () => {
+    const f = await fixture();
+    try {
+      const view = createSqliteTaskDagStore(f.box.session).readTaskDagView(f.ids.projectId, f.ids.runId);
+      const batch = { ...view.batch, budgetSnapshot: { ...view.batch.budgetSnapshot,
+        batch: { ...view.batch.budgetSnapshot.batch, maxTokenTotal: 1000, maxCostTotal: 10 } } };
+      expect(evaluateTaskDag({ ...view, batch, resourceUsage: {tokenUsed:100,costUsed:1} }, NOW).reason).toBe('ready');
+      expect(evaluateTaskDag({ ...view, batch, resourceUsage: {tokenUsed:1000,costUsed:1} }, NOW).reason).toBe('budget_exhausted');
+      expect(evaluateTaskDag({ ...view, batch, resourceUsage: {tokenUsed:100,costUsed:10} }, NOW).reason).toBe('budget_exhausted');
+      expect(evaluateTaskDag({ ...view, batch }, NOW).reason).toBe('budget_usage_unconfirmed');
     } finally { f.box.close(); }
   });
 

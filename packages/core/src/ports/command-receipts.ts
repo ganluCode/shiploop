@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto';
 import {
   RECEIPT_OPERATION_SPECS,
   PUBLIC_ERROR_CODES,
-  RECEIPT_RESULT_MAX_BYTES,
+  receiptResultMaxBytes,
   RESULT_REF_PREFIX,
   WIRE_MESSAGE_SCHEMA_VERSION,
   WORK_ACCEPTED_SCHEMA_VERSION,
@@ -300,14 +300,14 @@ function isValidErrorDetails(value: unknown): value is Record<string, unknown> {
 }
 
 /** completed 回执内嵌结果必须 JSON 安全且有界（与写入侧同一不变量）。 */
-function isBoundedJsonResult(value: unknown): boolean {
+function isBoundedJsonResult(value: unknown, operation: string): boolean {
   let text: string;
   try {
     text = JSON.stringify(value);
   } catch {
     return false;
   }
-  return Buffer.byteLength(text, 'utf8') <= RECEIPT_RESULT_MAX_BYTES;
+  return Buffer.byteLength(text, 'utf8') <= receiptResultMaxBytes(operation);
 }
 
 /**
@@ -459,7 +459,7 @@ export function mapPersistedCommandReceipt(
   } as const;
 
   if (row.status === 'completed') {
-    if (row.result === undefined || !isBoundedJsonResult(row.result)) {
+    if (row.result === undefined || !isBoundedJsonResult(row.result, row.operation)) {
       corrupt(operation, 'result');
     }
     if (!isValidResultRef(row.resultRef)) {
@@ -710,11 +710,11 @@ function validateReceiptShape(
     if (!Object.prototype.hasOwnProperty.call(object, 'result')) {
       throw validationError(context, 'receipt.result', 'completed 回执必须携带 result');
     }
-    if (!isBoundedJsonResult(object.result)) {
+    if (!isBoundedJsonResult(object.result, object.operation as string)) {
       throw validationError(
         context,
         'receipt.result',
-        `result 必须 JSON 安全且序列化不超过 ${RECEIPT_RESULT_MAX_BYTES} 字节`,
+        `result 必须 JSON 安全且序列化不超过 ${receiptResultMaxBytes(object.operation as string)} 字节`,
       );
     }
     if (!isValidResultRef(object.resultRef)) {

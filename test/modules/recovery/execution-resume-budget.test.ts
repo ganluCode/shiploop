@@ -11,10 +11,18 @@ const run = { inputSnapshot: { finalization: { schemaVersion: 1, kind: 'finaliza
 
 it('resumes an existing finalization Run at maxRuns without reserving another Run', () => {
   expect(evaluateResumeBudget(batch, run, now)).toBe(true);
-  expect(evaluateResumeBudget(batch, { ...run, inputSnapshot: {} }, now)).toBe(false);
 });
 
-it('preserves deadline, Batch counters and Run limits for finalization resume', () => {
+it('resumes the existing coding Run with maxRuns=1 without changing counters', () => {
+  const codingBatch = { ...batch, budgetSnapshot: { ...batch.budgetSnapshot, batch: { ...batch.budgetSnapshot.batch, maxRuns: 1 } }, runsCreated: 1 };
+  const codingRun = { ...run, inputSnapshot: {} };
+  const before = structuredClone({ batch: codingBatch, run: codingRun });
+  expect(evaluateResumeBudget(codingBatch, codingRun, now)).toBe(true);
+  expect(evaluateResumeBudget(codingBatch, codingRun, now)).toBe(true);
+  expect({ batch: codingBatch, run: codingRun }).toEqual(before);
+});
+
+it.each([run, { ...run, inputSnapshot: {} }])('preserves deadline, Batch counters and Run limits for resume (%j)', (run) => {
   expect(evaluateResumeBudget(batch, run, now + 1000)).toBe(false);
   expect(evaluateResumeBudget({ ...batch, attemptsCreated: 30 }, run, now)).toBe(false);
   expect(evaluateResumeBudget({ ...batch, runtimeStarts: 30 }, run, now)).toBe(false);

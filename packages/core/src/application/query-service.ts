@@ -615,6 +615,7 @@ export interface QueryService {
 }
 
 export interface QueryServiceOptions {
+  readonly executionPreflight?: import('../ports/execution-preflight.js').ExecutionPreflight;
   /** P06-6：四层标签计数与持久 Run 列表；未装配时拒绝新查询。 */
   readonly labelReads?: EntityLabelQueryReadStore;
   /** F-010 可见谓词下推的项目列表/计数窄读取端口。 */
@@ -1613,9 +1614,8 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
         if (view === undefined || !isProjectVisible(principal, view.feature.projectId)) {
           planEntityNotFound(operation, 'feature');
         }
-        // 当前决定 = 绑定当前 planDigest 的记录（同主体同摘要至多一条，DDL
-        // 唯一索引保证）；摘要变更后旧决策自然成为历史。planStatus 是权威审批
-        // 状态（拒绝后绝非 approved），不把拒绝显示为已批准。
+        // current 按计划摘要区分历史；同一计划可因检查政策变更保留多个决定。
+        // 有效批准仍由下方完整审批身份核验，不能只取第一条同计划记录。
         const currentDigest = view.feature.planDigest;
         const decisions = view.approvals.map((record) => ({
           ...toPublicPlanApprovalRecord(record),
@@ -1627,6 +1627,7 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
         const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
           view.settings.global,
           view.settings.project,
+          { featureId: view.feature.id, taskIds: view.taskIds ?? [], planDigest: view.feature.planDigest, decisions: view.approvals },
         );
         const validity = evaluatePlanApprovalValidity({
           planDigest: view.feature.planDigest,
@@ -1637,7 +1638,8 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
         });
         return {
           feature: toPublicFeatureRecord(view.feature),
-          currentDecision: decisions.find((decision) => decision.current) ?? null,
+          currentDecision: decisions.find((decision) => decision.current && decision.id === validity.currentDecisionId)
+            ?? decisions.find((decision) => decision.current) ?? null,
           decisions,
           validity,
         };
@@ -1791,7 +1793,8 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
           const evaluation = evaluateTaskDag(view.dag, nowUtcMs());
           schedule = {
             reason: evaluation.reason,
-            diagnostic: evaluation.diagnostic,
+            diagnostic: evaluation.diagnostic ?? (evaluation.reason === 'ready' && view.run.reason
+              && /^[a-z][a-z0-9_]{0,127}$/.test(view.run.reason) ? view.run.reason : null),
             readyTaskIds: [...evaluation.readyTaskIds],
             handoff: evaluation.handoff,
           };
@@ -3425,7 +3428,18 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
         if (view === undefined) {
           executionScheduleTargetNotFound(operation, 'run');
         }
-        return buildRunRecoveryDetailResult(view);
+        const result = buildRunRecoveryDetailResult(view);
+        if (view.run.status === 'paused' && view.run.purpose === 'execute' && view.finalization === null && options.executionPreflight) {
+          const issues = await options.executionPreflight(projectId, [view.run.featureId]);
+          const blockedBy = issues.length ? ['preflight_failed'] : [];
+          if (view.batch.budgetSnapshot.batch.maxTokenTotal !== undefined || view.batch.budgetSnapshot.batch.maxCostTotal !== undefined) {
+            blockedBy.push('budget_usage_unconfirmed');
+          }
+          if (blockedBy.length) return { ...result, startup: { ...result.startup,
+            nextSteps: result.startup.nextSteps.map(step => step.action === 'execution.resume'
+              ? {...step,executable:false,blockedBy:[...new Set([...step.blockedBy,...blockedBy])]} : step) } };
+        }
+        return result;
       } catch (error) {
         throw mapToPublicError(error, { operation });
       }

@@ -332,6 +332,7 @@ export interface PlanApprovalRecord {
    * v7 遗留行升级为 null——不等于任何当前身份（核验 fail-closed，需重新批准）。
    */
   readonly checkPolicyDigest: string | null;
+  readonly checkPolicySnapshot?: import('./settings-schema.js').VerificationPolicyV2;
   readonly status: PlanApprovalStatus;
   /** 决策人（可信主体 principalId；pending/superseded 历史形态可空）。 */
   readonly decisionActor: string | null;

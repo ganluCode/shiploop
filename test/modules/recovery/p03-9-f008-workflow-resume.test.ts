@@ -15,6 +15,11 @@ import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createSqliteExecutionAccess } from '../../../packages/core/src/adapters/sqlite/execution-store.ts';
+import { createExecutionResumeService } from '../../../packages/core/src/application/execution-resume.ts';
+import { createSqliteExecutionResumeFactsReader } from '../../../packages/core/src/adapters/sqlite/execution-resume.ts';
+import { createSqliteTaskDagStore } from '../../../packages/core/src/adapters/sqlite/task-dag-store.ts';
+import { createSqliteAttemptAccess } from '../../../packages/core/src/adapters/sqlite/attempt-store.ts';
+import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../../../packages/core/src/ports/execution-input-prepare.ts';
 import { createSqliteStateAccess } from '../../../packages/core/src/adapters/sqlite/state-store.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
 import { createWorkResourceStopVerifier } from '../../../packages/core/src/application/work-resource-stop.ts';
@@ -191,6 +196,32 @@ function expectRejected(receipt: CommandReceipt, reason: string): void {
 }
 
 describe('P04-4 / F-006 recovery command and fencing matrix', () => {
+  it('resumes the Run Feature when the Batch anchor belongs to another Feature', async () => {
+    const f = await openClaimFixture();
+    try {
+      const db = f.box.session.database;
+      const original = db.prepare('SELECT * FROM features WHERE id = ?').get(f.box.featureId) as Record<string, string | number | null>;
+      const anchor: Record<string, string | number | null> = { ...original, id: randomUUID(), branch_name: 'feat/test/anchor', plan_digest: null, plan_status: 'draft' };
+      const columns = Object.keys(anchor);
+      db.prepare(`INSERT INTO features (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...columns.map(key => anchor[key]));
+      const revision = await pauseRun(f);
+      const facts = createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW });
+      const service = createExecutionResumeService({
+        facts: { ...facts, readFacts(input) { const value = facts.readFacts(input); return { ...value, batch: { ...value.batch, featureId: String(anchor.id) } }; } },
+        dag: createSqliteTaskDagStore(f.box.session), attempts: createSqliteAttemptAccess(f.box.session),
+        permissions: TRUSTED_PROJECT_PERMISSIONS_READER, nowMs: () => NOW,
+      });
+      expect(await service.prepareExecutionResume(f.box.projectId, { runId: f.ids.runId, batchId: null }))
+        .toMatchObject({ kind: 'ready', featureId: f.box.featureId, runId: f.ids.runId });
+      const commandId = randomUUID();
+      const receipt = await submit(f, 'execution.resume', { runId: f.ids.runId, batchId: null }, revision, commandId);
+      expect(resultOf(receipt)).toMatchObject({ featureId: f.box.featureId, runIds: [f.ids.runId], resumed: true });
+      expect(await submit(f, 'execution.resume', { runId: f.ids.runId, batchId: null }, revision, commandId))
+        .toEqual({ ...receipt, replayed: true });
+      expect(readBatch(f, f.ids.batchId).runs_created).toBe(1);
+    } finally { f.box.close(); }
+  });
+
   it('[case:continue-once-fenced-budget] replays continue and claim once, retains cumulative starts, and fences late results after replacement', async () => {
     const f = await openClaimFixture();
     try {

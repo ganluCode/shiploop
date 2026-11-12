@@ -154,7 +154,7 @@ export interface FinalizationCompletionCommitAxis {
 }
 
 export interface FinalizationCompletionApprovalAxis {
-  readonly required: true;
+  readonly required: boolean;
   readonly valid: boolean;
   readonly approvalItemId: string | null;
   readonly reason: string | null;

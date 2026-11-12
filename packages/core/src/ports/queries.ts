@@ -1399,7 +1399,7 @@ export interface PublicPlanApprovalDecision extends PublicPlanApprovalRecord {
  */
 export interface FeatureApprovalsResult {
   readonly feature: PublicFeatureRecord;
-  /** 当前决定（绑定当前 planDigest 的记录）；尚无决定时为 null。 */
+  /** 当前计划的决定，优先核验选中的身份；尚无同计划决定时为 null。 */
   readonly currentDecision: PublicPlanApprovalDecision | null;
   /** 全部决策记录（含历史；稳定排序：decisionTime → id）。 */
   readonly decisions: readonly PublicPlanApprovalDecision[];
@@ -1421,6 +1421,7 @@ export interface SettingsScopeSnapshot {
  * 事务内取得；配置缺失为 null，与「项目存在但无覆盖」同一语义）。
  */
 export interface FeatureApprovalsView {
+  readonly taskIds?: readonly string[];
   readonly feature: FeatureRecord;
   readonly approvals: readonly PlanApprovalRecord[];
   /** 当前计划任务数（零 Task 不可执行；有效批准核验输入）。 */

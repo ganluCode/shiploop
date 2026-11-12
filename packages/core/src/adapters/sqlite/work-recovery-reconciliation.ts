@@ -1,7 +1,9 @@
-import { readCurrentWorkspaceWriter } from './workspace-writer.js';
+import { readCurrentWorkspaceWriter, isUnstartedClaimBeforeWorkspacePreparation } from './workspace-writer.js';
 import { createSqliteVerificationStore } from './verification-store.js';
 import { createSqliteDispatchRecovery, workRecoveryFingerprint } from './dispatch-recovery.js';
 import { createSqliteAttemptAccess } from './attempt-store.js';
+import { canRecoverFailedVerification } from './failed-verification-recovery.js';
+import { createSqliteExecutionAccess } from './execution-store.js';
 import { createSqliteGitOperationStore, GIT_OPERATION_COLUMNS, gitOperationRecordFromRow } from './git-operations.js';
 import { messageFromRow, manifestFromRow } from './work-recording-store.js';
 import { SESSION_COLUMNS, workSessionRecordFromRow } from './work-session-store.js';
@@ -300,7 +302,8 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         assertSourceIdentity(source, attempt);
         assertEvidenceRef(evidenceRef, source.projectId);
         assertEvidenceIdentity(source, attempt, evidence, 'reconciled');
-        if (attempt.status !== 'interrupted') fail('attempt_not_interrupted');
+        const failedVerification = canRecoverFailedVerification(session, attempt);
+        if (attempt.status !== 'interrupted' && !failedVerification) fail('attempt_not_interrupted');
         const run = db.prepare<[string, string], { status: string; revision: number }>(
           'SELECT status, revision FROM runs WHERE project_id = ? AND id = ?').get(source.projectId, source.runId);
         if (run === undefined) fail('run_missing');
@@ -309,11 +312,13 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
           'SELECT b.status FROM execution_batches b JOIN runs r ON r.batch_id = b.id WHERE r.id = ?').get(source.runId);
         if (!batch || !['queued', 'running', 'pausing', 'paused'].includes(batch.status)) fail('batch_not_recoverable');
         const task = db.prepare<[string], { execution_version: number }>('SELECT execution_version FROM tasks WHERE id = ?').get(attempt.taskId);
-        if (task?.execution_version !== attempt.executionVersion + 1) fail('stale_recovery_identity');
+        if (task?.execution_version !== attempt.executionVersion + (failedVerification ? 0 : 1)) fail('stale_recovery_identity');
         if (evidence.status !== 'reconciled' || evidence.gaps.length !== 0) fail('reconciliation_incomplete');
         const workspace = loadWorkspace(source.projectId, attempt.featureId);
         if (workspace === null) fail('workspace_missing');
-        assertCurrentWorkspaceOwner(workspace, attempt);
+        const untouched = release.mode === 'unstarted'
+          && isUnstartedClaimBeforeWorkspacePreparation(session, source.projectId, workspace.id, attempt.id);
+        if (!untouched) assertCurrentWorkspaceOwner(workspace, attempt);
         if (workspace.id !== evidence.workspace?.id) fail('workspace_identity_changed');
         const timestamp = now();
         /* P07-1 / F-008：显式补回执与占用释放/现场保留同一事务：仅接受同
@@ -338,14 +343,22 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
             }
           }
         }
-        updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
+        if (!failedVerification) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
         if (run!.status !== 'paused') {
           const changed = db.prepare(`UPDATE runs SET status = 'paused', reason = 'restart_recovery',
             revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?`)
             .run(timestamp, source.projectId, source.runId, run!.revision);
           if (changed.changes !== 1) fail('run_changed');
         }
-        updateWorkspace(workspace!, attempt, 'retained', evidence, timestamp);
+        if (!untouched) updateWorkspace(workspace!, attempt, 'retained', evidence, timestamp);
+        if (untouched) {
+          const execution = createSqliteExecutionAccess(session, { nowUtcMs: now });
+          const reservation = execution.getTaskAttemptReservationInTransaction(attempt.projectId, attempt.taskId, attempt.id);
+          if (reservation?.classification === 'code') execution.reclassifyTaskAttemptAsInfrastructureInTransaction({
+            projectId: attempt.projectId, taskId: attempt.taskId, attemptKey: attempt.id,
+            reason: 'workspace preparation never started; verified during recovery',
+          });
+        }
         // F-016：恢复核对成功后，遗留 Attempt 已确认停止且无其他活动 Attempt；
         // Task 不能继续停留在 running，否则显式 resume 的 DAG 预演会把历史执行
         // 误判为 resource_busy。这里只回退未通过、无活动占用的 Task，不触碰已
@@ -371,13 +384,14 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         assertEvidenceRef(evidenceRef, source.projectId);
         assertEvidenceIdentity(source, attempt, evidence, 'quarantined');
         const task = db.prepare<[string], { execution_version: number }>('SELECT execution_version FROM tasks WHERE id = ?').get(attempt.taskId);
-        if (task?.execution_version !== attempt.executionVersion + 1
+        const failedVerification = canRecoverFailedVerification(session, attempt);
+        if (task?.execution_version !== attempt.executionVersion + (failedVerification ? 0 : 1)
           || dispatch.link(dispatchAttempt(attempt)).gaps.includes('dispatch_generation_changed')) fail('stale_recovery_identity');
-        if (attempt.status !== 'interrupted') fail('attempt_not_interrupted');
+        if (attempt.status !== 'interrupted' && !failedVerification) fail('attempt_not_interrupted');
         const timestamp = now();
-        updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
+        if (!failedVerification) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
         const workspace = loadWorkspace(source.projectId, attempt.featureId);
-        if (workspace !== null) {
+        if (workspace !== null && !isUnstartedClaimBeforeWorkspacePreparation(session, source.projectId, workspace.id, attempt.id)) {
           assertCurrentWorkspaceOwner(workspace, attempt);
           updateWorkspace(workspace, attempt, 'quarantined', evidence, timestamp);
         }

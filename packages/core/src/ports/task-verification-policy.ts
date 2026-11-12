@@ -64,13 +64,15 @@ export interface VerificationFullFallback {
 export interface ConfirmedTaskVerificationPolicy {
   /** Explicit Feature-local checks; never inferred from project fullFallback. */
   readonly featureChecks?: readonly string[];
+  /** When present, every executing Feature needs its own explicit scope. */
+  readonly featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
   readonly requireChecksBeforeDone?: boolean;
   readonly checkDefinitions?: readonly CheckDefinition[];
   readonly modules?: readonly VerificationModuleDefinition[];
   readonly fullFallback?: VerificationFullFallback;
 }
 
-const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks'] as const;
+const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks', 'featureChecksByFeature'] as const;
 const CHECK_KEYS = [
   'checkKey',
   'scope',
@@ -332,6 +334,7 @@ export function validateConfirmedTaskVerificationPolicy(
   rejectUnknownKeys(object, POLICY_KEYS, context, field);
   const result: {
     featureChecks?: readonly string[];
+    featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
     requireChecksBeforeDone?: boolean;
     checkDefinitions?: readonly CheckDefinition[];
     modules?: readonly VerificationModuleDefinition[];
@@ -361,6 +364,23 @@ export function validateConfirmedTaskVerificationPolicy(
     result.featureChecks = refs;
   }
   if (modules !== undefined) result.modules = modules;
+  if (object.featureChecksByFeature !== undefined) {
+    requireProjectScopedDefinitions(context);
+    const scopes = requirePlainObject(object.featureChecksByFeature, context, `${field}.featureChecksByFeature`);
+    if (!Object.keys(scopes).length || Object.keys(scopes).length > TASK_CHECK_MODULES_MAX_COUNT) {
+      throw fieldError(context, `${field}.featureChecksByFeature`, 'Feature scopes must be a nonempty bounded map');
+    }
+    const entries = Object.entries(scopes).map(([id, value]) => {
+      validateReference(id, context, `${field}.featureChecksByFeature`);
+      const refs = validateStringList(value, context, `${field}.featureChecksByFeature.${id}`,
+        { min: 1, max: TASK_CHECK_DEFINITIONS_MAX_COUNT, path: false });
+      if (refs.some(ref => !checks?.some(check => check.checkKey === ref && check.scope !== 'project'))) {
+        throw fieldError(context, `${field}.featureChecksByFeature.${id}`, 'Feature scope must reference confirmed non-project checks');
+      }
+      return [id, refs] as const;
+    });
+    result.featureChecksByFeature = Object.fromEntries(entries);
+  }
   if (object.fullFallback !== undefined) {
     result.fullFallback = validateFullFallback(
       object.fullFallback,
@@ -377,6 +397,26 @@ export function validateConfirmedTaskVerificationPolicy(
     throw fieldError(context, `${field}.fullFallback`, '提供显式检查定义时必须配置安全全量回退引用');
   }
   return result;
+}
+
+/** A configured map is authoritative: never substitute another Feature's checks. */
+export function featureCheckRefs(policy: ConfirmedTaskVerificationPolicy | undefined, featureId?: string): readonly string[] {
+  if (policy?.featureChecksByFeature !== undefined) {
+    return featureId && Object.hasOwn(policy.featureChecksByFeature, featureId)
+      ? policy.featureChecksByFeature[featureId] : [];
+  }
+  return policy?.featureChecks ?? [];
+}
+
+export function featureOnlyCheckRefs(policy: ConfirmedTaskVerificationPolicy): ReadonlySet<string> {
+  return new Set([...(policy.featureChecks ?? []), ...Object.values(policy.featureChecksByFeature ?? {}).flat()]);
+}
+
+export function localTaskChecks(policy: ConfirmedTaskVerificationPolicy, taskId?: string): readonly CheckDefinition[] {
+  const featureChecks = featureOnlyCheckRefs(policy);
+  return policy.checkDefinitions?.filter(check => check.scope !== 'project'
+    && !(check.scope === 'module' && featureChecks.has(check.checkKey))
+    && (!taskId || !check.requirementRefs.length || check.requirementRefs.includes(taskId))) ?? [];
 }
 
 /** 仅供配置 schema 使用的最小类型守卫，避免未使用导入被误认为可执行校验。 */

@@ -27,7 +27,7 @@ it('文件工具拒绝路径穿越、Git 元数据和符号链接', async () => 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
+it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inputs'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
   const built = await import(new URL('../../../packages/host/dist/runtime/production-pi.js', import.meta.url).href);
   const productionPiOptions = built.productionPiOptions as typeof import('../../../packages/host/src/runtime/production-pi.js').productionPiOptions;
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-production-')));
@@ -51,6 +51,12 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents'] as const)('生
       expect(system).toContain(mode === 'legacy_zh' ? '使用中文报告进展' : 'Use English for progress');
       expect(body.tools?.map(tool => tool.function.name)).toEqual(expect.arrayContaining(['codemode', 'execute_command', 'edit_file', 'search_content']));
       requests++;
+      if (mode === 'required_inputs' && requests === 2) {
+        const outputs = JSON.stringify(body.messages?.filter(message => message.role === 'tool'));
+        expect(outputs).toContain('APPROVED_REQUIRED_BODY');
+        expect(outputs).not.toContain('required_input_not_bound');
+        expect(outputs).toContain('search_path_missing');
+      }
       if (mode === 'documents' && requests === 2) {
         const outputs = JSON.stringify(body.messages?.filter(message => message.role === 'tool'));
         expect(outputs).toContain('PRIVATE_DOCUMENT_BODY');
@@ -69,7 +75,7 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents'] as const)('生
       } else if (requests === (mode === 'documents' ? 2 : 1)) {
         chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call-write', type: 'function',
           function: mode !== 'command_timeout'
-            ? { name: 'codemode', arguments: JSON.stringify({ code: 'text(await tools.write_file({path:"probe.txt",content:"offline passed\\n"}));' }) }
+            ? { name: 'codemode', arguments: JSON.stringify({ code: (mode === 'required_inputs' ? 'try { await Promise.all([tools.search_files({path:"not-created/yet",pattern:"**/*"}),tools.search_files({path:".",pattern:"**/*"})]); } catch(error) { text(String(error)); } text(await tools.read_required_input({purpose:"requirements"}));' : '') + 'text(await tools.write_file({path:"probe.txt",content:"offline passed\\n"}));' }) }
             : { name: 'execute_command', arguments: JSON.stringify({ command: 'sleep 60 & echo $! > child.pid; wait' }) } }] }, null);
         chunk({}, 'tool_calls', { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
       } else {
@@ -94,7 +100,15 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents'] as const)('生
           maxTokens: 4096, reasoning: true, input: ['text'], thinkingLevelMap: { off: null } } } } }] }), { mode: 0o600 });
     writeFileSync(join(root, 'pi/auth.json'), JSON.stringify({ offline: { type: 'api_key', key: 'offline-key' } }), { mode: 0o600 });
     const bytes = Buffer.from('Write probe.txt using write_file, then finish.');
-    const content = (purpose: string) => purpose === 'manifest' ? Buffer.from(JSON.stringify(mode === 'legacy_zh' ? {} : { locale: 'en-US' })) : bytes;
+    const requiredBody = Buffer.from('APPROVED_REQUIRED_BODY');
+    const requiredRef = { projectId: 'project-1', artifactId: 'artifact-requirements', purpose: 'requirements',
+      kind: 'input', version: 1, contentHash: createHash('sha256').update(requiredBody).digest('hex'), sizeBytes: requiredBody.length,
+      locator: 'inputs/requirements', mediaType: 'text/plain', origin: { kind: 'artifact' as const } };
+    const content = (purpose: string): Buffer => purpose === 'manifest'
+      ? Buffer.from(JSON.stringify(mode === 'legacy_zh' ? {} : { locale: 'en-US', sources: mode === 'required_inputs'
+        ? [{ kind: 'required-input', identity: { artifactId: requiredRef.artifactId }, required: true }] : [] }))
+      : purpose === 'snapshot' ? Buffer.from(JSON.stringify({ requiredInputs: [requiredRef] }))
+      : purpose === 'requirements' ? requiredBody : bytes;
     const ref = (purpose: string): RuntimeExecutionRequest['prompt'] => ({ projectId: 'project-1', artifactId: `artifact-${purpose}`,
       kind: 'execution-input', purpose, version: 1, contentHash: createHash('sha256').update(content(purpose)).digest('hex'), sizeBytes: content(purpose).length,
       locator: `inputs/${purpose}`, mediaType: 'text/plain', origin: { kind: 'file', root: 'managed-work', relativePath: `${purpose}.md` } });
@@ -114,7 +128,7 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents'] as const)('生
         documentArtifacts.push({ ref, content: text });
         return ref;
       },
-      reader: () => ({ list: () => [request.prompt, request.inputManifest], read: async purpose => ({ purpose: String(purpose), artifactId: `artifact-${purpose}`,
+      reader: () => ({ list: () => [request.prompt, request.inputManifest, ...(mode === 'required_inputs' ? [ref('snapshot'), requiredRef] : [])], read: async purpose => ({ purpose: String(purpose), artifactId: `artifact-${purpose}`,
         contentHash: ref(String(purpose)).contentHash, sizeBytes: content(String(purpose)).length, content: content(String(purpose)) }) }),
       commitCommandIdentity: async identity => ({ launchId: identity.launchId }) });
     handle = await runtime.entries[0].adapter.start(request);

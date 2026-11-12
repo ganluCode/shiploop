@@ -17,7 +17,7 @@ export interface PiExecutionPolicy {
 }
 export interface FeishuNotificationPolicy {
   readonly enabled?: boolean;
-  readonly notify?: Partial<Record<'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>>;
+  readonly notify?: Partial<Record<'run_started' | 'task_started' | 'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>>;
 }
 
 export function validateFeishuNotificationPolicy(value: unknown, context: ValidationContext, field: string): FeishuNotificationPolicy {
@@ -26,7 +26,7 @@ export function validateFeishuNotificationPolicy(value: unknown, context: Valida
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw validationError(context, `${field}.enabled`, '必须是布尔值');
   if (raw.notify !== undefined) {
     const switches = requirePlainObject(raw.notify, context, `${field}.notify`);
-    rejectUnknownKeys(switches, ['task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked'], context, `${field}.notify`);
+    rejectUnknownKeys(switches, ['run_started', 'task_started', 'task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked'], context, `${field}.notify`);
     if (Object.values(switches).some(v => typeof v !== 'boolean')) throw validationError(context, `${field}.notify`, '通知开关必须是布尔值');
   }
   return { ...raw };

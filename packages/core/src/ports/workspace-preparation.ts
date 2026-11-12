@@ -58,18 +58,23 @@ export interface WorkspacePreparationJournal {
   readonly directoryIdentity: PreparationDirectoryIdentity | null;
   readonly expectedHead: string;
   readonly unfinishedProcesses: readonly CommandProcessIdentity[];
+  readonly executionBaselineCommit?: string;
+  readonly integrationIntent?: { readonly beforeHead: string; readonly targetCommit: string };
 }
 export interface WorkspacePreparationCheckpoint extends WorkspacePreparationJournal {
   recordDirectory(identity: PreparationDirectoryIdentity): void;
   recordProcess(identity: CommandProcessIdentity): void;
   recordStop(identity: CommandProcessIdentity): void;
+  recordIntegrationIntent?(intent: { readonly beforeHead: string; readonly targetCommit: string }): void;
+  recordHead?(commit: string): void;
 }
 export interface WorkspacePreparationStore {
   readAuthorization(input: WorkspacePreparationInput): WorkspacePreparationAuthorization;
   begin(input: WorkspacePreparationInput, baseline: WorkspaceBaseline): WorkspaceOperationCommit;
   readJournal(input: WorkspacePreparationInput, intent: WorkspaceOperationCommit): WorkspacePreparationJournal;
   recordCheckpoint(input: WorkspacePreparationInput, intent: WorkspaceOperationCommit,
-    kind: 'directory' | 'process' | 'stop', value: PreparationDirectoryIdentity | CommandProcessIdentity): void;
+    kind: 'directory' | 'process' | 'stop' | 'integration-intent' | 'head',
+    value: PreparationDirectoryIdentity | CommandProcessIdentity | { readonly beforeHead: string; readonly targetCommit: string } | string): void;
   assertCurrent(input: WorkspacePreparationInput, intent: WorkspaceOperationCommit): void;
   finish(input: WorkspacePreparationInput, intent: WorkspaceOperationCommit, outcome: WorkspacePreparationOutcome, evidenceRef: string): WorkspaceOperationCommit;
   quarantine(input: WorkspacePreparationInput, intent?: WorkspaceOperationCommit): void;

@@ -31,3 +31,27 @@ interface WriterRow {
   host_instance_id: string;
   execution_version: number;
 }
+
+/** A preflight claim without a workspace intent has not replaced a stopped prior writer. */
+export function isUnstartedClaimBeforeWorkspacePreparation(session: SqliteStorageSession,
+  projectId: string, workspaceId: string, attemptId: string): boolean {
+  const db = session.database;
+  const candidate = db.prepare(`SELECT a.id FROM attempts a JOIN managed_workspaces w
+    ON w.project_id=a.project_id AND w.feature_id=a.feature_id WHERE a.project_id=? AND a.id=? AND w.id=?
+    AND a.execution_stage='preflight' AND a.started_at IS NULL AND a.invocation_id IS NULL AND a.session_id IS NULL
+    AND NOT EXISTS(SELECT 1 FROM sessions WHERE attempt_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM workspace_operations WHERE project_id=a.project_id AND attempt_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM git_operations WHERE project_id=a.project_id AND attempt_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM workspace_leases WHERE owner_id=a.id AND process_identity IS NOT NULL)
+    AND NOT EXISTS(SELECT 1 FROM workspace_operations WHERE workspace_id=w.id AND status='pending')`)
+    .get(projectId, attemptId, workspaceId);
+  if (!candidate) return false;
+  const writer = readCurrentWorkspaceWriter(session, projectId, workspaceId);
+  if (!writer || writer.attempt_id === attemptId) return false;
+  return db.prepare(`SELECT id FROM attempts a WHERE project_id=? AND id=? AND ended_at IS NOT NULL
+    AND status IN ('failed','cancelled','interrupted','succeeded')
+    AND NOT EXISTS(SELECT 1 FROM workspace_leases WHERE owner_id=a.id)
+    AND NOT EXISTS(SELECT 1 FROM sessions WHERE attempt_id=a.id AND status<>'stopped')
+    AND NOT EXISTS(SELECT 1 FROM git_operations WHERE attempt_id=a.id AND status IN ('pending','unknown'))`)
+    .get(projectId, writer.attempt_id) !== undefined;
+}

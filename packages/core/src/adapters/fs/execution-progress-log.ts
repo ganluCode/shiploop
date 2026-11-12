@@ -1,0 +1,64 @@
+import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Auxiliary files only. Callers must not use these logs as execution authority. */
+export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: number } = {}) {
+  const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('Invalid progress log size');
+  const directory = join(dataRoot, 'logs', 'runs');
+  function ensureDirectory() {
+    for (const path of [join(dataRoot, 'logs'), directory]) {
+      if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+      if (!lstatSync(path).isDirectory() || lstatSync(path).isSymbolicLink()) throw new Error('progress_directory_invalid');
+    }
+  }
+  function regular(path: string) {
+    if (existsSync(path) && (!lstatSync(path).isFile() || lstatSync(path).isSymbolicLink())) throw new Error('progress_file_invalid');
+  }
+  function write(path: string, value: string, append: boolean) {
+    regular(path);
+    const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW
+      | (append ? constants.O_APPEND : constants.O_TRUNC), 0o600);
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error('progress_file_invalid');
+      const bytes = Buffer.from(value);
+      let offset = 0;
+      while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
+    } finally { closeSync(fd); }
+  }
+  return {
+    append(runId: string, line: string) {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new Error('progress_run_invalid');
+      ensureDirectory();
+      const path = join(directory, `${runId}.log`);
+      regular(path);
+      const text = line.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').slice(0, 2000) + '\n';
+      if (existsSync(path) && lstatSync(path).size + Buffer.byteLength(text) > maxBytes) {
+        for (const file of [path + '.1', path + '.2']) regular(file);
+        if (existsSync(path + '.2')) unlinkSync(path + '.2');
+        if (existsSync(path + '.1')) renameSync(path + '.1', path + '.2');
+        renameSync(path, path + '.1');
+      }
+      write(path, text, true);
+    },
+    readCursor(): number | null {
+      ensureDirectory();
+      const path = join(directory, '.cursor');
+      regular(path);
+      if (!existsSync(path)) return null;
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        if (fstatSync(fd).size > 32) throw new Error('progress_cursor_invalid');
+        const value = readFileSync(fd, 'utf8');
+        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('progress_cursor_invalid');
+        return Number(value);
+      } finally { closeSync(fd); }
+    },
+    saveCursor(sequence: number) {
+      ensureDirectory();
+      const path = join(directory, '.cursor');
+      write(path + '.tmp', String(sequence), false);
+      regular(path); renameSync(path + '.tmp', path);
+    },
+  };
+}

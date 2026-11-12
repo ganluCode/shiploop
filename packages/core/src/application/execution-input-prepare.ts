@@ -76,6 +76,7 @@ import type {
 } from '../ports/execution-input-prepare.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import { computeDeliveryPolicyDigest } from '../ports/delivery-policy.js';
+import { localTaskChecks, validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
 import {
   rejectUnknownKeys,
   requirePlainObject,
@@ -436,6 +437,7 @@ export function createExecutionInputPrepareService(
         view.settings.project === null
           ? null
           : { scopeRevision: view.settings.project.scopeRevision, payload: view.settings.project.payload },
+        { featureId: view.feature.id, taskIds: view.tasks.map(task => task.id), planDigest: view.feature.planDigest, decisions: view.approvals },
       );
       const validity = evaluatePlanApprovalValidity({
         planDigest: view.feature.planDigest,
@@ -535,6 +537,19 @@ export function createExecutionInputPrepareService(
             ? null
             : { scopeRevision: view.settings.project.scopeRevision, payload: view.settings.project.payload },
       });
+      let taskCheckPolicyCopy = effective.policies.verification?.value as Record<string, unknown> | undefined;
+      if (taskCheckPolicyCopy !== undefined) {
+        const policy = validateConfirmedTaskVerificationPolicy(taskCheckPolicyCopy, { operation: OPERATION });
+        if (policy.checkDefinitions !== undefined) {
+          const checks = localTaskChecks(policy, task.id);
+          // Keep the full policy digest for approval/CAS; freeze only this Task's executable scope.
+          taskCheckPolicyCopy = {
+            ...(policy.requireChecksBeforeDone === undefined ? {} : { requireChecksBeforeDone: policy.requireChecksBeforeDone }),
+            ...(checks.length === 0 ? {} : { checkDefinitions: checks,
+              fullFallback: { checkRefs: checks.map(check => check.checkKey) } }),
+          };
+        }
+      }
       let built;
       try {
         built = builder.build({
@@ -556,9 +571,7 @@ export function createExecutionInputPrepareService(
           },
           checkPolicy: {
             digest: checkPolicyDigest,
-            ...(effective.policies.verification === undefined
-              ? {}
-              : { copy: effective.policies.verification.value as Record<string, unknown> }),
+            ...(taskCheckPolicyCopy === undefined ? {} : { copy: taskCheckPolicyCopy }),
           },
           /* P03-8 / F-001：交付政策固定进执行依据——当前有效 deliveryPolicy 段
              （或未配置时的 null 形态摘要）随快照发布；后续配置漂移不改变

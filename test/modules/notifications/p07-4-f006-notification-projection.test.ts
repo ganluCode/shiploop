@@ -196,6 +196,7 @@ function scanRow(db: SqliteStorageSession['database']): { last_scanned_sequence:
 describe('P07-4 / F-006 notification projection port contract', () => {
   it('[case:registry-and-request-validation] 冻结订阅注册表；批大小默认/上限与未知渠道写入前拒绝', () => {
     expect([...NOTIFICATION_SUBSCRIPTION_EVENT_TYPES]).toEqual([
+      'execution.run.paused',
       'task.attempt.updated',
       'task.terminal', 'task.action_required', 'execution.run.ended', 'feature.finalized', 'feature.finalization_blocked',
       // P08 / F-013：DAG 集成与 GitAgent 修复状态事件。

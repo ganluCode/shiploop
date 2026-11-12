@@ -15,6 +15,7 @@ import { createSqliteAttemptAccess } from './attempt-store.js';
 import { createSqliteWorkspaceAccess } from './workspace.js';
 import type { SqliteStorageSession } from './session.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
+import { featureCheckRefs } from '../../ports/task-verification-policy.js';
 
 /** Only identity/selection records are read; no Session JSONL or mutable model files. */
 export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession, options: { resources: WorkResourceAccess; nowUtcMs?: () => number }) {
@@ -46,7 +47,8 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
           project: project && { scopeRevision: project.revision, payload: project.payload } });
         const policy = effective.policies.verification?.value;
         const autoFix = resolveFeatureAutoFixPolicy(effective);
-        if (!policy?.featureChecks?.length) fail('feature_check_scope_missing');
+        const featureChecks = featureCheckRefs(policy, run.featureId);
+        if (!policy || !featureChecks.length) fail('feature_check_scope_missing');
         const delivery = resolveDeliveryPolicyForUse(effective.policies.deliveryPolicy?.value);
         if (delivery.status !== 'ready') fail(delivery.reason);
         const selected = new Set<string>();
@@ -76,7 +78,7 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
             return matching.length !== 1 || matching[0].status !== 'passed' || matching[0].outputArtifactId === null;
           })) fail('task_verification_evidence_missing');
           for (const ref of evidence.selection.selectedCheckKeys) {
-            if (!policy.featureChecks.includes(ref)) continue;
+            if (!featureChecks.includes(ref)) continue;
             const check = evidence.checkSnapshot.find(check => check.checkKey === ref);
             const approved = policy.checkDefinitions?.find(check => check.checkKey === ref);
             if (!check || !approved || stableStringify(check) !== stableStringify(approved)) fail('task_check_definition_changed');
@@ -86,7 +88,7 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         }
         // Feature checks are their own confirmed scope, not necessarily checks
         // already run by individual Tasks. Task proofs above remain mandatory.
-        const checkKeys = [...policy.featureChecks];
+        const checkKeys = [...featureChecks];
         if (checkKeys.some(ref => !policy.checkDefinitions?.some(check => check.checkKey === ref))) fail('feature_check_scope_missing');
         if (!checkKeys.length) fail('feature_check_scope_missing');
         const historicalRunIds = new Set<string>();

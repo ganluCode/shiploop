@@ -63,10 +63,12 @@ afterEach(async () => {
 });
 
 /** 与生产装配同一入口：真实 SQLite 查询门面 + 授权 QueryService（固定时钟）。 */
-function assembleQueries(session: SqliteStorageSession, dataRoot: string): QueryService {
+function assembleQueries(session: SqliteStorageSession, dataRoot: string,
+  executionPreflight?: import('../../../packages/core/src/ports/execution-preflight.ts').ExecutionPreflight): QueryService {
   const queryStore = createSqliteQueryStore(session);
   const stateStore = createSqliteStateStore(session);
   return createQueryService({
+    ...(executionPreflight ? { executionPreflight } : {}),
     projectReads: queryStore,
     snapshots: queryStore,
     eventReads: queryStore,
@@ -457,9 +459,25 @@ function maxEventSequence(db: BudgetFixture['session']['database']): number {
 }
 
 describe('F-010 Feature 分轴结果查询（Core 授权与持久事实）', () => {
+  it('does not advertise resume as executable when shared offline preflight finds a blocker',async()=>{
+    const {fixture,runId}=await openStartedFixture();
+    fixture.session.database.prepare("UPDATE runs SET status='paused',reason='restart_recovery' WHERE id=?").run(runId);
+    const queries=assembleQueries(fixture.session,fixture.box.dataRoot,async(_projectId,featureIds)=>[
+      {kind:'execution_preflight',featureId:featureIds[0],stage:'profile',reason:'profile_not_confirmed'}]);
+    const before=fixture.snapshot();
+    const result=await queries.getRunRecovery(owner,{projectId:fixture.projectId,runId});
+    expect(result.startup.nextSteps.find(step=>step.action==='execution.resume'))
+      .toMatchObject({executable:false,blockedBy:expect.arrayContaining(['preflight_failed'])});
+    expect(fixture.snapshot()).toEqual(before);
+  });
+
   it('正常完成：四轴内容、结构化 completed outcome 与真实持久状态逐字段相符', async () => {
     const seeded = await seedCompletedFeature();
     const { fixture } = seeded;
+    const original = fixture.session.database.prepare('SELECT * FROM tasks WHERE feature_id=? LIMIT 1').get(fixture.featureId) as Record<string, unknown>;
+    const historicalPlanning = { ...original, id: randomUUID(), kind: 'planning', status: 'failed', first_passed_at: null };
+    fixture.session.database.prepare(`INSERT INTO tasks (${Object.keys(historicalPlanning).join(',')}) VALUES (${Object.keys(historicalPlanning).map(() => '?').join(',')})`)
+      .run(...Object.values(historicalPlanning));
     const queries = assembleQueries(fixture.session, fixture.box.dataRoot);
 
     const result = await queries.getFeatureDelivery(owner, {

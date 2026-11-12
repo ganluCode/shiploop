@@ -57,6 +57,8 @@ policies:
   feishu:
     enabled: false
     notify:
+      run_started: true
+      task_started: true
       task_completed: true
       feature_completed: true
       rate_limited: true

@@ -6,10 +6,18 @@ import { notificationIdentity } from './notification-identity.js';
 export function enrichTaskNotification(db: Database.Database, projectId: string | null,
   summary: Readonly<Record<string, unknown>>, occurredAt: number): Readonly<Record<string, unknown>> {
   if (projectId === null) return summary;
+  if(summary.kind==='run_paused'){
+    const run=db.prepare('SELECT feature_id,reason FROM runs WHERE id=? AND project_id=?').get(summary.runId,projectId) as {feature_id:string;reason:string|null}|undefined;
+    if(!run)return summary;
+    const attempt=db.prepare('SELECT id,task_id,execution_stage FROM attempts WHERE run_id=? AND project_id=? ORDER BY created_at DESC,id DESC LIMIT 1')
+      .get(summary.runId,projectId) as {id:string;task_id:string;execution_stage:string}|undefined;
+    summary={...summary,featureId:run.feature_id,reason:run.reason??'paused',
+      ...(attempt?{attemptId:attempt.id,taskId:attempt.task_id,executionStage:attempt.execution_stage}:{})};
+  }
   const identity = notificationIdentity(db, projectId, summary);
   if (!identity) return summary;
   summary = { ...summary, ...identity, occurredAt: new Date(occurredAt).toISOString() };
-  if (summary.kind !== 'task_terminal') {
+  if (summary.kind !== 'task_terminal' && summary.kind !== 'task_started') {
     return summary;
   }
   const task = db.prepare(`SELECT t.feature_id,t.complexity,t.execution_config,t.config_source,t.config_source_key,p.display_name
@@ -17,6 +25,18 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
     .get(projectId, summary.taskId) as { feature_id: string; complexity: string | null;
       execution_config: string; config_source: string; config_source_key: string | null; display_name: string } | undefined;
   if (!task) return summary;
+  if (summary.kind === 'task_started') {
+    const attempt = db.prepare('SELECT input_snapshot FROM attempts WHERE id=? AND project_id=? AND task_id=? AND run_id=?')
+      .get(summary.attemptId, projectId, summary.taskId, summary.runId) as { input_snapshot: string } | undefined;
+    const snapshot = attempt ? JSON.parse(attempt.input_snapshot) : null;
+    const config = JSON.parse(task.execution_config);
+    const selected = snapshot?.runtimeFallback?.strategy ?? (snapshot?.digests?.strategyCopyDigest === computeExecutionStrategyCopyDigest({
+      executionConfig: config, configSource: task.config_source, configSourceKey: task.config_source_key,
+    }) ? config : null);
+    return { ...summary, complexity: task.complexity,
+      models: typeof selected?.provider === 'string' && typeof selected.model === 'string'
+        ? [`${selected.provider}/${selected.model}`.slice(0, 128)] : [] };
+  }
   const cutoff = db.prepare('SELECT number FROM attempts WHERE project_id=? AND task_id=? AND run_id=? AND id=?')
     .get(projectId, summary.taskId, summary.runId, summary.attemptId) as { number: number } | undefined;
   if (!cutoff) return summary;

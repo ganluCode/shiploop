@@ -348,6 +348,8 @@ export function submitPlanningCandidateDecision(
   const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
     globalSettings === null ? null : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
     projectSettings === null ? null : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+    { featureId: snapshot.feature.id, taskIds: plan.tasks.map(task => task.id), planDigest: plan.planDigest,
+      decisions: transaction.listPlanApprovals(projectId, snapshot.feature.id) },
   );
   if (transaction.findPlanApproval(projectId, snapshot.feature.id, plan.planDigest, checkPolicyDigest) !== undefined) {
     return rejected(identity, transaction, { reason: 'approval_already_decided' });

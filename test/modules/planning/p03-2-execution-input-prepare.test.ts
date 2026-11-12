@@ -40,6 +40,7 @@ import { createRepositoryInspector } from '../../../packages/core/src/adapters/f
 import { createArtifactFileStore } from '../../../packages/core/src/adapters/fs/artifact-files.ts';
 import { createInputSourceFileReader } from '../../../packages/core/src/adapters/fs/input-source-files.ts';
 import { createSqlitePlanAccess } from '../../../packages/core/src/adapters/sqlite/plan-store.ts';
+import { selectFrozenTaskChecks } from '../../../packages/core/src/adapters/work-task-verification.ts';
 import type { SqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
 import { createCommandService } from '../../../packages/core/src/application/command-service.ts';
 import type { CommandService } from '../../../packages/core/src/application/command-service.ts';
@@ -434,6 +435,39 @@ async function bodyPath(box: CommandsTestFixture, projectId: string, artifactId:
  * ------------------------------------------------------------------ */
 
 describe('F-006 正常制品组（视图捕获 → 组装发布 → 最终重核）', () => {
+  it('large project policies freeze only applicable Task checks while retaining the approved policy digest', async () => {
+    const s = await setup();
+    const checkDefinitions = Array.from({ length: 64 }, (_, index) => ({
+      checkKey: `task-${index}`, scope: 'task', kind: 'command',
+      argv: ['node', 'scoped-tests.js', `test/modules/module-${index}/${'nested-'.repeat(24)}unit.test.ts`],
+      cwdRef: null, environmentRef: null, timeout: 60000, required: true,
+      requirementRefs: [index === 0 ? 't-2' : `other-task-${index}`],
+    }));
+    checkDefinitions.push({ ...checkDefinitions[0]!, checkKey: 'feature-tests', scope: 'module', requirementRefs: [] });
+    const policy = { requireChecksBeforeDone: true, checkDefinitions,
+      fullFallback: { checkRefs: checkDefinitions.map(check => check.checkKey) },
+      featureChecksByFeature: { [s.featureId]: ['feature-tests'] } };
+    expect(Buffer.byteLength(JSON.stringify(policy))).toBeGreaterThan(16384);
+    const settings = s.probe.settingsRow('project', s.projectId) as { revision: number };
+    expect((await s.submit({ ...PROJECT_SETTINGS_PAYLOAD, policies: { verification: policy } },
+      'settings.project.update', { scope: { kind: 'project', projectId: s.projectId }, expectedRevision: settings.revision })).status).toBe('completed');
+    const feature = s.probe.selectOne<{ revision: number }>('SELECT revision FROM features WHERE id=?', [s.featureId])!;
+    expect((await s.submit({ featureId: s.featureId, planDigest: s.planDigest, decision: 'approve' },
+      'feature.plan.decide', { scope: { kind: 'project', projectId: s.projectId }, expectedRevision: feature.revision })).status).toBe('completed');
+    const receipt = await s.service.submit(s.owner, s.prepareEnvelope());
+    expect(receipt.status, JSON.stringify(receipt)).toBe('completed');
+    const result = groupResultOf(receipt);
+    const snapshot = JSON.parse(await readFile(await bodyPath(s.box, s.projectId, result.group.snapshot.artifactId), 'utf8'));
+    expect(snapshot.checkPolicy.digest).toBe(result.approval.checkPolicyDigest);
+    expect(snapshot.checkPolicy.copy.checkDefinitions).toEqual([checkDefinitions[0]]);
+    expect(selectFrozenTaskChecks(snapshot.checkPolicy.copy, 't-2').map(check => check.checkKey)).toEqual(['task-0']);
+    expect(Buffer.byteLength(JSON.stringify(snapshot.checkPolicy.copy))).toBeLessThan(16384);
+    const prompt = await readFile(await bodyPath(s.box, s.projectId, result.group.prompt.artifactId), 'utf8');
+    expect(prompt).toContain('scoped-tests.js');
+    expect(prompt).not.toContain('other-task-1');
+    expect(prompt).not.toContain('feature-tests');
+  });
+
   it('completed 回执携带同项目制品组引用/schemaVersion/各正文摘要；事件与回执原子提交；不创建执行实体', async () => {
     const s = await setup();
     const before = s.probe.counts();

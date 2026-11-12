@@ -890,6 +890,13 @@ describe('F-002 回执形态与不变量', () => {
     expect(() => createCompletedReceipt({ ...completedBase, result: { blob: 'x'.repeat(16_384) } })).toThrow(TypeError);
   });
 
+  it('allows bounded Phase preview summaries above the ordinary receipt limit', () => {
+    const preview = { ...completedBase, operation: 'execution.preview' as const,
+      scope: { kind: 'project' as const, projectId: UUID_B }, result: { members: 'x'.repeat(32_000) } };
+    expect(createCompletedReceipt(preview)).toMatchObject({ status: 'completed', result: preview.result });
+    expect(() => createCompletedReceipt({ ...preview, result: { members: 'x'.repeat(65_536) } })).toThrow(TypeError);
+  });
+
   it('completed 回执非法摘要/resultRef/时间/scope 不匹配/commandId 均为编程错误', () => {
     expect(() => createCompletedReceipt({ ...completedBase, requestDigest: 'z'.repeat(64) })).toThrow(TypeError);
     expect(() => createCompletedReceipt({ ...completedBase, resultRef: 'not-a-ref' })).toThrow(TypeError);

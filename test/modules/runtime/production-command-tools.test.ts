@@ -17,6 +17,8 @@ it('runs a command in its fixed cwd and returns nonzero exit, duration and bound
     const search = tools.find(t => t.name === 'search_content')!;
     const found = await search.execute('two', { pattern: 'marker', path: '.' });
     expect(JSON.stringify(found)).toContain('marker.txt');
+    const missing = await search.execute('missing', { pattern: 'marker', path: 'not-created/yet' });
+    expect(missing).toMatchObject({ isError: true, details: { exitCode: 2, reason: 'search_path_missing' } });
     await expect(search.execute('three', { pattern: 'marker', path: '../' })).rejects.toThrow('file_path_rejected');
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

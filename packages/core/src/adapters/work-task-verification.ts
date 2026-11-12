@@ -3,7 +3,7 @@ import { createWorkTaskVerificationConsumer } from '../application/work-task-ver
 import { createNodeTaskVerificationExecutor } from '../application/node-task-verification.js';
 import type { TaskVerificationCompletionService } from '../application/task-verification-completion.js';
 import { createArtifactVerifier } from '../application/artifact-verify.js';
-import { validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
+import { localTaskChecks, validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
 import { validateRuntimeExecutionResult, validateRuntimeStopEvidence } from '../ports/runtime-execution.js';
 import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
 import { isPlanningAttemptSnapshot } from '../ports/attempt-store.js';
@@ -18,9 +18,7 @@ type Dependencies = Parameters<typeof assembleFeatureCloseout>[0];
 
 export function selectFrozenTaskChecks(copy: unknown, taskId?: string) {
   const policy = validateConfirmedTaskVerificationPolicy(copy ?? {}, { operation: 'WorkTaskVerification.policy' });
-  const checks = policy.checkDefinitions?.filter(check => check.scope !== 'project'
-    && !(check.scope === 'module' && policy.featureChecks?.includes(check.checkKey))
-    && (!taskId || !check.requirementRefs.length || check.requirementRefs.includes(taskId))) ?? [];
+  const checks = localTaskChecks(policy, taskId);
   if (!checks.length || !checks.some(check => check.required)) {
     throw new StorageError('conflict', 'WorkTaskVerification.policy', 'Confirmed local Task checks are required',
       { details: { reason: 'task_check_policy_missing' } });

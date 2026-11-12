@@ -1,0 +1,1 @@
+Report a structured blocker for an unavailable or unreadable bound required-input purpose. Stop coding after reporting and explain the blocker; do not claim implementation or tests passed. Core will fail this invocation before verification.

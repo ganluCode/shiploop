@@ -179,6 +179,8 @@ export function submitFeaturePlanDecide(
     projectSettings === null
       ? null
       : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+    { featureId, taskIds: snapshot.tasks.map(task => task.id), planDigest: feature.planDigest,
+      decisions: transaction.listPlanApprovals(projectId, featureId) },
   );
 
   // 4) 空任务不可执行计划：零 Task 草稿不可作为执行依据被批准或拒绝

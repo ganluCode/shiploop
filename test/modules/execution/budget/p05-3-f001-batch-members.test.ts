@@ -47,7 +47,8 @@ describe('P05-3 F-001 execution batch members', () => {
         existing.plan_digest,
       );
 
-      const access = createSqliteExecutionAccess(fixture.session, { nowUtcMs: () => 1_900_000_100_000 });
+      let now = 1_900_000_100_000;
+      const access = createSqliteExecutionAccess(fixture.session, { nowUtcMs: () => now });
       const batchId = 'batch-multi';
       const batch = fixture.session.transactWrite('test.batch.members', () => access.insertExecutionBatchInTransaction({
         projectId: fixture.projectId,
@@ -77,6 +78,31 @@ describe('P05-3 F-001 execution batch members', () => {
         projectId: fixture.projectId,
       }))).toThrow();
       expect(db.prepare('SELECT COUNT(*) AS count FROM runs WHERE batch_id = ?').get(batchId)).toEqual({ count: 1 });
+
+      const sourceTask = db.prepare('SELECT * FROM tasks WHERE feature_id=? LIMIT 1').get(fixture.featureId) as Record<string, unknown>;
+      const task = { ...sourceTask, id: 'second-member-task', feature_id: secondFeatureId,
+        status: 'pending', first_passed_at: null, attempt_counter: 0, code_attempts_used: 0 };
+      db.prepare(`INSERT INTO tasks (${Object.keys(task).join(',')}) VALUES (${Object.keys(task).map(() => '?').join(',')})`)
+        .run(...Object.values(task));
+      const reservation = { projectId: fixture.projectId, batchId, runId: secondRun.id,
+        taskId: task.id, attemptKey: 'second-member-attempt' };
+      const reserve = () => fixture.session.transactWrite('test.member.reserve', () => access.reserveTaskAttemptInTransaction(reservation));
+      expect(reserve().taskId).toBe(task.id);
+      expect(reserve().taskId).toBe(task.id);
+      expect(db.prepare('SELECT attempts_created FROM runs WHERE id=?').get(secondRun.id)).toEqual({ attempts_created: 1 });
+      expect(() => fixture.session.transactWrite('test.member.crossRun', () => access.reserveTaskAttemptInTransaction({
+        ...reservation, taskId: sourceTask.id, attemptKey: 'wrong-member-attempt',
+      }))).toThrow(expect.objectContaining({ kind: 'ownership' }));
+      db.prepare("UPDATE tasks SET status='passed',updated_at=? WHERE id=?").run(1_900_000_100_001, task.id);
+      now = 1_900_000_100_002;
+      const outcome = { projectId: fixture.projectId, batchId, runId: secondRun.id, resultKey: 'member-result',
+        runRevision: (db.prepare('SELECT revision FROM runs WHERE id=?').get(secondRun.id) as { revision: number }).revision,
+        outcome: 'failed', reason: null, progressEvidence: { type: 'new_valid_task_passed', taskId: task.id } };
+      expect(() => fixture.session.transactWrite('test.member.crossProgress', () => access.settleExecutionRunOutcomeInTransaction({
+        ...outcome, progressEvidence: { type: 'new_valid_task_passed', taskId: sourceTask.id },
+      }))).toThrow(expect.objectContaining({ kind: 'ownership' }));
+      expect(fixture.session.transactWrite('test.member.progress', () => access.settleExecutionRunOutcomeInTransaction(outcome)))
+        .toMatchObject({ progressType: 'new_valid_task_passed', noProgressRunsAfter: 0 });
     } finally {
       fixture.close();
     }

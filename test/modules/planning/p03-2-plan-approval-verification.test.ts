@@ -45,6 +45,8 @@ import {
 } from '../../../packages/core/src/ports/plan-approval-verification.ts';
 import type { PlanApprovalDecisionIdentity } from '../../../packages/core/src/ports/plan-approval-verification.ts';
 import type { PublicError } from '../../../packages/core/src/ports/commands.ts';
+import type { FeatureApprovalsResult } from '../../../packages/core/src/ports/queries.ts';
+import { validateFeatureApprovalsResultWire } from '../../../packages/host/src/client/app-wire.ts';
 import { isStorageError } from '../../../packages/core/src/ports/errors.ts';
 import {
   createCommandsTestFixture,
@@ -196,6 +198,7 @@ interface VerificationSetup {
     checkPolicyDigest: string;
     currentDecisionId: string | null;
   }>;
+  readonly approvals: () => Promise<FeatureApprovalsResult>;
   readonly verifyInTransaction: () => {
     validity: { valid: boolean; reason: string };
     currentDecision: { id: string; checkPolicyDigest: string | null } | null;
@@ -325,6 +328,14 @@ async function setup(): Promise<VerificationSetup> {
     submit,
     decide,
     revise,
+    approvals: async () => {
+      const app = await box.openApplication();
+      try {
+        return await app.queryService.getFeatureApprovals(owner, featureId);
+      } finally {
+        await app.close();
+      }
+    },
     validity: async () => {
       const app = await box.openApplication();
       try {
@@ -728,6 +739,17 @@ describe('F-003 检查政策变化令旧批准失效（项目覆盖与全局继�
     expect(oldRow).toMatchObject({ subject_digest: s.planDigest, status: 'approved' });
     expect(newRow).toMatchObject({ subject_digest: s.planDigest, status: 'approved' });
     expect(await s.validity()).toMatchObject({ valid: true, reason: 'approved', checkPolicyDigest: newPolicyDigest });
+
+    const approvals = await s.approvals();
+    const parsed = validateFeatureApprovalsResultWire('features.approvals', approvals);
+    expect(parsed.decisions).toHaveLength(2);
+    expect(parsed.decisions.every(decision => decision.current)).toBe(true);
+    expect(parsed.currentDecision?.id).toBe(parsed.validity.currentDecisionId);
+    expect(parsed.currentDecision?.checkPolicyDigest).toBe(newPolicyDigest);
+    expect(parsed.decisions.find(decision => decision.id === oldRow!.id)?.checkPolicyDigest).toBe(EXPECTED_POLICY_DIGEST);
+    expect(() => validateFeatureApprovalsResultWire('features.approvals', {
+      ...approvals, decisions: [...approvals.decisions, approvals.decisions[0]],
+    })).toThrowError(expect.objectContaining({ code: 'response_malformed', details: { reason: 'approval_decisions_invalid' } }));
 
     // 同身份重复决策仍 fail-closed（两个竞争决定最多一个生效）。
     const duplicate = await s.decide('reject');

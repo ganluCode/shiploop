@@ -27,6 +27,7 @@ import { createFeatureBranchName } from '../../ports/git-naming.js';
 import type Database from 'better-sqlite3';
 import { StorageError } from '../../ports/errors.js';
 import type { StorageEntityRef } from '../../ports/errors.js';
+import { readVerificationPolicySnapshot } from './verification-policy-snapshots.js';
 import {
   assertNoDependencyCycle,
   validateCreateFeatureInput,
@@ -726,6 +727,7 @@ export function createSqlitePlanAccess(
    */
   function approvalFromRow(row: ApprovalSqlRow): PlanApprovalRecord {
     const operation = 'PlanStore.readApproval';
+    const checkPolicySnapshot = readVerificationPolicySnapshot(session, row.check_policy_digest);
     if (
       !(
         row.subject_type === 'feature_plan' &&
@@ -747,6 +749,7 @@ export function createSqlitePlanAccess(
       subjectId: row.subject_id,
       subjectDigest: row.subject_digest,
       checkPolicyDigest: row.check_policy_digest,
+      ...(checkPolicySnapshot === undefined ? {} : { checkPolicySnapshot }),
       status: row.status as PlanApprovalRecord['status'],
       decisionActor: row.decision_actor,
       reason: row.reason,
@@ -2382,6 +2385,7 @@ export function createSqlitePlanAccess(
       return {
         feature,
         approvals: approvalRows.map((row) => approvalFromRow(row)),
+        taskIds: db.prepare("SELECT id FROM tasks WHERE feature_id=? AND kind='coding' ORDER BY id").all(id).map(row => (row as {id:string}).id),
         // P05-1 / F-011：taskCount 只统计 kind='coding' 的业务 Task；planning
         // Task 是规划历史身份，不计入可编码业务 Task 或完成数量。
         taskCount:

@@ -76,6 +76,20 @@ describe('F-006 bounded Work Scheduler', () => {
     } finally { await scheduler.close(); }
   });
 
+  it('retains dependency preparation failure without claiming or overwriting its cause', async () => {
+    const f=await openClaimFixture();
+    const prepareClaim=vi.fn();
+    const scheduler=createWorkScheduler({...schedulerOptions(f),claims:f.store(),prepareClaim,
+      consumeClaim:async()=>undefined,beforeRun:async()=>{throw new PublicError('conflict','integration.prepare',undefined,
+        {details:{reason:'integration_workspace_changed'}});}});
+    try {
+      expect((await scheduler.scan()).runs[0]).toMatchObject({reason:'scheduler_exception',diagnostic:'integration_workspace_changed'});
+      expect(prepareClaim).not.toHaveBeenCalled();
+      expect(f.box.session.database.prepare('SELECT reason FROM runs').get()).toEqual({reason:'integration_workspace_changed'});
+      expect(f.box.session.database.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual({n:0});
+    }finally{await scheduler.close();f.box.close();}
+  });
+
   it('persists the public preparation failure reason without creating an attempt', async () => {
     const f = await openClaimFixture();
     const scheduler = createWorkScheduler({ ...schedulerOptions(f), claims: f.store(),
@@ -83,7 +97,8 @@ describe('F-006 bounded Work Scheduler', () => {
         { details: { reason: 'code_baseline_unavailable' } }); },
       consumeClaim: async () => undefined });
     try {
-      await scheduler.scan();
+      const result = await scheduler.scan();
+      expect(result.runs[0]).toMatchObject({ reason: 'claim_rejected', diagnostic: 'code_baseline_unavailable' });
       expect(f.box.session.database.prepare('SELECT reason FROM runs').get())
         .toEqual({ reason: 'code_baseline_unavailable' });
       expect(f.box.session.database.prepare('SELECT count(*) AS n FROM attempts').get()).toEqual({ n: 0 });

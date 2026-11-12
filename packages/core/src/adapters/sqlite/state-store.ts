@@ -53,6 +53,7 @@ import type { PrincipalScope } from '../../ports/authorization.js';
 import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 import { StorageError } from '../../ports/errors.js';
 import type { StorageEntityRef } from '../../ports/errors.js';
+import { rememberVerificationPolicies } from './verification-policy-snapshots.js';
 import {
   projectLifecycleTransition,
   validateProjectLifecycleRequest,
@@ -822,6 +823,7 @@ export function createSqliteStateAccess(
     if (!session.database.inTransaction) throw new TypeError('全局配置更新必须位于写事务内');
     const entity: StorageEntityRef = { type: 'global_settings', id: GLOBAL_SETTINGS_ID };
     const valid = validateUpdateSettingsInput(input, operation, entity);
+    rememberVerificationPolicies(session);
     const timestamp = options.timestamp ?? nowUtcMs();
     const context: ValidationContext = { operation, entity };
     const db = session.database;
@@ -875,6 +877,7 @@ export function createSqliteStateAccess(
     const id = validateProjectId(projectId, operation, 'project_settings');
     const entity: StorageEntityRef = { type: 'project_settings', projectId: id };
     const valid = validateCreateProjectSettingsInput(input, operation, entity);
+    rememberVerificationPolicies(session, id);
     if (valid.payload.projectResources !== undefined && options.resourceWrite !== true) {
       throw new StorageError('validation', operation, 'Resource changes require the resource service', {
         entity, details: { reason: 'resource_service_required' },
@@ -929,6 +932,7 @@ export function createSqliteStateAccess(
     const id = validateProjectId(projectId, operation, 'project_settings');
     const entity: StorageEntityRef = { type: 'project_settings', projectId: id };
     const valid = validateUpdateProjectSettingsInput(input, operation, entity);
+    rememberVerificationPolicies(session, id);
     if (valid.payload.projectResources !== undefined && options.resourceWrite !== true) {
       throw new StorageError('validation', operation, 'Resource changes require the resource service', {
         entity, details: { reason: 'resource_service_required' },

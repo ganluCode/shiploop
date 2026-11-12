@@ -127,7 +127,8 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
         const verifier = createFeatureCloseoutVerifier({ verifyEvidence,
           prepare: async () => {
             assertCurrent();
-            return { inputDigest: key.inputDigest, checkKeys: context.checkKeys, input: { ...key,
+            return { inputDigest: key.inputDigest, checkKeys: context.checkKeys,
+              taskIds: context.plan.tasks.map(task => task.id), approvedPolicy: context.approval.currentDecision?.checkPolicySnapshot, input: { ...key,
               batchId: randomUUID(), executionVersion: identity.executionVersion, resourceIdentity: identity,
               workspaceBaseline: baseline, policy: context.policy, policyDigest: context.approval.checkPolicyDigest,
               environmentSummary: {}, targets: context.checkKeys, signal, deadlineUtcMs: context.deadlineUtcMs } };

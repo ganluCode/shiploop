@@ -350,6 +350,7 @@ export interface ExecutionPreviewView {
   /** 预览不是授权：confirmed 恒 false；执行须 execution start 显式确认。 */
   readonly authorization: {
     readonly confirmed: false;
+    readonly canSubmitStart: boolean;
     readonly note: string;
   };
   readonly execution: {
@@ -378,7 +379,10 @@ export function buildExecutionPreviewView(
     previewDigest: result.previewDigest,
     authorization: {
       confirmed: false,
-      note: '预览不是授权：必须以 execution start --confirm --preview-digest 显式授权后才创建执行',
+      canSubmitStart: result.status === 'ready' || result.status === 'authorization_ready',
+      note: result.status === 'authorization_ready'
+        ? '可提交执行授权：待准备的依赖集成基线由调度器在授权后准备；预览不是授权，仍需 execution start --confirm --preview-digest'
+        : '预览不是授权：必须以 execution start --confirm --preview-digest 显式授权后才创建执行',
     },
     execution: { started: false, runtimeExecution: false },
     summary: result.summary,
@@ -411,6 +415,7 @@ export function formatExecutionPreviewView(view: ExecutionPreviewView): string {
       `shiploop execution preview: status=${view.status} ${scope}`,
       `  dependencies=${dependencies} baseline=${baselines} concurrency=${String(concurrency)} deadline=${String(deadline)}`,
       `  digest=${String(view.previewDigest)} tasks=${String(summary?.plan.taskCount ?? 0)} pending=${String(summary?.plan.pendingTaskIds.length ?? 0)}`,
+      ...(view.status === 'authorization_ready' ? [`  ${view.authorization.note}`] : []),
       `  （预览不是授权；执行需 execution start --confirm --preview-digest）${marker}`,
       '',
     ].join('\n');
@@ -424,9 +429,14 @@ export function formatExecutionPreviewView(view: ExecutionPreviewView): string {
   const kinds = view.blocked
     .map((reason) => (isPlainRecord(reason) && typeof reason.kind === 'string' ? reason.kind : 'unknown'))
     .join(',');
+  const details = view.blocked.map(reason => {
+    if (!isPlainRecord(reason)) return '  unknown';
+    return '  ' + ['stage', 'reason', 'detail', 'featureId', 'taskId'].flatMap(key =>
+      typeof reason[key] === 'string' ? [`${key}=${reason[key]}`] : []).join(' ');
+  });
   return (
     `shiploop execution preview: status=blocked reasons=${kinds} ` +
-    `（阻塞未解除；未授权执行）${marker}\n`
+    `（阻塞未解除；未授权执行）${marker}\n${details.join('\n')}\n`
   );
 }
 

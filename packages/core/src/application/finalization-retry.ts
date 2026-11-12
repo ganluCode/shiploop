@@ -43,7 +43,7 @@ import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
 import type { TaskApprovalItemRecord } from '../ports/plan-store.js';
 import type { TaskDagStore, TaskDagView } from '../ports/task-dag.js';
 import type { TaskEvidenceQueryReadStore, TaskVerificationBatchView } from '../ports/task-evidence-query.js';
-import type { CheckDefinition } from '../ports/task-verification-policy.js';
+import { featureCheckRefs, featureOnlyCheckRefs, type CheckDefinition } from '../ports/task-verification-policy.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import { computeExecutionStrategyCopyDigest } from '../ports/execution-input-prepare.js';
 import { validateStableId } from '../ports/validation.js';
@@ -281,7 +281,8 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
         return rejected('work_key_mismatch');
       }
 
-      const checkPolicyDigest = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project);
+      const checkPolicyDigest = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project,
+        { featureId: view.plan.feature.id, taskIds: view.plan.tasks.map(task => task.id), planDigest: view.plan.feature.planDigest, decisions: view.approvals });
       const validity = evaluatePlanApprovalValidity({
         planDigest: view.plan.feature.planDigest,
         planStatus: view.plan.feature.planStatus,
@@ -345,13 +346,14 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
         global: view.settings.global,
         project: view.settings.project,
       });
-      const verificationPolicy = effective.policies.verification?.value as
-        | { readonly checkDefinitions?: readonly CheckDefinition[]; readonly fullFallback?: { readonly checkRefs: readonly string[] } }
-        | undefined;
+      const verificationPolicy = effective.policies.verification?.value;
       const definitions = verificationPolicy?.checkDefinitions ?? [];
       const definitionByKey = new Map(definitions.map(definition => [definition.checkKey, definition]));
       const fullFallbackRefs = verificationPolicy?.fullFallback?.checkRefs ?? [];
-      const plannedKeys = plannedCheckKeys(definitions, fullFallbackRefs);
+      const featureRefs = featureCheckRefs(verificationPolicy, request.featureId);
+      const explicitFeatureScope = verificationPolicy?.featureChecksByFeature !== undefined || verificationPolicy?.featureChecks !== undefined;
+      const plannedKeys = explicitFeatureScope ? [...featureRefs] : plannedCheckKeys(definitions, fullFallbackRefs);
+      const featureOnly = featureOnlyCheckRefs(verificationPolicy ?? {});
 
       const verifyReady = async (artifactId: string): Promise<boolean> => {
         try {
@@ -373,7 +375,9 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
         const latestBatch = latestTaskBatch(evidenceView);
         const latestAttempt = evidenceView.latestAttempt;
         const snapshotKeys = latestBatch === null ? [] : latestBatch.batch.checkSnapshot.map(entry => entry.checkKey);
-        const candidateKeys = snapshotKeys.length > 0 ? snapshotKeys : plannedKeys;
+        const candidateKeys = snapshotKeys.length > 0 ? snapshotKeys : definitions.filter(check =>
+          check.scope !== 'project' && !(check.scope === 'module' && featureOnly.has(check.checkKey))
+          && (!check.requirementRefs.length || check.requirementRefs.includes(task.id))).map(check => check.checkKey);
         const globalReasons = new Set<FinalizationEvidenceReason>();
         const checkReasons = new Map<string, Set<FinalizationEvidenceReason>>();
         const addCheckReason = (checkKey: string, reason: FinalizationEvidenceReason): void => {
@@ -570,10 +574,10 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
       if (blocked) approvalReasons.add('manual_block');
       if (rejectedApproval) approvalReasons.add('approval_rejected');
       if (pending) approvalReasons.add('approval_pending');
-      if (approvedItem === null && !blocked && !rejectedApproval && !pending) {
-        approvalReasons.add(stale ? 'approval_identity_stale' : 'approval_required');
-      }
-      const approvalValid = blocked === false && rejectedApproval === false && pending === false && approvedItem !== null;
+      if (stale && approvedItem === null) approvalReasons.add('approval_identity_stale');
+      const approvalRequired = delivery.approvalItems.some(item => item.kind === 'approval');
+      const approvalValid = blocked === false && rejectedApproval === false && pending === false
+        && (approvedItem !== null || !stale && !approvalRequired);
       const approvalReason = approvalValid ? null : ([...approvalReasons][0] ?? 'approval_required');
 
       const deliveryStatus = delivery.feature.deliveryStatus;
@@ -646,7 +650,7 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
           latestBatchId: finalBatch?.batch.id ?? null,
         },
         approval: {
-          required: true,
+          required: approvalRequired || blocked || pending,
           valid: approvalValid,
           approvalItemId: approvedItem?.id ?? null,
           reason: approvalReason,

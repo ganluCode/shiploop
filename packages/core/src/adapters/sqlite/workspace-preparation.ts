@@ -146,7 +146,28 @@ export function createSqliteWorkspacePreparationStore(session: SqliteStorageSess
         if (!result || result.workspaceId !== input.workspaceId || !isDeepStrictEqual(result.value, process)) fail('stop_checkpoint_mismatch');
       }
     }
-    return { directoryIdentity, expectedHead: intent.workspace.headCommit ?? intent.workspace.baseCommit, unfinishedProcesses };
+    const executionBaselineCommit = authorize(input).baseCommit;
+    const checkpointResult = (principal: string): Record<string, unknown> | null => {
+      const receipt = receipts.findReceiptByCommandId(principal, input.operationId);
+      if (!receipt) return null;
+      const result = receipt.status === 'completed' ? receipt.result as Record<string, unknown> : null;
+      if (receipt.scope.kind !== 'project' || receipt.scope.projectId !== input.identity.projectId || !result
+        || result.workspaceId !== input.workspaceId || result.workspaceOperationId !== input.operationId) fail('integration_checkpoint_scope_mismatch');
+      return result;
+    };
+    const pending = checkpointResult('core-workspace-integration-intent');
+    const integrationIntent = pending === null ? undefined : integration(pending.value);
+    if (integrationIntent && integrationIntent.targetCommit !== executionBaselineCommit) fail('integration_checkpoint_baseline_mismatch');
+    const head = checkpointResult('core-workspace-head');
+    const expectedHead = head ? validateWorkspaceCommit(head.value) : intent.workspace.headCommit ?? intent.workspace.baseCommit;
+    if (head && (!integrationIntent || expectedHead !== integrationIntent.targetCommit)) fail('integration_checkpoint_head_mismatch');
+    return { directoryIdentity, expectedHead, unfinishedProcesses, executionBaselineCommit,
+      ...(integrationIntent === undefined ? {} : { integrationIntent }) };
+  }
+  function integration(raw: unknown) {
+    const value = raw as { beforeHead: unknown; targetCommit: unknown };
+    if (!value || typeof value !== 'object' || Object.keys(value).sort().join(',') !== 'beforeHead,targetCommit') fail('invalid_integration_checkpoint');
+    return { beforeHead: validateWorkspaceCommit(value.beforeHead), targetCommit: validateWorkspaceCommit(value.targetCommit) };
   }
   function currentCommit(input: WorkspacePreparationInput, intent: WorkspaceOperationCommit): WorkspaceOperationCommit {
     const op = workspaces.readOperation(input.identity.projectId, input.operationId)!;
@@ -178,8 +199,10 @@ export function createSqliteWorkspacePreparationStore(session: SqliteStorageSess
           .get(input.identity.projectId, auth.featureId)) fail('unfinished_preparation_requires_original_operation');
         return workspaces.beginInTransaction({ operationId: input.operationId, workspaceId: input.workspaceId,
           featureId: auth.featureId, identity: input.identity, kind: 'prepare', executionStage: 'preflight',
-          expectedWorkspaceRevision: prior ? null : existing?.revision ?? null, baseline,
-          receipt: command(input, 'intent', { workspaceOperationId: input.operationId, workspaceId: input.workspaceId }) });
+          expectedWorkspaceRevision: prior ? null : existing?.revision ?? null,
+          baseline: existing ? { ...baseline, baseCommit: existing.baseCommit } : baseline,
+          receipt: command(input, 'intent', { workspaceOperationId: input.operationId, workspaceId: input.workspaceId,
+            executionBaselineCommit: auth.baseCommit }) });
       });
     },
     assertCurrent(input, intent) { transactSqliteConsistentRead(session, 'Workspace.prepare.check', () => assertCurrent(input, intent)); },
@@ -188,8 +211,20 @@ export function createSqliteWorkspacePreparationStore(session: SqliteStorageSess
       session.transactWrite('Workspace.prepare.checkpoint', () => {
         assertCurrent(input, intent);
         if (intent.operation.status !== 'pending') fail('checkpoint_requires_pending_operation');
-        const value = kind === 'directory' ? directory(rawValue) : validateWorkProcessIdentity(rawValue);
-        const id = kind === 'directory' ? intent.workspace.preparationOperationId : (value as CommandProcessIdentity).launchId;
+        const value = kind === 'directory' ? directory(rawValue)
+          : kind === 'integration-intent' ? integration(rawValue)
+          : kind === 'head' ? validateWorkspaceCommit(rawValue) : validateWorkProcessIdentity(rawValue);
+        const id = kind === 'directory' ? intent.workspace.preparationOperationId
+          : kind === 'head' || kind === 'integration-intent' ? input.operationId : (value as CommandProcessIdentity).launchId;
+        if (kind === 'integration-intent') {
+          const integrationIntent = integration(value);
+          if (integrationIntent.beforeHead !== (intent.workspace.headCommit ?? intent.workspace.baseCommit)
+            || integrationIntent.targetCommit !== authorize(input).baseCommit) fail('integration_checkpoint_baseline_mismatch');
+        }
+        if (kind === 'head') {
+          const checkpoint = journal(input, intent);
+          if (checkpoint.unfinishedProcesses.length || checkpoint.integrationIntent?.targetCommit !== value) fail('integration_checkpoint_head_mismatch');
+        }
         const receipt = command(input, kind, { workspaceOperationId: input.operationId, workspaceId: input.workspaceId, value }, id);
         const old = receipts.findReceiptByCommandId(receipt.principalId, id);
         if (old) {

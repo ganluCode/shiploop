@@ -59,12 +59,12 @@ function entries(value: unknown): DocumentEntry[] {
 }
 
 /** Captures bounded repository documents, never global resources or runtime state. */
-export async function captureProjectDocuments(cwd: string, featureId: string): Promise<ProjectDocumentSnapshot> {
+export async function captureProjectDocuments(cwd: string, featureId: string, options: { inspectGit?: boolean } = {}): Promise<ProjectDocumentSnapshot> {
   let repositoryHead: string | null = null;
   try {
-    const git = await promisify(execFile)('/usr/bin/git', ['-C', cwd, 'rev-parse', '--verify', 'HEAD'],
+    const git = options.inspectGit === false ? null : await promisify(execFile)('/usr/bin/git', ['-C', cwd, 'rev-parse', '--verify', 'HEAD'],
       { timeout: 2000, maxBuffer: 4096, env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
-    const head = git.stdout.trim();
+    const head = git?.stdout.trim() ?? '';
     if (/^[a-f0-9]{40,64}$/.test(head)) repositoryHead = head;
   } catch { /* Hashes still identify exact captured bytes when Git HEAD is unavailable. */ }
   const result: ProjectDocumentSnapshot = { schemaVersion: 1, featureId, documents: [], missing: [], omissions: [], mapping: null, featureMapped: false, repositoryHead };

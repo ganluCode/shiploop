@@ -13,6 +13,7 @@ export const TASK_DAG_REASONS = [
   'dependency_pending',
   'resource_busy',
   'budget_exhausted',
+  'budget_usage_unconfirmed',
   'run_not_active',
   'run_control_blocked',
   'batch_not_active',
@@ -53,6 +54,7 @@ export interface TaskDagView {
   readonly inputs: readonly { readonly artifactId: string; readonly version: number; readonly contentHash: string }[];
   readonly inputsAvailable: boolean;
   readonly resourceBusy: boolean;
+  readonly resourceUsage?: { readonly tokenUsed: number | null; readonly costUsed: number | null };
 }
 
 /** Reads one SQLite snapshot, or reuses the caller's transaction for future claiming. */

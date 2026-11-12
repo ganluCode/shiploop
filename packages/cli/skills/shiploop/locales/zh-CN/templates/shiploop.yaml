@@ -60,6 +60,8 @@ policies:
     enabled: false
     # Webhook/签名密钥只填私有 pi/auth.json；未指定事件默认开启。
     notify:
+      run_started: true
+      task_started: true
       task_completed: true
       feature_completed: true
       rate_limited: true

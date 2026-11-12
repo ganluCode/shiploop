@@ -17,6 +17,7 @@ import { createSqliteQueryStore } from '../../../packages/core/src/adapters/sqli
 import { createSqliteStateStore } from '../../../packages/core/src/adapters/sqlite/state-store.ts';
 import { createSqliteArtifactStore } from '../../../packages/core/src/adapters/sqlite/artifact-store.ts';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
+import {createSqliteNotificationDeliveryStore} from '../../../packages/core/src/adapters/sqlite/notification-delivery-store.ts';
 import { createSqliteExecutionAccess } from '../../../packages/core/src/adapters/sqlite/execution-store.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
 import { createSqlitePlanAccess } from '../../../packages/core/src/adapters/sqlite/plan-store.ts';
@@ -370,6 +371,13 @@ describe('F-013 有限返工链分页', () => {
       codeAccounting: { classification: 'infrastructure', outcome: 'non_code_failure', countsAsCodeAttempt: false },
     });
     expect(chain.summary.run).toMatchObject({ status: 'paused', reason: 'infrastructure_error' });
+    expect(f.box.session.database.prepare("SELECT count(*) n FROM state_events WHERE event_type='execution.run.paused' AND aggregate_id=?")
+      .get(first.attempt.runId)).toMatchObject({n:1});
+    const outbox=createSqliteNotificationDeliveryStore({session:f.box.session,nowUtcMs:()=>NOW+1000});
+    const notifications=outbox.projectNotificationBatch({channelId:'local-results',batchSize:500});
+    expect(notifications.createdDeliveries.find(item=>item.summary.kind==='run_paused')?.summary)
+      .toMatchObject({reason:'infrastructure_error',runId:first.attempt.runId,taskId:'t-1',executionStage:'verification'});
+    expect(outbox.projectNotificationBatch({channelId:'local-results',batchSize:500}).createdDeliveries).toHaveLength(0);
     /* 资格只取持久计数（基础设施重分类已退还），不折算 Attempt 行数。 */
     const counters = f.box.session.database.prepare(
       'SELECT code_attempts_used AS used FROM tasks WHERE id = ?').get('t-1') as { used: number };

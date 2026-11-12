@@ -5,21 +5,29 @@ import { readPrivatePiJson } from './production-pi-config.js';
 import type { ProductionPiConfig } from './production-pi-config.js';
 import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
 
-export const FEISHU_NOTIFY_EVENTS = ['task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked'] as const;
+export const FEISHU_NOTIFY_EVENTS = ['run_started', 'task_started', 'task_completed', 'feature_completed', 'rate_limited', 'model_fallback', 'error_stopped', 'human_blocked'] as const;
 type NotifyEvent = typeof FEISHU_NOTIFY_EVENTS[number];
 
 const CARD_COLORS: Record<NotifyEvent, string> = {
+  run_started: 'blue', task_started: 'blue',
   task_completed: 'green', feature_completed: 'green', rate_limited: 'orange',
   model_fallback: 'orange', error_stopped: 'red', human_blocked: 'orange',
 };
 
 const EVENT_LABELS: Record<NotifyEvent, string> = {
+  run_started: 'Feature 开始执行', task_started: 'Task 开始执行',
   task_completed: 'Task 验收通过', feature_completed: 'Feature 已完成',
   rate_limited: '限流停止', model_fallback: '切换备用模型',
   error_stopped: '执行失败停止', human_blocked: '等待人工确认',
 };
 
 const EN_COPY: Readonly<Record<string, string>> = {
+  "执行暂停": "Execution paused",
+  "执行阶段": "Execution stage",
+  "Feature 开始执行": "Feature started",
+  "Task 开始执行": "Task started",
+  "执行配置": "Execution settings",
+  "规划开始执行": "Planning started",
   "Task 验收通过": "Task accepted",
   "规划完成，等待批准": "Plan ready for approval",
   "Feature 已完成": "Feature completed",
@@ -83,8 +91,13 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     '新模型': summary.toModel ?? (kind === 'model_fallback' ? `${summary.provider ?? ''}/${summary.model ?? ''}` : null),
     '恢复时间(Unix)': summary.retryAt ?? null,
     '原因类别': summary.reason ?? summary.reasonCode ?? summary.resultCategory ?? null,
+    '执行阶段': summary.executionStage ?? null,
   };
   const metricEvent = kind === 'task_terminal' || kind === 'task_delivered' || kind === 'run_ended';
+  if (kind === 'task_started') {
+    fields['难度'] = summary.complexity ?? t('未知');
+    fields['执行模型'] = Array.isArray(summary.models) && summary.models.length ? summary.models.join('; ') : t('未知');
+  }
   if (metricEvent) {
     fields['难度'] = summary.complexity ?? t('未知');
     fields['执行模型'] = Array.isArray(summary.models) && summary.models.length
@@ -101,9 +114,9 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     tag: 'plain_text', content: `${t(name)}\n${display(fields[name], t('未知'))}`,
   } });
   const identityNames = ['项目', 'Agent', 'Feature', 'Task'].filter(name => fields[name] !== null);
-  const detailNames = ['原模型', '新模型', '恢复时间(Unix)', '原因类别'].filter(name => fields[name] !== null);
+  const detailNames = ['原模型', '新模型', '恢复时间(Unix)', '原因类别','执行阶段'].filter(name => fields[name] !== null);
   const metricNames = ['难度', '执行模型', '会话耗时（本轮累计）', 'Token（不含缓存）', '连接故障次数']
-    .filter(name => fields[name] !== null);
+    .filter(name => fields[name] !== null && fields[name] !== undefined);
   const elements: Record<string, unknown>[] = [
     { tag: 'div', text: { tag: 'lark_md', content: t('**项目与任务**') } },
     { tag: 'div', fields: identityNames.map(field) },
@@ -113,7 +126,7 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
       { tag: 'div', fields: detailNames.map(field) });
   }
   if (metricNames.length) {
-    elements.push({ tag: 'hr' }, { tag: 'div', text: { tag: 'lark_md', content: t('**Task 用量（本轮累计）**') } },
+    elements.push({ tag: 'hr' }, { tag: 'div', text: { tag: 'lark_md', content: kind === 'task_started' ? t('执行配置') : t('**Task 用量（本轮累计）**') } },
       { tag: 'div', fields: metricNames.map(field) });
   }
   const occurred = typeof summary.occurredAt === 'string' ? new Date(summary.occurredAt) : null;
@@ -123,7 +136,8 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     + ['runId', 'batchId', 'featureId', 'taskId'].filter(key => typeof summary[key] === 'string')
       .map(key => `\n${key}: ${display(summary[key])}`).join('')
     + (summary.executorId ? `\n${t('执行器：')}${display(summary.executorId)}` : '') + `\n${t('通知：')}${input.deliveryId}` }] });
-  const label = event === 'task_completed' && summary.taskKind === 'planning'
+  const label = kind === 'run_paused' ? '执行暂停' : kind === 'task_started' && summary.taskKind === 'planning' ? '规划开始执行'
+    : event === 'task_completed' && summary.taskKind === 'planning'
     ? '规划完成，等待批准' : EVENT_LABELS[event];
   return { msg_type: 'interactive', card: {
     config: { wide_screen_mode: true },
@@ -155,7 +169,9 @@ export function createFeishuResultsChannel(options: {
       if (kind === 'run_ended' && summary.status === 'succeeded') return {
         channelId: 'local-results', transport: 'feishu', deliveryId: input.deliveryId, attempt: input.attempt, skipped: true,
       };
-      const event: NotifyEvent = kind === 'task_action_required' || (kind === 'feature_finalization_blocked'
+      const event: NotifyEvent = kind === 'task_started'
+        ? summary.runStarted === true && options.notify?.run_started !== false ? 'run_started' : 'task_started'
+        : kind === 'task_action_required' || (kind === 'feature_finalization_blocked'
         && (summary.outcome === undefined || summary.outcome === 'awaiting_approval')) ? 'human_blocked'
         : kind === 'model_fallback' ? 'model_fallback'
         : summary.resultCategory === 'quota_blocked' || summary.resultCategory === 'rate_limited' ? 'rate_limited'

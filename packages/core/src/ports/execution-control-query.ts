@@ -766,6 +766,8 @@ export interface PublicRecoveryNextStep {
 }
 
 export const EXECUTION_RECOVERY_BLOCK_REASONS = [
+  'preflight_failed',
+  'budget_usage_unconfirmed',
   /** 目标已终态（succeeded/failed/cancelled），旧 Run 不复活。 */
   'run_terminal',
   /** 目标仍活动（queued/running/pausing/cancelling），无暂停/隔离可继续。 */

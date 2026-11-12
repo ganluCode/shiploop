@@ -3,7 +3,7 @@ import { isPlanningAttemptSnapshot } from '../ports/attempt-store.js';
 import type { TaskDagStore, TaskDagView, TaskDagReason, TaskDagResult } from '../ports/task-dag.js';
 import { stableStringify, validateFeaturePlanInput } from '../ports/feature-plan.js';
 import { computeExecutionWorkKey } from '../ports/execution-start.js';
-import { DEFAULT_TASK_MAX_CODE_ATTEMPTS, evaluateRunBudgetReservation } from '../ports/execution-budget.js';
+import { DEFAULT_TASK_MAX_CODE_ATTEMPTS, evaluateRunBudgetReservation, evaluateBatchBudgetReservation } from '../ports/execution-budget.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
 import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
 import { computeExecutionStrategyCopyDigest } from '../ports/execution-input-prepare.js';
@@ -133,7 +133,8 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
   if (!['queued', 'running'].includes(batch.status)) return result('batch_control_blocked');
   if (view.projectStatus !== 'active') return result('project_not_active');
   if (view.phase.status !== 'open') return result('phase_not_executable');
-  const checkPolicyDigest = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project);
+  const checkPolicyDigest = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project,
+    { featureId: feature.id, taskIds: plan.tasks.map(task => task.id), planDigest: feature.planDigest, decisions: view.approvals });
   const validity = evaluatePlanApprovalValidity({ planDigest: feature.planDigest, planStatus: feature.planStatus,
     taskCount: scope.length, decisions: view.approvals, currentCheckPolicyDigest: checkPolicyDigest });
   if (!validity.valid || validity.currentDecisionId !== approval.decisionId || checkPolicyDigest !== approval.checkPolicyDigest) {
@@ -163,9 +164,13 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
   const reasons = new Map<string, TaskDagReason>();
   const limits = batch.budgetSnapshot.batch;
   const runBudget = evaluateRunBudgetReservation(run, run, nowMs);
-  const exhausted = nowMs >= batch.deadlineAtUtcMs || batch.attemptsCreated >= limits.maxTotalAttempts
-    || batch.runtimeStarts >= limits.maxRuntimeStarts || batch.noProgressRuns >= limits.maxNoProgressRuns
-    || !runBudget.allowed || limits.maxCostTotal !== undefined || limits.maxTokenTotal !== undefined;
+  const batchBudget = evaluateBatchBudgetReservation(limits, {
+    runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated,
+    runtimeStarts: batch.runtimeStarts, noProgressRuns: batch.noProgressRuns,
+    tokenUsed: view.resourceUsage?.tokenUsed ?? null, costUsed: view.resourceUsage?.costUsed ?? null,
+  }, nowMs);
+  const exhausted = nowMs >= batch.deadlineAtUtcMs || !runBudget.allowed
+    || batchBudget.reasons.some(reason => reason.dimension !== 'maxRuns');
   const maxTotal = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project })
     .policies.executionLimits?.value.maxAttemptsPerTask;
   for (const id of order) {
@@ -183,13 +188,14 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
     else if (view.resourceBusy || task.status === 'running') reason = 'resource_busy';
     else if (exhausted || (maxTotal !== undefined && fact.attemptCounter >= maxTotal)
       || fact.codeAttemptsUsed >= (validateTaskExecutionConfig(task.executionConfig, 'TaskDag.evaluate').maxCodeAttempts ?? DEFAULT_TASK_MAX_CODE_ATTEMPTS)) reason = 'budget_exhausted';
+    else if (batchBudget.unconfirmedDimensions.length) reason = 'budget_usage_unconfirmed';
     else reason = 'ready';
     reasons.set(id, reason);
   }
   if ([...reasons.values()].includes('ready')) return result('ready', null, reasons);
   if (validPass.size === scope.length && !view.resourceBusy) return result('all_passed', null, reasons);
   // Stable precedence when multiple independent blockers exist.
-  for (const reason of ['dependency_failed', 'waiting_approval', 'resource_busy', 'budget_exhausted', 'dependency_pending'] as const) {
+  for (const reason of ['dependency_failed', 'waiting_approval', 'resource_busy', 'budget_exhausted', 'budget_usage_unconfirmed', 'dependency_pending'] as const) {
     if ([...reasons.values()].includes(reason) || (reason === 'resource_busy' && view.resourceBusy)) return result(reason, null, reasons);
   }
   return result('invalid_graph', 'no_classifiable_work', reasons);

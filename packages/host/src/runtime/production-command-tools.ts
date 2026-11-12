@@ -26,7 +26,7 @@ export function resolveProductionRg(): string | undefined {
 export function createProductionCommandTools(options: ProductionCommandOptions): PiSubmissionToolDefinition[] {
   const environment = { PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
     LANG: 'en_US.UTF-8', ...options.environment };
-  async function run(argv: string[], toolSignal?: AbortSignal) {
+  async function run(argv: string[], toolSignal?: AbortSignal, readOnlySearch = false) {
     if (options.signal?.aborted || toolSignal?.aborted || Date.now() >= options.deadline) throw new Error('tool_cancelled');
     const started = Date.now();
     const maxBytes = 65536;
@@ -38,7 +38,9 @@ export function createProductionCommandTools(options: ProductionCommandOptions):
       if (fatal) return;
       fatal = reason;
       child.kill('SIGTERM');
-      options.terminateInvocation(reason);
+      // rg is a fixed read-only executable with no shell or descendants. A
+      // cancelled sibling search may stop rg without terminating the coding Session.
+      if (!readOnlySearch) options.terminateInvocation(reason);
     };
     const abort = () => terminate('command_cancelled');
     const timer = setTimeout(() => terminate('command_timed_out'), Math.max(1,
@@ -87,13 +89,22 @@ export function createProductionCommandTools(options: ProductionCommandOptions):
       const p = params as { path?: string; pattern?: string };
       if (typeof p.pattern !== 'string' || p.pattern.length > 4096 || p.pattern.includes('\0')) throw new Error('search_pattern_invalid');
       const path = p.path ?? '.';
-      if (path !== '.') await productionFilePath(options.cwd, `${path}/.search-placeholder`, false);
+      if (path !== '.') {
+        try { await productionFilePath(options.cwd, `${path}/.search-placeholder`, false); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          const details = { exitCode: 2, signal: null, elapsedMs: 0, outputBytes: 0,
+            droppedOutputBytes: 0, reason: 'search_path_missing' };
+          return { content: [{ type: 'text', text: JSON.stringify({ ...details, output: `Search path does not exist: ${path}` }) }],
+            details, isError: true };
+        }
+      }
       const rg = options.rgPath;
       if (!rg) throw new Error('search_rg_unavailable');
       const exclusions = ['!.git', '!node_modules', '!dist', '!build', '!coverage', '!pi-sessions'].flatMap(g => ['--glob', g]);
       return run([rg, ...exclusions, ...(name === 'search_files'
         ? ['--files', '--glob', p.pattern, '--', path]
-        : ['--line-number', '--max-count', '100', '--max-columns', '500', '-e', p.pattern, '--', path])], signal);
+        : ['--line-number', '--max-count', '100', '--max-columns', '500', '-e', p.pattern, '--', path])], signal, true);
     },
   }));
   return [execute, ...search];

@@ -277,8 +277,29 @@ export function createSqliteRunDispatchSettlement(
         GROUP BY l.state`,
     ).all(projectId, runId) as { state: string; count: number }[];
     const retained = leases.reduce((total, row) => total + row.count, 0);
+    // An interrupted Attempt is only a live closeout risk while it still owns
+    // the current Task generation. A recovered preflight Attempt can remain
+    // as immutable history after a later Attempt passed the same Task; counting
+    // that historical row would block Feature closeout forever even with no
+    // leases or active writers.
     const interrupted = db.prepare<[string, string], { count: number }>(
-      "SELECT COUNT(*) AS count FROM attempts WHERE project_id = ? AND run_id = ? AND status = 'interrupted'",
+      `SELECT COUNT(*) AS count FROM attempts a
+       JOIN tasks t ON t.project_id = a.project_id AND t.id = a.task_id
+       WHERE a.project_id = ? AND a.run_id = ? AND a.status = 'interrupted'
+         AND NOT (t.status = 'passed' AND t.execution_version > a.execution_version
+           AND EXISTS (SELECT 1 FROM task_claim_receipts q JOIN run_dispatch_claims c
+             ON c.id = json_extract(q.receipt, '$.dispatch.claimId')
+             WHERE q.project_id = a.project_id AND q.attempt_id = a.id AND c.state = 'released'
+               AND c.project_id = a.project_id AND c.run_id = a.run_id AND c.feature_id = a.feature_id
+               AND c.owner_id = a.owner_id AND c.host_instance_id = a.host_instance_id
+               AND c.claim_version = json_extract(q.receipt, '$.dispatch.claimVersion')
+               AND NOT EXISTS (SELECT 1 FROM execution_slot_claims s WHERE s.claim_id = c.id AND s.state <> 'released'))
+           AND ((a.invocation_id IS NULL AND a.started_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.attempt_id = a.id))
+             OR EXISTS (SELECT 1 FROM sessions s WHERE s.attempt_id = a.id AND s.id = a.session_id
+               AND s.project_id = a.project_id AND s.status = 'stopped' AND s.stopped_at IS NOT NULL))
+           AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.owner_id = a.id
+             AND l.state IN ('held', 'quarantined')))` ,
     ).get(projectId, runId)!.count;
     const closeoutUncertain = hasCloseoutTable && db.prepare(
       "SELECT run_id FROM feature_closeouts WHERE project_id=? AND run_id=? AND stage='reconcile_required'",

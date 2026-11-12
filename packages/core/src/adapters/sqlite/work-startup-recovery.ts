@@ -1,4 +1,6 @@
-import { readCurrentWorkspaceWriter } from './workspace-writer.js';
+import { readCurrentWorkspaceWriter, isUnstartedClaimBeforeWorkspacePreparation } from './workspace-writer.js';
+import { canRecoverFailedVerification } from './failed-verification-recovery.js';
+import { createSqliteAttemptAccess } from './attempt-store.js';
 import { readVerificationProcesses } from './verification-processes.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -30,6 +32,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
   const db = session.database;
   const now = options.nowUtcMs ?? Date.now;
   const dispatch = createSqliteDispatchRecovery(session, { nowUtcMs: now });
+  const attempts = createSqliteAttemptAccess(session);
   function findEvent(phase: RecoveryPhase, id: string) {
     const row = db.prepare<[string, string], Omit<PersistedStateEventRow, 'payload'> & { payload: string }>(`SELECT
       id, sequence, event_type AS eventType, aggregate_type AS aggregateType, aggregate_id AS aggregateId,
@@ -143,9 +146,12 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             'SELECT id, project_id, revision, owner_id, host_instance_id, execution_version, run_id, attempt_id FROM managed_workspaces WHERE project_id = ? AND feature_id = ?')
             .get(row.project_id, row.feature_id);
           const writer = workspace === undefined ? null : readCurrentWorkspaceWriter(session, row.project_id, workspace.id);
+          const untouchedPriorWorkspace = workspace !== undefined
+            && isUnstartedClaimBeforeWorkspacePreparation(session, row.project_id, workspace.id, row.id);
           if (workspace && (!writer || writer.owner_id !== row.owner_id || writer.host_instance_id !== row.host_instance_id
             || writer.execution_version !== row.execution_version || writer.run_id !== row.run_id
-            || writer.attempt_id !== row.id)) gaps.push('workspace_identity_mismatch');
+            || writer.attempt_id !== row.id)
+            && !untouchedPriorWorkspace) gaps.push('workspace_identity_mismatch');
           let verificationProcesses: ReturnType<typeof readVerificationProcesses> | undefined = undefined;
           try { verificationProcesses = readVerificationProcesses(session, row.project_id, row.id); }
           catch { gaps.push('verifier_process_census_incomplete'); }
@@ -172,8 +178,10 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
               revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND execution_version = ?
                 AND execution_version < ${Number.MAX_SAFE_INTEGER}`)
               .run(timestamp, row.project_id, row.task_id, row.execution_version);
-            if (terminal) gaps.push('terminal_attempt_reconciliation_required');
-            else if (changed.changes === 0) gaps.push('task_version_mismatch');
+            if (terminal && !canRecoverFailedVerification(session, attempts.getAttempt(row.project_id, row.id))) {
+              gaps.push('terminal_attempt_reconciliation_required');
+            }
+            else if (!terminal && changed.changes === 0) gaps.push('task_version_mismatch');
             if (['preparing', 'executing', 'verifying'].includes(row.status)) {
               db.prepare(`UPDATE attempts SET status = 'interrupted', error_kind = COALESCE(error_kind, 'runtime'),
                 ended_at = COALESCE(ended_at, ?), revision = revision + 1, updated_at = ?
@@ -190,7 +198,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           const workspaceOwnerActive = writer !== null && db.prepare<[string], { id: string }>(
             "SELECT id FROM attempts WHERE id = ? AND status IN ('preparing', 'executing', 'verifying') LIMIT 1",
           ).get(writer.attempt_id) !== undefined;
-          if (workspace && !workspaceOwnerActive) {
+          if (workspace && !workspaceOwnerActive && !untouchedPriorWorkspace) {
             db.prepare(`UPDATE managed_workspaces SET status = 'quarantined', revision = revision + 1, updated_at = ?
               WHERE project_id = ? AND id = ? AND revision = ? AND status <> 'cleaned'`)
               .run(timestamp, workspace.project_id, workspace.id, workspace.revision);
@@ -217,7 +225,10 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             AND e.sequence = (SELECT MAX(latest.sequence) FROM state_events latest
               WHERE latest.event_type = 'work.recovery.updated' AND latest.attempt_id = e.attempt_id
                 AND json_extract(latest.payload, '$.phase') IN ('recorded', 'reprobed'))
-            AND a.status = 'interrupted'
+            AND (a.status = 'interrupted' OR (a.status = 'failed' AND a.error_kind = 'non_code_failure'
+              AND a.execution_stage = 'verification' AND r.status = 'paused' AND r.reason = 'infrastructure_error'
+              AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = a.task_id AND t.project_id = a.project_id
+                AND t.status = 'pending' AND t.execution_version = a.execution_version)))
             AND NOT (r.status = 'cancelled' AND NOT EXISTS
               (SELECT 1 FROM workspace_leases cancelled_l WHERE cancelled_l.owner_id = a.id
                AND cancelled_l.state IN ('held', 'quarantined')))

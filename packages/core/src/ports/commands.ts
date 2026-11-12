@@ -2829,6 +2829,11 @@ export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
 
 /** completed 回执内嵌结果的序列化字节上限（§13）。 */
 export const RECEIPT_RESULT_MAX_BYTES = 16_384;
+/** Phase previews contain the frozen DAG and every member's input identity. */
+export const EXECUTION_PREVIEW_RESULT_MAX_BYTES = 65_536;
+export function receiptResultMaxBytes(operation: string): number {
+  return operation === 'execution.preview' ? EXECUTION_PREVIEW_RESULT_MAX_BYTES : RECEIPT_RESULT_MAX_BYTES;
+}
 
 interface ReceiptCommon {
   readonly schemaVersion: typeof WIRE_MESSAGE_SCHEMA_VERSION;
@@ -2974,15 +2979,16 @@ function assertReceiptIdentity(input: Omit<ReceiptInputBase, 'operation'> & {
 }
 
 /** 结果必须 JSON 安全且序列化不超过 RECEIPT_RESULT_MAX_BYTES（服务端不变量）。 */
-function assertBoundedResult(result: unknown): void {
+function assertBoundedResult(result: unknown, operation: string): void {
   let text: string;
   try {
     text = JSON.stringify(result);
   } catch (cause) {
     throw new TypeError('回执 result 必须是 JSON 安全数据', { cause });
   }
-  if (new TextEncoder().encode(text).length > RECEIPT_RESULT_MAX_BYTES) {
-    throw new TypeError(`回执 result 序列化不得超过 ${RECEIPT_RESULT_MAX_BYTES} 字节`);
+  const limit = receiptResultMaxBytes(operation);
+  if (new TextEncoder().encode(text).length > limit) {
+    throw new TypeError(`回执 result 序列化不得超过 ${limit} 字节`);
   }
 }
 
@@ -3012,7 +3018,7 @@ export function createCompletedReceipt(input: CompletedReceiptInput): CompletedC
   if (!isValidResultRef(input.resultRef)) {
     throw new TypeError('resultRef 形态非法');
   }
-  assertBoundedResult(input.result);
+  assertBoundedResult(input.result, input.operation);
   return {
     schemaVersion: WIRE_MESSAGE_SCHEMA_VERSION,
     commandId: input.commandId,

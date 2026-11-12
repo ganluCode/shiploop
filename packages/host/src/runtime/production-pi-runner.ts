@@ -6,6 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { RuntimeExecutionRequest } from 'shiploop-core';
+import {validateRuntimeExecutionResult} from 'shiploop-core';
 import { createPiRuntimeAdapter } from './pi-adapter.js';
 import type { PiSubmissionToolDefinition } from './pi-adapter.js';
 import { runPiWorkRunner } from './pi-runner.js';
@@ -19,6 +20,7 @@ import { createWorkToolClient } from '../client/work-tool-client.js';
 import { getRuntimePromptTemplates } from './prompt-templates.js';
 import { productionGitAgentRequest } from './pi-git-agent-adapter.js';
 import { createProjectDocumentTool, parseProjectDocumentSnapshot } from './production-project-documents.js';
+import {createRequiredInputTools} from './production-required-inputs.js';
 
 export { productionFilePath } from './production-pi-tools.js';
 
@@ -32,7 +34,7 @@ async function readBootstrap(path: string): Promise<ProductionPiBootstrap> {
     const value = JSON.parse(await file.readFile('utf8')) as ProductionPiBootstrap;
     parseProductionPiConfig(value.config);
     if (!isAbsolute(value.dataRoot) || !isAbsolute(value.cwd) || !Array.isArray(value.bodies)
-      || value.bodies.length !== (value.projectDocuments ? 3 : 2) || typeof value.invocationId !== 'string') throw new Error('bootstrap_invalid');
+      || value.bodies.length < (value.projectDocuments ? 3 : 2) || value.bodies.length>131 || typeof value.invocationId !== 'string') throw new Error('bootstrap_invalid');
     return value;
   } finally { await file.close(); }
 }
@@ -96,6 +98,9 @@ export async function runProductionPiRunner(path: string): Promise<void> {
       const gitAgent = productionGitAgentRequest(manifest, request);
       const codemode = !gitAgent && bootstrap.config.execution?.codemode !== false;
       const locale = manifest.locale ?? manifest.promptTemplates?.locale ?? 'zh-CN';
+      const requiredRefs = bootstrap.requiredInputs ?? manifest.requiredInputs ?? [];
+      const requiredInputs=createRequiredInputTools({refs:requiredRefs,read:ref=>inputReader.read(ref),locale});
+      for(const ref of requiredRefs) await inputReader.read(ref);
       const repairLimits = request.prompt.kind === 'feature-repair-prompt' || gitAgent
         ? manifest.productionLimits as { maxRequests: number; tokenLimit: number }
         : undefined;
@@ -211,6 +216,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         appendSystemPrompt: projectContext });
       await resourceLoader.reload();
       const customTools: PiSubmissionToolDefinition[] = [
+        ...(gitAgent ? [] : requiredInputs.tools),
         ...(documents ? [createProjectDocumentTool(documents, templates)] : []),
         ...(gitAgent ? createProductionGitAgentTools({ cwd, deadline, signal, promptTemplates: templates, writablePaths: gitAgent.authorization.writablePaths })
           : createProductionFileTools({ cwd, deadline, signal, promptTemplates: templates })),
@@ -226,7 +232,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         if (!bootstrap.planningBridge || request.identity.purpose !== 'work') throw new Error('production_planning_bridge_not_assembled');
         const client = createWorkToolClient(bootstrap.planningBridge);
         customTools.splice(0, customTools.length, ...customTools.filter(tool =>
-          ['read_file', 'list_files', 'search_files', 'search_content', 'read_project_instructions', 'read_project_document'].includes(tool.name)),
+          ['read_file', 'list_files', 'search_files', 'search_content', 'read_project_instructions', 'read_project_document','read_required_input','report_input_blocked'].includes(tool.name)),
         createPlanningCandidateSubmitTool({ invoke: client.invoke, identity: request.identity, promptTemplates: templates,
           projectId: request.projectId, invocationId: request.invocationId, executionVersion: request.executionVersion,
           nowIso: () => new Date((bootstrap.hostTimeUtcMs ?? runnerStartedAt) + Date.now() - runnerStartedAt).toISOString() }));
@@ -242,7 +248,8 @@ export async function runProductionPiRunner(path: string): Promise<void> {
           credentialRef: { kind: 'trusted-resolution', id: `pi:${provider.id}` }, resourceLoader,
           settingsManager, modelRuntime, resolveModel: () => model,
           resolveThinkingLevel: () => clampThinkingLevel(model, bootstrap.config.execution?.thinkingLevel ?? 'off'), resolveSubmissionTools: () => customTools } });
-      return pi.adapter.start(request, signal);
+      const handle=await pi.adapter.start(request, signal);
+      return {...handle,result:handle.result.then(result=>requiredInputs.guardResult(validateRuntimeExecutionResult(result)))};
     } },
   });
 }

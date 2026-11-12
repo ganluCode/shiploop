@@ -97,8 +97,14 @@ export function createSqliteAtomicCommandStore(
           const currentRun = executions.getExecutionRunInTransaction(projectId, runId);
           const currentBatch = executions.getExecutionBatchInTransaction(projectId, batchId);
           const members = executions.listExecutionBatchMemberFeatureIdsInTransaction(projectId, batchId);
-          const sharedBatch = members.length > 1;
-          if (currentRun.batchId !== batchId || currentRun.featureId !== featureId || !members.includes(featureId)) {
+          const executionMembers = currentBatch.scopeSnapshot.executionFeatureIds ?? members;
+          if (!Array.isArray(executionMembers) || executionMembers.length === 0
+            || executionMembers.some(id => typeof id !== 'string' || !members.includes(id))
+            || new Set(executionMembers).size !== executionMembers.length) {
+            throw new StorageError('corrupt', operation, 'Batch execution member snapshot is invalid');
+          }
+          const sharedBatch = executionMembers.length > 1;
+          if (currentRun.batchId !== batchId || currentRun.featureId !== featureId || !executionMembers.includes(featureId)) {
             throw new StorageError('ownership', operation, 'Feature、Run、Batch 归属不一致');
           }
           const alreadySettled = ['completed', 'partial', 'failed'].includes(snapshot.feature.status) &&
@@ -119,7 +125,7 @@ export function createSqliteAtomicCommandStore(
             // unstarted member complete merely because this child settled.
             let batchStatus: string | null = sharedBatch ? null : runStatus;
             if (sharedBatch) {
-              const terminalMembers = members.map(memberId => {
+              const terminalMembers = executionMembers.map(memberId => {
                 const feature = plan.getFeaturePlanInTransaction(projectId, memberId).feature;
                 const runs = session.database.prepare('SELECT status FROM runs WHERE project_id=? AND batch_id=? AND feature_id=?')
                   .all(projectId, batchId, memberId) as { status: string }[];

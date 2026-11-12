@@ -2433,8 +2433,11 @@ export function validateFeatureApprovalsResultWire(
   const decisions = object.decisions.map((item) =>
     validatePlanApprovalDecisionWire(operation, item, { requireCurrent: false }),
   );
-  // 同一主体同一身份至多一条当前决定（服务端契约；漂移即协议错误）。
-  if (decisions.filter((decision) => decision.current).length > 1) {
+  // current 仅绑定计划摘要；检查政策变更后，同计划可有多个不同审批身份。
+  const currentIdentities = decisions.filter((decision) => decision.current).map((decision) =>
+    JSON.stringify([decision.projectId, decision.subjectType, decision.subjectId,
+      decision.subjectDigest, decision.checkPolicyDigest]));
+  if (new Set(currentIdentities).size !== currentIdentities.length) {
     malformed(operation, 'approval_decisions_invalid');
   }
   return {
@@ -3531,6 +3534,8 @@ function validateExecutionPreviewSummaryWire(operation: HostOperation, value: un
 function validateExecutionPreviewBlockerWire(operation: HostOperation, value: unknown): void {
   const row = requirePlain(operation, value);
   const fields: Record<string, readonly string[]> = {
+    execution_preflight: ['kind', 'featureId', 'taskId', 'stage', 'reason'],
+    verification_policy: ['kind', 'featureId', 'reason'],
     plan_approval: ['kind', 'reason', 'featureId'], project_not_active: ['kind', 'status', 'featureId'],
     phase_not_executable: ['kind', 'status', 'featureId'], active_run: ['kind', 'runId', 'status', 'featureId'],
     active_batch_in_phase: ['kind', 'batchId', 'featureId', 'status'],
@@ -3539,6 +3544,8 @@ function validateExecutionPreviewBlockerWire(operation: HostOperation, value: un
     feature_dependency: ['kind', 'featureId', 'reason'], feature_integration: ['kind', 'featureId', 'reason'],
   };
   const requiredFields: Record<string, readonly string[]> = {
+    execution_preflight: ['kind', 'featureId', 'stage', 'reason'],
+    verification_policy: ['kind', 'featureId', 'reason'],
     plan_approval: ['kind', 'reason'], project_not_active: ['kind', 'status'],
     phase_not_executable: ['kind', 'status'], active_run: ['kind', 'runId', 'status'],
     active_batch_in_phase: ['kind', 'batchId', 'featureId', 'status'],
@@ -3547,6 +3554,11 @@ function validateExecutionPreviewBlockerWire(operation: HostOperation, value: un
   };
   if (typeof row.kind !== 'string' || !Object.hasOwn(fields, row.kind)) malformed(operation, 'execution_preview_blocked_invalid');
   exactKeys(operation, row, fields[row.kind]!);
+  if (row.kind === 'execution_preflight') {
+    if (row.taskId !== undefined) requireStableId(operation, row.taskId);
+    if (typeof row.stage !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(row.stage)
+      || typeof row.reason !== 'string' || !/^[a-z][a-z0-9_]{0,127}$/.test(row.reason)) malformed(operation, 'execution_preview_blocked_invalid');
+  }
   for (const key of requiredFields[row.kind]!) {
     if (key.endsWith('Id')) requireStableId(operation, row[key]);
     else requireNonEmptyString(operation, row[key], 'execution_preview_blocked_invalid');

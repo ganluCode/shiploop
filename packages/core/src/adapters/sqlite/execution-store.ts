@@ -1541,8 +1541,8 @@ export function createSqliteExecutionAccess(
     if (taskRow.project_id !== valid.projectId) {
       throw ownership(operation, entity, 'Task 不属于声明的项目（跨项目目标被拒绝）');
     }
-    if (taskRow.feature_id !== batchRow.feature_id) {
-      throw ownership(operation, entity, 'Task 不在 Batch 的单 Feature 范围内');
+    if (taskRow.feature_id !== runRow.feature_id) {
+      throw ownership(operation, entity, 'Task 不属于当前 Run 的 Feature');
     }
 
     // 2) 幂等身份去重先于控制状态与额度判定：同身份重放返回既有记录（不重复
@@ -2207,8 +2207,8 @@ export function createSqliteExecutionAccess(
     if (batch.revision !== expectedRevision) {
       conflict('stale_revision', { expectedRevision, actualRevision: batch.revision });
     }
-    const runRows = session.database.prepare<[string, string], { id: string; status: string; revision: number }>(
-      'SELECT id, status, revision FROM runs WHERE project_id = ? AND batch_id = ? ORDER BY id',
+    const runRows = session.database.prepare<[string, string], { id: string; feature_id: string; status: string; revision: number }>(
+      'SELECT id, feature_id, status, revision FROM runs WHERE project_id = ? AND batch_id = ? ORDER BY id',
     ).all(projectId, batch.id);
     const pausedRuns = runRows.filter(row => row.status === 'paused');
     if (pausedRuns.length === 0) conflict('not_resumable', { reasonDetail: 'no_paused_run' });
@@ -2217,7 +2217,8 @@ export function createSqliteExecutionAccess(
     }
     const runIds = pausedRuns.map(row => row.id);
     verifyNoOccupancy(runIds);
-    verifyWorkspace(batch.featureId);
+    if (new Set(pausedRuns.map(run => run.feature_id)).size !== 1) conflict('not_resumable', { reasonDetail: 'resume_each_run' });
+    verifyWorkspace(pausedRuns[0]!.feature_id);
     for (const row of pausedRuns) {
       const changed = session.database.prepare(`UPDATE runs SET status = 'queued', reason = NULL,
         pause_requested_at = NULL, revision = revision + 1, updated_at = ?
@@ -3289,7 +3290,7 @@ export function createSqliteExecutionAccess(
     }
 
     // 4) 进展证据核验（Core 可核验领域事实；fail-closed）：Task 必须存在、同项目、
-    //    在 Batch 单 Feature 范围内且 tasks.status='passed'。首次通过必须发生在
+    //    在当前 Run 的 Feature 范围内且 tasks.status='passed'。首次通过必须发生在
     //    Run 创建之后且不晚于结算，元数据修改及已经消费的旧事实不算新进展。
     const timestamp = nowUtcMs();
     let hasNewProgress = false;
@@ -3306,8 +3307,8 @@ export function createSqliteExecutionAccess(
       if (taskRow.project_id !== valid.projectId) {
         throw ownership(operation, entity, '进展证据 Task 不属于声明的项目（跨项目目标被拒绝）');
       }
-      if (taskRow.feature_id !== batchRow.feature_id) {
-        throw ownership(operation, entity, '进展证据 Task 不在 Batch 的单 Feature 范围内');
+      if (taskRow.feature_id !== runRow.feature_id) {
+        throw ownership(operation, entity, '进展证据 Task 不属于当前 Run 的 Feature');
       }
       if (taskRow.status !== 'passed') {
         throw new StorageError(

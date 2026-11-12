@@ -42,7 +42,7 @@
 import { createHash } from 'node:crypto';
 import { PublicError, mapStorageError, mapToPublicError } from '../ports/commands.js';
 import type { ValidatedExecutionPreviewPayload } from '../ports/commands.js';
-import { RECEIPT_RESULT_MAX_BYTES } from '../ports/commands.js';
+import { EXECUTION_PREVIEW_RESULT_MAX_BYTES } from '../ports/commands.js';
 import { isStorageError, StorageError } from '../ports/errors.js';
 import {
   EXECUTION_PREVIEW_OPERATION,
@@ -71,13 +71,14 @@ import {
   computeExecutionStrategyCopyDigest,
 } from '../ports/execution-input-prepare.js';
 import type { ExecutionPermissionsFace, ExecutionPermissionsReader } from '../ports/execution-input-prepare.js';
-import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
+import { evaluateExecutionMemberApproval, evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
 import { validateStableId } from '../ports/validation.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import type { ValidationContext } from '../ports/validation.js';
 import type { BaselineWorkspaceReader } from '../ports/baseline.js';
 import type { RepositoryInspector } from '../ports/repository-inspector.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
+import { featureCheckRefs, localTaskChecks } from '../ports/task-verification-policy.js';
 import { resolveEffectiveMaxConcurrentWorks } from './execution-authorization-policy.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
 
@@ -102,6 +103,7 @@ export const EXECUTION_PREVIEW_IMPACT = Object.freeze({
 
 /** 预览服务装配依赖（全部窄端口/用例；不接触具体适配器）。 */
 export interface ExecutionPreviewServiceDeps {
+  readonly preflight?: import('../ports/execution-preflight.js').ExecutionPreflight;
   readonly integrationCapabilities?: () => NonNullable<ExecutionPreviewSummary['integrationCapabilities']>;
   readonly views: ExecutionPreviewViewStore;
   readonly inspector: RepositoryInspector;
@@ -393,7 +395,7 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
       }];
       const project = scopeView?.project ?? legacyView!.project;
       const phase = scopeView?.phase ?? legacyView!.phase;
-      const binding = scopeView?.binding ?? legacyView!.binding;
+      const binding = scopeView !== undefined ? scopeView.binding : legacyView!.binding;
       const settings = scopeView?.settings ?? legacyView!.settings;
       const activePhaseBatches = scopeView?.activePhaseBatches ?? (
         legacyView!.activePhaseBatch === null ? [] : [{
@@ -445,22 +447,49 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
       const memberReason = <T extends Record<string, unknown>>(featureId: string, reason: T): T =>
         (multiMember ? { ...reason, featureId } : reason) as T;
       const blocked: ExecutionPreviewBlockedReason[] = [];
-      const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
+      if (deps.preflight) {
+        blocked.push(...await deps.preflight(projectKey, memberPending.filter(entry => entry.tasks.length > 0).map(entry => entry.member.feature.id)));
+        if (budget.batch.maxTokenTotal !== undefined || budget.batch.maxCostTotal !== undefined) {
+          for (const entry of memberPending.filter(entry => entry.tasks.length > 0)) blocked.push({ kind: 'execution_preflight',
+            featureId: entry.member.feature.id, stage: 'budget', reason: 'budget_usage_unconfirmed' });
+        }
+      }
+      const verification = effective.policies.verification?.value;
+      // Explicit per-Feature scopes opt into complete preflight validation.
+      // Legacy callers without a production check policy retain their contract.
+      if (verification?.featureChecksByFeature !== undefined) {
+        for (const { member, tasks } of memberPending.filter(entry => entry.tasks.length > 0)) {
+          const featureId = member.feature.id;
+          if (!featureCheckRefs(verification, featureId).length) {
+            blocked.push({ kind: 'verification_policy', featureId, reason: 'feature_check_scope_missing' });
+          }
+          if (tasks.some(task => !localTaskChecks(verification, task.id).some(check => check.required))) {
+            blocked.push({ kind: 'verification_policy', featureId, reason: 'task_check_policy_missing' });
+          }
+        }
+      }
+      let checkPolicyDigest = resolveCurrentCheckPolicyDigest(
         settings.global === null ? null : { scopeRevision: settings.global.scopeRevision, payload: settings.global.payload },
         settings.project === null ? null : { scopeRevision: settings.project.scopeRevision, payload: settings.project.payload },
       );
       const validityByFeature = new Map<string, ReturnType<typeof evaluatePlanApprovalValidity>>();
       for (const entry of memberPending) {
-        const validity = evaluatePlanApprovalValidity({
+        const memberCheckPolicyDigest = resolveCurrentCheckPolicyDigest(settings.global, settings.project,
+          { featureId: entry.member.feature.id, taskIds: entry.member.tasks.map(task => task.id),
+            planDigest: entry.member.feature.planDigest, decisions: entry.member.approvals });
+        const validity = evaluateExecutionMemberApproval({
+          deliveredWithoutPendingWork: entry.tasks.length === 0 && entry.member.feature.status === 'completed'
+            && entry.member.feature.deliveryStatus === 'succeeded',
           planDigest: entry.member.feature.planDigest,
           planStatus: entry.member.feature.planStatus,
           taskCount: entry.member.tasks.length,
           decisions: entry.member.approvals,
-          currentCheckPolicyDigest: checkPolicyDigest,
+          currentCheckPolicyDigest: memberCheckPolicyDigest,
         });
         validityByFeature.set(entry.member.feature.id, validity);
         if (!validity.valid) blocked.push(memberReason(entry.member.feature.id, { kind: 'plan_approval', reason: validity.reason } as const));
       }
+      if (members.length === 1) checkPolicyDigest = validityByFeature.get(members[0]!.feature.id)!.checkPolicyDigest;
       if (project.status !== 'active') {
         for (const entry of memberPending) blocked.push(memberReason(entry.member.feature.id, { kind: 'project_not_active', status: project.status } as const));
       }
@@ -762,10 +791,10 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
       } catch {
         throw publicError('internal', 'preview_serialization_failed');
       }
-      if (Buffer.byteLength(serialized, 'utf8') > RECEIPT_RESULT_MAX_BYTES) {
+      if (Buffer.byteLength(serialized, 'utf8') > EXECUTION_PREVIEW_RESULT_MAX_BYTES) {
         throw publicError('invalid_input', 'preview_result_too_large', {
           field: 'featureIds',
-          limitBytes: RECEIPT_RESULT_MAX_BYTES,
+          limitBytes: EXECUTION_PREVIEW_RESULT_MAX_BYTES,
         });
       }
       return result;

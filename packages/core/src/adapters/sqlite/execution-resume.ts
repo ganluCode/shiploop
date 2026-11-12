@@ -105,7 +105,9 @@ export function createSqliteExecutionResumeFactsReader(
           runs = ids.map(row => execution.getExecutionRunInTransaction(request.projectId, row.id));
           batch = execution.getExecutionBatchInTransaction(request.projectId, runs[0]!.batchId);
         }
-        const featureId = request.targetKind === 'feature' ? request.targetId : batch.featureId;
+        const resumeRun = request.targetKind === 'run' ? target as RunRecord
+          : runs.find(run => run.status === 'paused');
+        const featureId = request.targetKind === 'feature' ? request.targetId : resumeRun?.featureId ?? batch.featureId;
         const managed = session.database.prepare<[string, string], {
           id: string; revision: number; status: string; repository_binding_id: string;
           repository_binding_revision: number; repo_identity: string; canonical_path: string;

@@ -104,11 +104,26 @@
 
 ## 5. 与既有契约的差异记录
 
+### 2026-11-11 生产检查身份修订
+
+存在 `featureChecksByFeature` 时，新批准使用 Feature 局部 v2 摘要：该 Feature
+检查、其 coding Task 实际检查定义、适用模块共享规则和 requireChecksBeforeDone。
+其他 Feature 的检查定义与映射不进入此身份；没有显式 Feature 映射的旧政策保持 v1。
+
+迁移 v78 增加只追加的 `verification_policy_snapshots` 内容证据表。正式配置创建/
+更新在原 CAS 事务内先固定旧的有效政策，失败整组回滚。旧审批的原摘要、决定人、
+时间、记录和已冻结 Run 均不改写；仅在完整旧政策 hash 可核验、且新旧局部投影
+相同时，继续使用原审批摘要。拿不到旧证据或相关定义发生变化仍拒绝，不自动批准。
+该表不是新的审批状态，也不提供模型写入入口。
+
 - `docs/phases/p03/p03-2-plan-approval-contract.md` §2 的唯一约束「同主体同摘要至多一条
   决策」自 v8 起精确化为「同主体同身份（planDigest + 检查政策摘要）至多一条」；
   §7 预留的「F-003 将扩展摘要覆盖面与核验服务」由本文档落定；
 - `decisions[].current`（features.approvals）语义不变：仍按 planDigest 绑定
   区分当前/历史决定；有效批准的最终判定以 `validity` 块为准；
+  同一计划在不同检查政策下可有多条 current 决定，完整审批身份仍须唯一。
+  `currentDecision` 优先返回 `validity.currentDecisionId` 指向的同计划决定；
+  未找到时保留同计划历史决定供诊断，不能据此覆盖 validity 的失效结论；
 - 线协议不变（schemaVersion 仍为 4；决策 payload 无新键；Host 查询接线属
   F-007）；能力位不变（决策 `feature.plan.decide`、查询复用 `project.read`）。
 

@@ -7,6 +7,8 @@ import { isFinalizationOnlyRun } from '../../ports/finalization-execution.js';
 import { createSqliteAtomicCommandStore } from './atomic-commands.js';
 import { createSqliteRunDispatchSettlement } from './dispatch-settlement.js';
 import { createSqliteFeatureResourceAccess } from './feature-resources.js';
+import { createSqliteAttemptDispatchAccess } from './attempt-dispatch.js';
+import { createSqliteExecutionSlotAccess } from './execution-slots.js';
 import type { SqliteStorageSession } from './session.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
 
@@ -23,7 +25,25 @@ export function createSqliteFeatureCloseoutLease(session: SqliteStorageSession, 
   const atomic = createSqliteAtomicCommandStore(session, { nowUtcMs: now });
   const dispatch = createSqliteRunDispatchSettlement(session, { nowUtcMs: now });
   const resources = createSqliteFeatureResourceAccess(session, { nowUtcMs: now });
-  const tokens = new WeakMap<FeatureCloseoutLease, { key: FeatureCloseoutKey; expected: DispatchSettlementClaimIdentity; abort: AbortController }>();
+  const tokens = new WeakMap<FeatureCloseoutLease, { key: FeatureCloseoutKey; expected: DispatchSettlementClaimIdentity; abort: AbortController; closeoutOnly: boolean }>();
+  function acquireStoppedCloseout(key: FeatureCloseoutKey): boolean {
+    return atomic.transact('FeatureCloseout.lease.acquire', tx => {
+      const facts = dispatch.read({ projectId: key.projectId, runId: key.runId });
+      if (facts.claim?.state !== 'released') return false;
+      if (facts.pauseRequested || facts.activeAttemptCount || facts.retainedLeaseCount || facts.stopUncertain) fail('closeout_writers_not_stopped');
+      const tasks = session.database.prepare(`SELECT status FROM tasks WHERE project_id=? AND feature_id=? AND kind='coding'`)
+        .all(key.projectId, key.featureId) as { status: string }[];
+      if (!tasks.length || tasks.some(task => task.status !== 'passed')) fail('closeout_tasks_not_passed');
+      // Reuse normal dispatch authorization, concurrency and resource admission;
+      // this consumer creates no Task, Attempt, model start or budget debit.
+      createSqliteAttemptDispatchAccess(session, { nowUtcMs: now }).acquireInTransaction({
+        id: `closeout:${key.runId}`, projectId: key.projectId, featureId: key.featureId, runId: key.runId,
+        owner: options.ownerId, hostInstanceId: options.hostInstanceId, leaseUntilUtcMs: now() + leaseMs, inputSnapshot: {},
+      });
+      inspect(key, undefined, false, tx);
+      return true;
+    });
+  }
   function fail(reason: string): never {
     throw new StorageError('conflict', 'FeatureCloseout.lease', 'Feature closeout resources unavailable', { details: { reason } });
   }
@@ -72,6 +92,24 @@ export function createSqliteFeatureCloseoutLease(session: SqliteStorageSession, 
         const facts = dispatch.read({ projectId: value.key.projectId, runId: value.key.runId });
         if (facts.activeAttemptCount !== 0 || facts.retainedLeaseCount !== 0 || facts.pauseRequested
           || facts.stopUncertain || !['queued', 'running'].includes(facts.runStatus)) fail('closeout_writers_not_stopped');
+        if (value.closeoutOnly) {
+          const claim = facts.claim!, slot = facts.slot!, timestamp = now();
+          if (claim.state !== 'held' || slot.state !== 'held' || claim.leaseUntilUtcMs <= timestamp
+            || slot.leaseUntilUtcMs <= timestamp) fail('closeout_lease_expired');
+          const until = Math.max(timestamp + leaseMs, claim.leaseUntilUtcMs, slot.leaseUntilUtcMs);
+          const renewed = resources.renewOwnerInTransaction(value.key.projectId,
+            { ownerId: claim.id, ownerVersion: claim.claimVersion }, until);
+          if (renewed.some(lease => lease.state !== 'held')) fail('closeout_lease_quarantined');
+          const changed = session.database.prepare(`UPDATE run_dispatch_claims SET lease_until=?,revision=revision+1,updated_at=?
+            WHERE project_id=? AND id=? AND revision=? AND state='held' AND owner_id=? AND host_instance_id=?`)
+            .run(until, timestamp, claim.projectId, claim.id, claim.revision, value.expected.ownerId, value.expected.hostInstanceId);
+          if (changed.changes !== 1) fail('closeout_claim_changed');
+          createSqliteExecutionSlotAccess(session, { nowUtcMs: now }).renewInTransaction({
+            projectId: slot.projectId, slotId: slot.id, claimId: slot.claimId, claimVersion: slot.claimVersion,
+            ownerId: slot.ownerId, hostInstanceId: slot.hostInstanceId,
+          }, until);
+          return { decision: 'renewed' as const };
+        }
         // The immutable successful receipt anchors the SAME dispatch generation;
         // it grants no Task launch or Work-lease authority and is never revived.
         const anchor = session.database.prepare(`SELECT a.id,a.owner_id,a.host_instance_id,a.execution_version
@@ -82,11 +120,11 @@ export function createSqliteFeatureCloseoutLease(session: SqliteStorageSession, 
           ORDER BY a.rowid DESC LIMIT 1`).get(value.key.projectId, value.key.runId, value.key.featureId,
             value.expected.ownerId, value.expected.hostInstanceId, value.expected.claimId, value.expected.claimVersion) as
               { id: string; owner_id: string; host_instance_id: string; execution_version: number } | undefined;
-        if (!anchor) fail('closeout_dispatch_receipt_missing');
+        if (!anchor && !value.closeoutOnly) fail('closeout_dispatch_receipt_missing');
         return dispatch.renewInTransaction({ projectId: value.key.projectId, runId: value.key.runId,
           expected: value.expected, leaseUntilUtcMs: now() + leaseMs,
-          attempt: { attemptId: anchor.id, executionVersion: anchor.execution_version,
-            ownerId: anchor.owner_id, hostInstanceId: anchor.host_instance_id } });
+          ...(anchor ? { attempt: { attemptId: anchor.id, executionVersion: anchor.execution_version,
+            ownerId: anchor.owner_id, hostInstanceId: anchor.host_instance_id } } : {}) });
       });
       if (result.decision === 'quarantined') fail('closeout_lease_quarantined');
       assertCurrent(token);
@@ -95,9 +133,10 @@ export function createSqliteFeatureCloseoutLease(session: SqliteStorageSession, 
   return {
     assertCurrent, renew,
     async run<T>(key: FeatureCloseoutKey, callback: (token: FeatureCloseoutLease) => Promise<T>): Promise<T> {
+      const closeoutOnly = acquireStoppedCloseout(key);
       const expected = inspect(key);
       const abort = new AbortController(), token: FeatureCloseoutLease = Object.freeze({ signal: abort.signal });
-      tokens.set(token, { key, expected, abort });
+      tokens.set(token, { key, expected, abort, closeoutOnly });
       let timer: ReturnType<typeof setInterval> | undefined;
       try {
         renew(token);

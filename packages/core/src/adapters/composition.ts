@@ -112,6 +112,7 @@ import { createProjectService } from '../application/project-service.js';
 import type { ProjectService } from '../application/project-service.js';
 import { createSqliteBatchDeliveryQueryStore } from './sqlite/batch-delivery-query-store.js';
 import { createSqliteNotificationDeliveryStore } from './sqlite/notification-delivery-store.js';
+import { createExecutionProgressLog } from './sqlite/execution-progress.js';
 import { createNotificationDeliveryService } from '../application/notification-delivery.js';
 import type { NotificationDeliveryService } from '../application/notification-delivery.js';
 import { createNotificationProjectionService } from '../application/notification-projection.js';
@@ -191,6 +192,8 @@ import {
 import type { ExecutionInputPreparePort } from '../application/execution-input-prepare.js';
 import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../ports/execution-input-prepare.js';
 import { createExecutionPreviewService } from '../application/execution-preview.js';
+import { createExecutionPreflight } from './execution-preflight.js';
+import { createLocalOwnerPrincipal } from '../ports/authorization.js';
 import type { ExecutionPreviewPort } from '../application/execution-preview.js';
 import { createExecutionStartService } from '../application/execution-start.js';
 import type { ExecutionStartPort } from '../ports/execution-start.js';
@@ -355,6 +358,7 @@ export interface CoreApplicationOptions {
   readonly userHomeDir?: string;
   /** 可信装配注入的只读能力目录（F-008）；空目录 fail-closed。 */
   readonly capabilityCatalog: RuntimeCapabilityCatalog;
+  readonly executionReadiness?: import('../ports/execution-preflight.js').ExecutionReadinessProbe;
   /** Optional trusted recovery evidence; no Runtime implementation is installed. */
   readonly runtimeRecoveryDescriptors?: readonly RuntimeRecoveryCapabilities[];
   /** Optional internal authority/source lookup; absence refuses source recovery. */
@@ -395,6 +399,7 @@ export interface CoreApplication {
   /** Trusted live authority only; same SQLite session for authorization, fences and receipts. */
   createWorkToolChannel(authority: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>): ReturnType<typeof createWorkToolChannel>;
   readonly workExecution: WorkExecution;
+  readonly executionProgress: ReturnType<typeof createExecutionProgressLog>;
   /** 已 realpath 固定的授权数据根。 */
   readonly dataRoot: string;
   /** Restored roots require current external facts before any execution. */
@@ -576,6 +581,7 @@ const ALLOWED_OPTION_KEYS = [
   'dataRoot',
   'userHomeDir',
   'capabilityCatalog',
+  'executionReadiness',
   'runtimeRecoveryDescriptors',
   'runtimeRecoverySources',
   'nowUtcMs',
@@ -666,6 +672,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     throw validationError(context, 'workStartupRecoveryRequired', 'Expected boolean');
   }
   const capabilityCatalog = requireCapabilityCatalog(object.capabilityCatalog, context);
+  if (object.executionReadiness !== undefined && typeof object.executionReadiness !== 'function') {
+    throw validationError(context, 'executionReadiness', 'Expected trusted offline inspection function');
+  }
   if (object.maintenanceGate !== undefined) {
     const gate = object.maintenanceGate as Partial<MaintenanceWriteGate>;
     if (gate === null || typeof gate !== 'object' || typeof gate.read !== 'function'
@@ -842,6 +851,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       projection: notificationProjection,
       delivery: notificationDelivery,
       ...(maintenanceGate === undefined ? {} : { maintenanceGate }),
+    });
+    const executionProgress = createExecutionProgressLog({ session, dataRoot: basePathService.dataRoot(),
+      ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
+      onError: () => { console.error('shiploop: execution_progress_log_unavailable'); },
     });
     const documentStore = createSqliteDocumentStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     const documentService = createDocumentService({
@@ -1046,7 +1059,15 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 受控仓库检查；授权与纯校验先于仓库/制品 I/O；不创建执行实体、不扣预算；
     // 权限面沿用 P03-2 生产缺省空集边界宣告，运行时授权面随后续阶段引入时
     // 替换为真实权威读取并保持同一重核契约）。
+    const executionPreflight = typeof object.executionReadiness === 'function'
+      ? createExecutionPreflight({ session, profileStore: projectProfileStore,
+        inspect: object.executionReadiness as NonNullable<CoreApplicationOptions['executionReadiness']>,
+        readInput: async (projectId, artifactId) => (await createArtifactVerifier({ artifacts: artifactStore,
+          files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
+        inspectResources: projectId => projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
+      }) : undefined;
     const executionPreview: ExecutionPreviewPort = createExecutionPreviewService({
+      ...(executionPreflight ? { preflight: executionPreflight } : {}),
       integrationCapabilities: () => dagIntegration!.capabilities(),
       views: createSqlitePlanAccess(session, { ...(nowUtcMs === undefined ? {} : { nowUtcMs }), profileStore: projectProfileStore }),
       inspector: repositoryInspector,
@@ -1283,6 +1304,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 内取目标 Run/Batch、工作区与占用；inspector 按项目登记绑定构造受界检查器。
     // 生产装配注入启动恢复门控，恢复未完成时提交事务内拒绝解除暂停。
     const executionResume: ExecutionResumePort = createExecutionResumeService({
+      ...(executionPreflight ? { preflight: executionPreflight } : {}),
       facts: createSqliteExecutionResumeFactsReader(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       }),
@@ -1841,6 +1863,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // realpath 固定的数据根派生（与 Host 握手身份同一算法，不来自请求数据）。
     // queryStore 已在 PathService 装配处创建（P03-5 / F-001 共用同一读取面）。
     const queryService = createQueryService({
+      ...(executionPreflight ? { executionPreflight } : {}),
       projectReads: queryStore,
       snapshots: queryStore,
       eventReads: queryStore,
@@ -2005,6 +2028,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       notificationDelivery,
       notificationProjection,
       notificationRuntime,
+      executionProgress,
       knowledgeQueryService,
       memoryService,
       memoryQueryService,
@@ -2036,6 +2060,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         // 在途未收尾时 conflict 拒绝，保留现场，不吞掉未确认失败。
         if (dagIntegration!.activeCount()>0) throw new StorageError('conflict','CoreApplication.close','集成执行尚未确认停止');
         notificationRuntime.close();
+        executionProgress.close();
         session.close();
       },
     };

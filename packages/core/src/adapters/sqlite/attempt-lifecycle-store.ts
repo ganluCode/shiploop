@@ -635,6 +635,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
           AND (reason IS NULL OR reason <> 'approval')`).run(now, valid.runId, valid.projectId);
         finalizePauseIntentInTransaction(valid.projectId, valid.runId, now);
         quarantineIfOccupied(identity);
+        const pausedRun=db.prepare('SELECT revision FROM runs WHERE id=? AND project_id=?').get(valid.runId,valid.projectId) as {revision:number};
+        executions.appendExecutionEventInTransaction({projectId:valid.projectId,eventType:'execution.run.paused',
+          aggregateType:'run',aggregateId:valid.runId,aggregateRevision:pausedRun.revision,payload:{paused:true}});
         return { disposition: 'applied', attemptId: valid.attemptId, status: 'failed', reason: null, waitingFor: null,
           runtimeCompleted: true, resultSaved: true, stopConfirmed: false, eventId };
       }

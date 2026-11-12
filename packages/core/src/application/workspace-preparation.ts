@@ -4,6 +4,7 @@ import type { WorkspacePreparationInput, WorkspacePreparationStore,
   PreparationWorkspaceAuthority, FeatureWorktreePreparer } from '../ports/workspace-preparation.js';
 import type { CommandProcessIdentity, CommandProcessStop } from '../ports/command-process.js';
 import type { WorkspaceOperationCommit } from '../ports/workspace.js';
+import { validateWorkspaceBaseline } from '../ports/workspace.js';
 
 export function createWorkspacePreparationService(options: {
   readonly store: WorkspacePreparationStore;
@@ -22,12 +23,13 @@ export function createWorkspacePreparationService(options: {
       let token;
       try { token = await options.authority.verifyPreparation(authorization.binding, authorization.featureId); }
       catch (error) { options.store.quarantine(input); throw error; }
-      const baseline = { repositoryBindingId: authorization.binding.id,
+      let baseline = { repositoryBindingId: authorization.binding.id,
         repositoryBindingRevision: authorization.binding.bindingRevision, repoIdentity: authorization.binding.repoIdentity,
         gitCommonDir: authorization.binding.gitCommonDir!, canonicalPath: token.canonicalPath,
         branch: authorization.branchName,
         baseCommit: authorization.baseCommit };
       const intent = options.store.begin(input, baseline);
+      baseline = validateWorkspaceBaseline(intent.operation.inputSnapshot.baseline);
       if (!['pending', 'succeeded'].includes(intent.operation.status)) throw new Error('terminal_preparation_not_recoverable');
       try {
         const lease = await options.gitLock.acquire({ repoIdentity: authorization.binding.repoIdentity,
@@ -56,6 +58,8 @@ export function createWorkspacePreparationService(options: {
             recordDirectory: value => options.store.recordCheckpoint(input, intent, 'directory', value),
             recordProcess: value => options.store.recordCheckpoint(input, intent, 'process', value),
             recordStop: value => options.store.recordCheckpoint(input, intent, 'stop', value),
+            recordIntegrationIntent: value => options.store.recordCheckpoint(input, intent, 'integration-intent', value),
+            recordHead: value => options.store.recordCheckpoint(input, intent, 'head', value),
           });
           if ((intent.replay || journal.directoryIdentity !== null) && outcome.reason !== null) {
             throw new Error('workspace_reuse_refused: ' + outcome.reason);
@@ -64,7 +68,7 @@ export function createWorkspacePreparationService(options: {
           const evidenceRef = await options.publishEvidence(input.identity.projectId, input.operationId,
             { schemaVersion: 1, operationId: input.operationId, attemptId: input.identity.attemptId,
               preparationOperationId: intent.workspace.preparationOperationId,
-              runtimeRecovery: 'not_evaluated', baseline, outcome });
+              runtimeRecovery: 'not_evaluated', baseline, executionBaselineCommit: authorization.baseCommit, outcome });
           // Evidence publication can yield; recheck bytes and HEAD before committing its receipt.
           if (outcome.inspection !== null && outcome.reason === null) {
             const current = await options.preparer.prepare(authorization.binding, baseline, input.operationId, admit, {
@@ -72,6 +76,8 @@ export function createWorkspacePreparationService(options: {
               recordDirectory: () => { throw new Error('unexpected_recovery_mutation'); },
               recordProcess: () => { throw new Error('unexpected_recovery_mutation'); },
               recordStop: () => { throw new Error('unexpected_recovery_mutation'); },
+              recordIntegrationIntent: () => { throw new Error('unexpected_recovery_mutation'); },
+              recordHead: () => { throw new Error('unexpected_recovery_mutation'); },
             });
             if (!current.inspection || current.reason !== null
               || current.inspection.repository.headCommit !== outcome.inspection.repository.headCommit

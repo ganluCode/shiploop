@@ -16,7 +16,7 @@ import { submitPhaseMutation } from './phase-lifecycle.js';
 import type { ProjectProfileDetectionService, PreparedProfileDetection } from './project-profile-detection.js';
 import { submitFeaturePhaseMove } from './feature-phase.js';
 import { submitFeatureDagUpdate } from './feature-dag-update.js';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createFeatureDeliveryCommandHandler, type FeatureDeliveryDependencies } from './feature-delivery-commands.js';
 import {
   assertTrustedPrincipal,
@@ -32,6 +32,7 @@ import type { BaselineOperationRecord } from '../ports/baseline-store.js';
 import type { BaselineService } from './baseline-service.js';
 import {
   PublicError,
+  RECEIPT_RESULT_MAX_BYTES,
   createCompletedReceipt,
   createRejectedReceipt,
   evaluateCommandTiming,
@@ -675,11 +676,19 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
     const conflict = (details: Record<string, unknown>): CommandReceipt =>
       rejected(new PublicError('conflict', envelope.operation, undefined, { details }));
     const completed = (record: GlobalSettingsRecord | ProjectSettingsRecord): CommandReceipt => {
+      const current = toPublicSettingsState(envelope.scope, record);
+      const serialized = JSON.stringify(current);
+      // Settings may contain many confirmed checks. Keep the immutable receipt
+      // bounded; the full current payload remains available via settings.get.
+      const result = Buffer.byteLength(serialized, 'utf8') <= RECEIPT_RESULT_MAX_BYTES ? current : {
+        scope: current.scope, schemaVersion: current.schemaVersion, revision: current.revision,
+        payloadOmitted: true, payloadDigest: createHash('sha256').update(JSON.stringify(current.payload)).digest('hex'),
+      };
       const receipt = createCompletedReceipt({
         ...identity,
         resultRef: createResultRef(randomBytes(32)),
         // 结果只携带提交时固化的当前值事实；不声称 Task 重放/策略可执行/模型已登录。
-        result: toPublicSettingsState(envelope.scope, record),
+        result,
       });
       transaction.saveReceipt(receipt);
       return receipt;

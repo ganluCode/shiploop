@@ -78,8 +78,30 @@ export function createFeatureWorktreePreparer(options: {
           // Never infer permission from ancestry or an existing branch/directory alone.
           if (!isDeepStrictEqual(await directoryIdentity(), checkpoint.directoryIdentity)) throw new Error('directory_identity_changed');
           admit();
-          const inspection = await options.inspector.inspect(baseline);
-          if (inspection.repository.headCommit !== checkpoint.expectedHead) throw new Error('unexpected_head');
+          let inspection = await options.inspector.inspect(baseline);
+          const head = inspection.repository.headCommit;
+          const target = checkpoint.executionBaselineCommit ?? baseline.baseCommit;
+          const interruptedFastForward = head === target && checkpoint.integrationIntent?.targetCommit === target
+            && checkpoint.integrationIntent.beforeHead === checkpoint.expectedHead;
+          if (head !== checkpoint.expectedHead && !interruptedFastForward) throw new Error('unexpected_head');
+          const containsTarget = await git(['-C', baseline.canonicalPath, 'merge-base', '--is-ancestor', target, head], [0, 1]);
+          if (containsTarget.exitCode !== 0) {
+            if (inspection.statusPorcelainBase64 !== '' || inspection.contents.untracked.length || inspection.contents.ignored.length) {
+              throw new Error('integration_workspace_dirty');
+            }
+            if ((await git(['-C', baseline.canonicalPath, 'merge-base', '--is-ancestor', head, target], [0, 1])).exitCode !== 0) {
+              throw new Error('integration_branch_diverged');
+            }
+            if (!checkpoint.recordIntegrationIntent || !checkpoint.recordHead) throw new Error('integration_checkpoint_unavailable');
+            persist(() => checkpoint.recordIntegrationIntent!({ beforeHead: head, targetCommit: target }));
+            await git(['-C', baseline.canonicalPath, 'merge', '--ff-only', '--no-overwrite-ignore', target], [0], true);
+            inspection = await options.inspector.inspect(baseline);
+            if (inspection.repository.headCommit !== target) throw new Error('integration_head_mismatch');
+            persist(() => checkpoint.recordHead!(target));
+          } else if (interruptedFastForward && head !== checkpoint.expectedHead) {
+            if (!checkpoint.recordHead) throw new Error('integration_checkpoint_unavailable');
+            persist(() => checkpoint.recordHead!(head));
+          }
           if (!isDeepStrictEqual(await directoryIdentity(), checkpoint.directoryIdentity)) throw new Error('directory_identity_changed');
           admit();
           return { inspection, isolated: false, reason: null, result: result() };
@@ -97,8 +119,6 @@ export function createFeatureWorktreePreparer(options: {
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; ancestor = dirname(ancestor); }
         }
         const sourceHead = (await git(['rev-parse', '--verify', 'HEAD'])).output.trim();
-        const ancestry = await git(['merge-base', '--is-ancestor', baseline.baseCommit, sourceHead], [0, 1]);
-        if (ancestry.exitCode !== 0) throw new Error('base_commit_not_ancestor');
         const sourceBranch = (await git(['symbolic-ref', '--quiet', '--short', 'HEAD'])).output.trim();
         const sourceBaseline = { ...baseline, canonicalPath: binding.canonicalPath, branch: sourceBranch, baseCommit: sourceHead };
         const sourceBefore = await options.inspector.inspect(sourceBaseline);

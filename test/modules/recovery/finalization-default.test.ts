@@ -4,8 +4,9 @@ import { openDeliveryVertical } from '../../helpers/p03-8/delivery-vertical.ts';
 import { BINDING_NOW } from '../../helpers/p03-6/input-binding-fixture.ts';
 import { createSqliteFeatureCloseoutContext } from '../../../packages/core/src/adapters/sqlite/feature-closeout-context.ts';
 import { createSqliteAtomicCommandStore } from '../../../packages/core/src/adapters/sqlite/atomic-commands.ts';
+import { createSqliteDeliveredPredecessorReader } from '../../../packages/core/src/adapters/sqlite/delivered-predecessor.ts';
 
-it('default assembly revalidates and finalizes a retained Feature without another coding Attempt or Runtime', async () => {
+it.each([false, true])('default assembly finalizes without inventing approval, but respects explicit pending approval=%s', async (pendingApproval) => {
   const check = { checkKey: 'tests', scope: 'task' as const, kind: 'command' as const,
     argv: [process.execPath, '-e', "require('node:assert').equal(require('node:fs').readFileSync('README.md','utf8'),'downstream\\n');console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['tests']}));"],
     cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] };
@@ -29,11 +30,17 @@ it('default assembly revalidates and finalizes a retained Feature without anothe
     expect(receipt.status, JSON.stringify(receipt)).toBe('completed');
     if (receipt.status !== 'completed') throw new Error('retry-final rejected');
     const retry = (receipt.result as { runId: string }).runId;
+    const scope = JSON.parse((f.db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(retry) as { input_snapshot: string }).input_snapshot).finalization;
+    const item = pendingApproval ? createSqliteAtomicCommandStore(f.fixture.session, { nowUtcMs: () => BINDING_NOW + ++tick })
+      .transact('test.finalization.approval', tx => tx.insertTaskApprovalItem({ projectId, featureId, taskId: 't-1',
+        kind: 'approval', description: 'Review current finalization scope', responsibleParty: 'owner',
+        planDigest: scope.planDigest, codeDigest: scope.codeDigest, artifactRefs: [], createdBy: f.owner.principalId }).record) : null;
     createSqliteFeatureCloseoutContext(f.fixture.session, { resources: f.core.workResources, nowUtcMs: () => BINDING_NOW }).read(projectId, retry);
     const scan = await f.core.workExecution.scan();
     await f.core.workExecution.scan();
     expect(f.db.prepare('SELECT status,reason FROM runs WHERE id=?').get(retry), JSON.stringify(scan))
-      .toMatchObject({ status: 'paused', reason: expect.stringMatching(/approval/) });
+      .toMatchObject(pendingApproval ? { status: 'paused', reason: expect.stringMatching(/approval/) }
+        : { status: 'succeeded', reason: 'feature_finalized' });
     expect(f.db.prepare("SELECT status FROM verification_batches WHERE operation='FinalizationVerification.task'").all())
       .toEqual(expect.arrayContaining([{ status: 'passed' }]));
     expect(f.db.prepare("SELECT status FROM verification_batches WHERE operation='FeatureVerification.full'").get())
@@ -42,11 +49,7 @@ it('default assembly revalidates and finalizes a retained Feature without anothe
     expect(f.db.prepare('SELECT * FROM attempts ORDER BY id').all()).toEqual(attempts);
     expect(f.counts().runtimeCalls).toBe(calls);
     expect(f.db.prepare("SELECT count(*) AS n FROM feature_resource_leases WHERE state IN ('held','quarantined')").get()).toEqual({ n: 0 });
-    const scope = JSON.parse((f.db.prepare('SELECT input_snapshot FROM runs WHERE id=?').get(retry) as { input_snapshot: string }).input_snapshot).finalization;
-    const item = createSqliteAtomicCommandStore(f.fixture.session, { nowUtcMs: () => BINDING_NOW + ++tick })
-      .transact('test.finalization.approval', tx => tx.insertTaskApprovalItem({ projectId, featureId, taskId: 't-1',
-        kind: 'approval', description: 'Review current finalization scope', responsibleParty: 'owner',
-        planDigest: scope.planDigest, codeDigest: scope.codeDigest, artifactRefs: [], createdBy: f.owner.principalId }).record);
+    if (item) {
     expect((await f.submit('task.approval.approve', { taskId: 't-1', itemId: item.id,
       planDigest: scope.planDigest, codeDigest: scope.codeDigest, artifactRefs: [], reason: 'Approved verified scope' }, item.revision)).status).toBe('completed');
     const checksBeforeResume = f.db.prepare('SELECT count(*) AS n FROM verification_batches').get();
@@ -58,8 +61,26 @@ it('default assembly revalidates and finalizes a retained Feature without anothe
     expect(f.db.prepare('SELECT status FROM runs WHERE id=?').get(retry), JSON.stringify(f.db.prepare('SELECT status,reason FROM runs WHERE id=?').get(retry)))
       .toEqual({ status: 'succeeded' });
     expect(f.db.prepare('SELECT count(*) AS n FROM verification_batches').get()).toEqual(checksBeforeResume);
+    }
     expect(f.db.prepare('SELECT status,delivery_status FROM features WHERE id=?').get(featureId))
       .toEqual({ status: 'completed', delivery_status: 'succeeded' });
+    const reader = createSqliteDeliveredPredecessorReader(f.fixture.session);
+    const delivered = createSqliteAtomicCommandStore(f.fixture.session).transact('test.predecessor', tx =>
+      reader.readInTransaction(tx, projectId, featureId, tx.getRepositoryBinding(projectId)));
+    expect(delivered.run.id).toBe(retry);
+    expect(delivered.operation.actualCommit).toBeTruthy();
+    expect(delivered.operation.intent.runId).toBe(runId);
+    expect(delivered.run.id).not.toBe(delivered.operation.intent.runId);
+    const atomic = createSqliteAtomicCommandStore(f.fixture.session);
+    for (const change of [{ status: 'running' }, { featureId: 'other-feature' }, { batchId: 'other-batch' }, { projectId: 'other-project' }]) {
+      expect(() => atomic.transact('test.invalidLineage', tx => reader.readInTransaction({ ...tx,
+        getExecutionRun: (p, id) => {
+          const record = tx.getExecutionRun(p, id);
+          return id === runId ? { ...record, ...change } as typeof record : record;
+        } }, projectId, featureId, tx.getRepositoryBinding(projectId)))).toThrow(expect.objectContaining({
+          details: { reason: 'delivery_not_current' },
+        }));
+    }
     expect(f.db.prepare('SELECT * FROM attempts ORDER BY id').all()).toEqual(attempts);
     expect(f.counts().runtimeCalls).toBe(calls);
   } finally { await f.close(); }

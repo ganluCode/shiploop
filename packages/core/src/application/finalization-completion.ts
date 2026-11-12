@@ -237,7 +237,7 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
 
   function approvalAxis(plan: FinalizationRetryPlan) {
     return {
-      required: true as const,
+      required: plan.approval.required,
       valid: plan.approval.valid,
       approvalItemId: plan.approval.approvalItemId,
       reason: plan.approval.reason,

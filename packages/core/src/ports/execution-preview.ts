@@ -99,6 +99,8 @@ export type ExecutionPreviewNoWorkReason = (typeof EXECUTION_PREVIEW_NO_WORK_REA
 /** 阻塞原因类别词汇（冻结）。 */
 export const EXECUTION_PREVIEW_BLOCKED_REASON_KINDS = [
   'plan_approval',
+  'verification_policy',
+  'execution_preflight',
   'project_not_active',
   'phase_not_executable',
   'feature_dependency',
@@ -173,7 +175,9 @@ export interface RequiredInputUnavailableBlockedReason {
 }
 
 export type ExecutionPreviewBlockedReason =
+  | import('./execution-preflight.js').ExecutionPreflightIssue
   | PlanApprovalBlockedReason
+  | { readonly kind: 'verification_policy'; readonly featureId: string; readonly reason: 'task_check_policy_missing' | 'feature_check_scope_missing' }
   | ProjectNotActiveBlockedReason
   | PhaseNotExecutableBlockedReason
   | FeatureDependencyBlockedReason

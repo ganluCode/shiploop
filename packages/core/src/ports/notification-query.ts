@@ -94,6 +94,8 @@ export function validateNotificationListSelector(
 
 /** 摘要 kind → 实体类别（与 deriveNotificationSummary 的冻结输出同源）。 */
 const NOTIFICATION_SUMMARY_ENTITY_KINDS = {
+  task_started: 'task',
+  run_paused: 'run',
   task_terminal: 'task',
   task_action_required: 'task',
   run_ended: 'run',

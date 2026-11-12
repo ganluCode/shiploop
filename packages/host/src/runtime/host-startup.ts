@@ -101,6 +101,7 @@ const ALLOWED_OPTION_KEYS = [
   'dataRoot',
   'userHomeDir',
   'capabilityCatalog',
+  'executionReadiness',
   'runtimeRecoveryDescriptors',
   'runtimeRecoverySources',
   'projectResourceSources',
@@ -120,6 +121,7 @@ export interface HostStartOptions {
   readonly workToolAuthority?: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>;
   /** Trusted code injection only; not accepted from CLI, environment or discovery. */
   readonly workRuntimeFactory?: WorkRuntimeFactory;
+  readonly executionReadiness?: CoreApplicationOptions['executionReadiness'];
   readonly gitAgentRuntimeFactory?: CoreApplicationOptions['gitAgentRuntimeFactory'];
   /** Explicit trusted recording policy; omitted means required. Not a request/env/CLI option. */
   readonly workRecordingMode?: CoreApplicationOptions['workRecordingMode'];
@@ -234,6 +236,9 @@ function validateStartOptions(options: HostStartOptions): void {
     throw invalidInput('trusted_authority_required', { field: 'workToolAuthority' });
   }
   const catalog = options.capabilityCatalog as RuntimeCapabilityCatalog | undefined;
+  if (options.executionReadiness !== undefined && typeof options.executionReadiness !== 'function') {
+    throw invalidInput('invalid_execution_readiness', { field: 'executionReadiness' });
+  }
   if (
     catalog === null ||
     catalog === undefined ||
@@ -404,6 +409,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       dataRoot: canonicalRoot,
       workStartupRecoveryRequired: true,
       capabilityCatalog: options.capabilityCatalog,
+      ...(options.executionReadiness ? { executionReadiness: options.executionReadiness } : {}),
       runtimeRecoveryDescriptors: recoveryDescriptors,
       ...(options.runtimeRecoverySources === undefined ? {}
         : { runtimeRecoverySources: options.runtimeRecoverySources }),
@@ -606,6 +612,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       startedAt,
     });
     lifecycle = 'ready';
+    locked.writer.executionProgress.start();
     work.start();
     // P07-4 / F-008：锁 + Schema + 恢复核对完成后启动本地通知服务（立即补扫
     // 积压 + 周期持久补扫）；通知恢复不自动恢复业务 Task 或新建 Run/Attempt。

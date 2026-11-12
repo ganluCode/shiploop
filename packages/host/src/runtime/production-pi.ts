@@ -19,7 +19,9 @@ import { createProductionCredentialStore } from './production-pi-auth.js';
 import { productionGitAgentRequest } from './pi-git-agent-adapter.js';
 import { captureProjectDocuments, parseProjectDocumentSnapshot } from './production-project-documents.js';
 import { createProductionPiGitAgentDriver } from './production-pi-git-agent.js';
+import { productionExecutionReadiness } from './production-execution-readiness.js';
 import { createPiGitAgentRuntimeAdapter } from './pi-git-agent-adapter.js';
+import {captureRequiredInputs} from './production-required-inputs.js';
 
 export interface ProductionPiBootstrap {
   readonly config: ProductionPiConfig;
@@ -32,14 +34,15 @@ export interface ProductionPiBootstrap {
   readonly planningBridge?: { readonly port: number; readonly token: string };
   readonly projectSkills?: Awaited<ReturnType<NonNullable<Parameters<WorkRuntimeFactory>[0]['loadSelectedSkills']>>>;
   readonly projectDocuments?: RuntimeExecutionRequest['inputManifest'];
+  readonly requiredInputs?: readonly RuntimeExecutionRequest['inputManifest'][];
   readonly bodies: readonly { readonly ref: RuntimeExecutionRequest['prompt']; readonly base64: string }[];
 }
 
 /** Returns an empty catalog until the operator explicitly installs private pi/runtime.json. */
-export async function productionPiOptions(dataRoot: string): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels'>> {
+export async function productionPiOptions(dataRoot: string): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
   dataRoot = existsSync(dataRoot) ? realpathSync(dataRoot) : dataRoot;
   const config = readProductionPiConfig(dataRoot);
-  if (!config) return { capabilityCatalog: createStaticRuntimeCapabilityCatalog([]) };
+  if (!config) return { capabilityCatalog: createStaticRuntimeCapabilityCatalog([]), executionReadiness: productionExecutionReadiness(dataRoot) };
   const { getBuiltinModels, getBuiltinProviders } = await import('@earendil-works/pi-ai/providers/all');
   for (const provider of config.providers.filter(p => p.custom === undefined)) {
     const builtin = getBuiltinProviders().find(id => id === provider.id);
@@ -88,6 +91,14 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
             const body = await reader.read(bound.purpose);
             bodies.push({ ref, base64: Buffer.from(body.content).toString('base64') });
           }
+          const manifest = JSON.parse(Buffer.from(bodies[1]!.base64,'base64').toString('utf8'));
+          // Coding manifests describe sources; full required-input refs live in the verified snapshot.
+          const snapshot = reader.list().find(ref => ref.purpose === 'snapshot');
+          const requiredRefs = snapshot
+            ? JSON.parse(Buffer.from((await reader.read(snapshot.purpose)).content).toString('utf8')).requiredInputs
+            : manifest.requiredInputs ?? [];
+          const requiredInputs = await captureRequiredInputs(reader, requiredRefs, request.projectId);
+          bodies.push(...requiredInputs);
           const gitAgent = request.prompt.kind === 'git-agent-repair-prompt'
             ? productionGitAgentRequest(JSON.parse(Buffer.from(bodies[1]!.base64, 'base64').toString('utf8')), request) : undefined;
           if (gitAgent) {
@@ -141,6 +152,7 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
           const invocationConfig = parseProductionPiConfig({ ...config,
             pi_agent: { ...config.pi_agent, ...projectPolicies?.piAgent?.value }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
           const bootstrap: ProductionPiBootstrap = { config: invocationConfig, dataRoot, cwd, invocationId: request.invocationId, bodies, projectSkills,
+            requiredInputs: requiredInputs.map(body => body.ref),
             ...(projectDocuments ? { projectDocuments } : {}),
             hostTimeUtcMs: context.nowUtcMs?.() ?? Date.now(),
             rgPath: gitAgent ? undefined : resolveProductionRg(), ...(planningBridge ? { planningBridge: { port: planningBridge.port, token: planningBridge.token } } : {}) };
@@ -191,7 +203,7 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
       catalog: context.capabilityCatalog, descriptor: base.entries[0].descriptor,
       controlsFor: projectId => context.effectiveSettings?.(projectId).policies.piAgent?.value }) };
   };
-  return { capabilityCatalog, workRuntimeFactory,
+  return { capabilityCatalog, workRuntimeFactory, executionReadiness: productionExecutionReadiness(dataRoot, config),
     gitAgentRuntimeFactory: authority => createPiGitAgentRuntimeAdapter({ driver: createProductionPiGitAgentDriver({
       runtimeFactory: workRuntimeFactory, capabilityCatalog, authority,
     }) }),

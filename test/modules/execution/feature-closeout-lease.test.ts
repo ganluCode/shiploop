@@ -5,6 +5,46 @@ import { createSqliteFeatureCloseoutLease } from '../../../packages/core/src/ada
 import { createSqliteFeatureCloseoutStopVerifier } from '../../../packages/core/src/adapters/sqlite/feature-closeout-stop.ts';
 import { createArtifactVerifier } from '../../../packages/core/src/application/artifact-verify.ts';
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
+import { createSqliteRunDispatchSettlement } from '../../../packages/core/src/adapters/sqlite/dispatch-settlement.ts';
+import { createSqliteFeatureResourceAccess } from '../../../packages/core/src/adapters/sqlite/feature-resources.ts';
+
+it('ignores historical interrupted writers only after their matching claim, slot and process have stopped', async () => {
+  const f = await openDeliveryVertical({ confirmProjectProfile: true });
+  try {
+    const { projectId, runId } = f.fixture;
+    const a = f.resourceIdentity;
+    const facts = createSqliteRunDispatchSettlement(f.fixture.session, { nowUtcMs: () => BINDING_NOW });
+    f.db.prepare("UPDATE attempts SET status='interrupted' WHERE id=?").run(a.attemptId);
+    f.db.prepare("UPDATE tasks SET execution_version=execution_version+1 WHERE id=(SELECT task_id FROM attempts WHERE id=?)").run(a.attemptId);
+    expect(facts.read({ projectId, runId }).stopUncertain).toBe(true);
+    f.db.prepare('DELETE FROM workspace_leases WHERE owner_id=?').run(a.attemptId);
+    expect(facts.read({ projectId, runId }).stopUncertain).toBe(true);
+    const previous = facts.read({ projectId, runId }).claim!;
+    f.fixture.session.transactWrite('test.releaseRecoveredFeatureResources', () =>
+      createSqliteFeatureResourceAccess(f.fixture.session, { nowUtcMs: () => BINDING_NOW })
+        .releaseOwnerAfterStopInTransaction(projectId, { ownerId: previous.id, ownerVersion: previous.claimVersion }));
+    f.db.prepare("UPDATE execution_slot_claims SET state='released',released_at=MAX(updated_at,acquired_at),reason='startup_reconciled' WHERE run_id=?").run(runId);
+    f.db.prepare("UPDATE run_dispatch_claims SET state='released',settled_at=MAX(updated_at,acquired_at),reason='startup_reconciled' WHERE run_id=?").run(runId);
+    expect(facts.read({ projectId, runId }).stopUncertain).toBe(false);
+    const attempts = f.db.prepare('SELECT COUNT(*) AS n FROM attempts').get();
+    const budget = f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all();
+    let closeoutNow = BINDING_NOW + 1000;
+    const bridge = createSqliteFeatureCloseoutLease(f.fixture.session, {
+      ownerId: 'new-closeout-owner', hostInstanceId: 'new-closeout-host', nowUtcMs: () => closeoutNow, heartbeatMs: 0,
+    });
+    await bridge.run({ projectId, runId, featureId: f.fixture.featureId, inputDigest: 'a'.repeat(64) }, async token => {
+      bridge.assertCurrent(token);
+      closeoutNow += 1000;
+      bridge.renew(token);
+      expect(facts.read({ projectId, runId }).claim).toMatchObject({ state: 'held', ownerId: 'new-closeout-owner' });
+      expect(f.db.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual(attempts);
+      expect(f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all()).toEqual(budget);
+    });
+    // Session state is monotonic; a stopped session cannot be reverted to an
+    // ended/uncertain state in a valid fixture. The pre-release assertion above
+    // covers the blocking branch while leases/claim ownership remain active.
+  } finally { await f.close(); }
+}, 90_000);
 
 it('continues only the owned stopped Run generation, renews its group and quarantines expiry without reviving Task leases', async () => {
   const f = await openDeliveryVertical({ confirmProjectProfile: true });

@@ -8,13 +8,13 @@ import { createSqliteAtomicCommandStore } from './atomic-commands.js';
 import { verifyFeaturePlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
 import { mergeEffectiveSettings } from '../../application/effective-settings.js';
 import { existingRunBudgetAllowsIntegration } from '../../application/integration-budget.js';
-import { buildVerificationPlan } from '../../application/verification-plan.js';
+import { buildPredecessorCheckPlan } from '../../application/feature-closeout-plan.js';
 import { computeDeliveryPolicyDigest, resolveDeliveryPolicyForUse } from '../../ports/delivery-policy.js';
 import { normalizeFeatureResourceSet, deriveFeatureDispatchResourceSet } from '../../ports/feature-resources.js';
 import { validateGitOperationRegisterInput } from '../../ports/git-operations.js';
 import type { GitOperationRegisterInput } from '../../ports/git-operations.js';
 import { assertIntegrationResourceFence } from '../../application/integration-resource-fence.js';
-import { createSqliteVerificationStore } from './verification-store.js';
+import { createSqliteDeliveredPredecessorReader } from './delivered-predecessor.js';
 import { createSqliteFeatureResourceAccess } from './feature-resources.js';
 
 export const integrationHash = (value: unknown) => createHash('sha256').update(stableStringify(value)).digest('hex');
@@ -33,7 +33,7 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
   const db = session.database, now = options.nowUtcMs ?? Date.now;
   const atomic = createSqliteAtomicCommandStore(session, options);
   const resources = createSqliteFeatureResourceAccess(session, options);
-  const verification = createSqliteVerificationStore(session, options);
+  const delivered = createSqliteDeliveredPredecessorReader(session);
   function read(tx: CommandTransaction, projectId: string, runId: string) {
     const run = tx.getExecutionRun(projectId, runId), batch = tx.getExecutionBatch(projectId, run.batchId);
     const feature = tx.getFeaturePlan(projectId, run.featureId).feature;
@@ -69,32 +69,16 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
     const global = tx.getGlobalSettingsOrNull(), project = tx.getProjectSettingsOrNull(projectId);
     const settings = mergeEffectiveSettings({ global: global && { scopeRevision: global.revision, payload: global.payload },
       project: project && { scopeRevision: project.revision, payload: project.payload } });
-    const policy = buildVerificationPlan({ policy: settings.policies.verification?.value, changedPaths: [], candidate: null });
+    const policy = buildPredecessorCheckPlan(settings.policies.verification?.value, edges.map(edge => edge.depends_on_id));
     if (policy.status !== 'ready' || policy.selectedChecks.length === 0) integrationFailure('verification_plan_unavailable');
     const delivery = resolveDeliveryPolicyForUse(settings.policies.deliveryPolicy?.value);
     if (delivery.status !== 'ready') integrationFailure(delivery.reason);
     const deadlineUtcMs = Math.min(batch.deadlineAtUtcMs, run.startedAtUtcMs === null ? batch.deadlineAtUtcMs : run.startedAtUtcMs + run.runTimeLimitMs);
     if (!existingRunBudgetAllowsIntegration(batch,run,now()) || deadlineUtcMs <= now()) integrationFailure('budget_exhausted');
     const predecessors = edges.map(edge => {
-      const parent = tx.getFeaturePlan(projectId, edge.depends_on_id).feature;
-      if (parent.phaseId !== batch.phaseId || parent.status !== 'completed' || parent.deliveryStatus !== 'succeeded') integrationFailure('dependency_pending');
-      const row = db.prepare(`SELECT id FROM git_operations WHERE project_id=? AND feature_id=?
-        AND operation_type='feature_final_commit' AND status IN ('succeeded','no_change') ORDER BY settled_at DESC,id DESC LIMIT 1`)
-        .get(projectId,parent.id) as { id: string } | undefined;
-      if (!row) integrationFailure('missing_delivery_evidence');
-      const operation = tx.getGitOperation(projectId,row!.id);
-      if (!operation.receipt || !operation.actualCommit || !operation.actualTree || operation.intent.repoIdentity !== binding.repoIdentity
-        || operation.intent.repositoryBindingId !== binding.id || !operation.intent.verificationRefs.some(ref=>ref.kind==='verification_batch')) integrationFailure('missing_delivery_evidence');
-      const parentRun = tx.getExecutionRun(projectId,operation.intent.runId);
-      const parentApproval=verifyFeaturePlanApprovalInTransaction(tx,projectId,parent.id);
-      if (parentRun.featureId !== parent.id || parentRun.status !== 'succeeded' || !parentApproval.validity.valid
-        || parentApproval.planDigest!==parentRun.inputSnapshot.planDigest) integrationFailure('delivery_not_current');
-      for(const ref of operation.intent.verificationRefs) if(ref.kind==='verification_batch') {
-        const evidence=verification.getVerificationBatch(projectId,ref.id);
-        if(evidence.status!=='passed'||evidence.featureId!==parent.id||evidence.runId!==parentRun.id
-          || evidence.policyDigest!==parentApproval.checkPolicyDigest) integrationFailure('delivery_not_current');
-      }
-      return { feature: parent, operation, run: parentRun, evidenceDigest: integrationHash(operation.receipt) };
+      const parent = delivered.readInTransaction(tx, projectId, edge.depends_on_id, binding);
+      if (parent.feature.phaseId !== batch.phaseId) integrationFailure('dependency_pending');
+      return { ...parent, evidenceDigest: integrationHash(parent.operation.receipt) };
     });
     const resourceSet = normalizeFeatureResourceSet({ projectId, resources: [
       { kind: 'feature_code_shared', key: 'feature-code' },

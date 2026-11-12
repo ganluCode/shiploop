@@ -193,8 +193,11 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-005 startup recovery',
       expect(recorded(f)).toMatchObject({ stopConfirmed: false, gaps: expect.arrayContaining(['stop_unconfirmed']) });
       expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases WHERE state = ?', 'quarantined')).toEqual({ n: 3 });
       expect(host.core.workExecution.recoveryState().status).toBe('blocked');
-      await expect(host.close()).rejects.toMatchObject({ code: 'resource_busy' });
-      await expect(startHost({ dataRoot: f.box.dataRoot, capabilityCatalog: f.box.capabilityCatalog, env: {}, lockTimeoutMs: 0 })).rejects.toBeDefined();
+      await host.close();
+      expect(alive(running.pids[1]!)).toBe(true);
+      host = await startHost({ dataRoot: f.box.dataRoot, capabilityCatalog: f.box.capabilityCatalog, env: {}, lockTimeoutMs: 0 });
+      expect(host.core.workExecution.recoveryState().status).toBe('blocked');
+      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases WHERE state = ?', 'quarantined')).toEqual({ n: 3 });
     } finally {
       await cleanupProcess(running.handle);
       f.session.database.prepare('DELETE FROM workspace_leases').run();
@@ -359,7 +362,7 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-005 startup recovery',
         const phaseId = randomUUID(), featureId = randomUUID(), batchId = randomUUID();
         const rows: [string, Record<string, any>][] = [
           ['phases', { ...phase, id: phaseId }],
-          ['features', { ...feature, id: featureId, phase_id: phaseId }],
+          ['features', { ...feature, id: featureId, phase_id: phaseId, branch_name: `feat/startup/census-${i}` }],
           ['execution_batches', { ...batch, id: batchId, phase_id: phaseId, feature_id: featureId,
             scope_snapshot: JSON.stringify({ ...(JSON.parse(batch.scope_snapshot) as Record<string, unknown>), featureIds: [featureId] }) }],
           ['runs', { ...run, id: randomUUID(), batch_id: batchId, feature_id: featureId }],

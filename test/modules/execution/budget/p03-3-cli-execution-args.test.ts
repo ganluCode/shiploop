@@ -643,6 +643,18 @@ describe('F-012 结构化输出（区分 accepted/尚未执行/预算耗尽/业�
     expect(blocked.status).toBe('blocked');
     expect(blocked.blocked).toHaveLength(1);
     expect(formatExecutionPreviewView(blocked)).toContain('active_run');
+    expect(blocked.authorization.canSubmitStart).toBe(false);
+  });
+
+  it('authorization_ready 将集成等待显示为可授权的延后准备项', () => {
+    const view = buildExecutionPreviewView(COMMAND_ID, false, previewResult({
+      status: 'authorization_ready',
+      blocked: [{ kind: 'feature_integration', featureId: FEATURE_ID, reason: 'integration_not_ready' }],
+    }));
+    expect(view.authorization).toMatchObject({ confirmed: false, canSubmitStart: true });
+    expect(view.execution.started).toBe(false);
+    expect(view.blocked).toHaveLength(1);
+    expect(formatExecutionPreviewView(view)).toContain('由调度器在授权后准备');
   });
 
   it('启动输出：accepted 显示真实 Batch/Run ID，提交成功输出不被描述为 Feature 已验收通过', () => {

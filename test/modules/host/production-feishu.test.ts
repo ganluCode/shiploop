@@ -2,6 +2,35 @@ import { createHmac } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createFeishuResultsChannel } from '../../../packages/host/src/runtime/production-feishu.js';
 
+it('notifies abnormal pauses without claiming a Task terminal failure',async()=>{
+  const bodies:string[]=[];
+  const channel=createFeishuResultsChannel({locale:'zh-CN',webhookUrl:'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    fetch:async(_url,init)=>{bodies.push(String(init?.body));return new Response('{"code":0}');}});
+  await channel.send({deliveryId:'paused-1',attempt:1,signal:new AbortController().signal,
+    summary:{kind:'run_paused',runId:'run',taskCode:'P01-F02-T007',reason:'infrastructure_error'}});
+  expect(bodies[0]).toContain('执行暂停');
+  expect(bodies[0]).toContain('infrastructure_error');
+});
+
+it('sends actual start cards with readable task identity and independently configurable switches', async () => {
+  const bodies: any[] = [];
+  const channel = createFeishuResultsChannel({ locale: 'zh-CN',
+    webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    notify: { run_started: false, task_started: true },
+    fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return new Response('{"code":0}'); } });
+  const input = { deliveryId: 'start-1', attempt: 1, signal: new AbortController().signal,
+    summary: { kind: 'task_started', runStarted: true, featureCode: 'P01-F02', taskCode: 'P01-F02-T004',
+      complexity: 'medium', models: ['provider/model'] } };
+  await channel.send(input);
+  expect(bodies[0].card.header.title.content).toBe('[shiploop] Task 开始执行');
+  expect(JSON.stringify(bodies[0])).toContain('P01-F02-T004');
+  expect(JSON.stringify(bodies[0])).toContain('provider/model');
+  expect(JSON.stringify(bodies[0])).not.toContain('会话耗时');
+  const disabled = createFeishuResultsChannel({ webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    notify: { run_started: false, task_started: false }, fetch: async () => { throw new Error('must not send'); } });
+  expect(await disabled.send(input)).toMatchObject({ skipped: true });
+});
+
 it('shows stable readable identities and distinguishes planning from accepted coding Tasks', async () => {
   const bodies: any[] = [];
   const channel = createFeishuResultsChannel({ locale: 'zh-CN',

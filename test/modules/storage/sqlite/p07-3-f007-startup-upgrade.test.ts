@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, existsSync, writeFileSync, mkdirSync } from 
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { assertUpgradeProcessesStopped, openUpgradedSqliteStorage } from '../../../../packages/core/src/adapters/sqlite/startup-upgrade.ts';
+import { assertUpgradeProcessesStopped, openUpgradedSqliteStorage, upgradeBackupFileLimit } from '../../../../packages/core/src/adapters/sqlite/startup-upgrade.ts';
 import { openSqliteStorageSession } from '../../../../packages/core/src/adapters/sqlite/session.ts';
 import { migrateSqliteStorage } from '../../../../packages/core/src/adapters/sqlite/migrator.ts';
 import { SQLITE_MIGRATIONS } from '../../../../packages/core/src/adapters/sqlite/migrations.ts';
@@ -15,6 +15,15 @@ import { deriveArtifactFinalRelativePath } from '../../../../packages/core/src/p
 import { createBackupPackageService } from '../../../../packages/core/src/adapters/sqlite/backup-package.ts';
 import { createArtifactFileStore } from '../../../../packages/core/src/adapters/fs/artifact-files.ts';
 import { createMaintenanceWriteGate } from '../../../../packages/core/src/ports/data-maintenance.ts';
+
+it('sizes upgrade backup creation and verification for retained artifacts with database headroom', () => {
+  expect(upgradeBackupFileLimit(0)).toBe(20_000);
+  expect(upgradeBackupFileLimit(19_999)).toBe(20_001);
+  expect(upgradeBackupFileLimit(27_057)).toBe(27_059);
+  for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER]) {
+    expect(() => upgradeBackupFileLimit(invalid)).toThrow();
+  }
+});
 
 it('upgrades with a faithful rollback snapshot of historical recording gaps while ordinary backup remains strict', async () => {
   await fixture(async root => {

@@ -284,7 +284,7 @@ export function createSqliteFeatureDeliveryQueryStore(
            (SELECT a.id FROM attempts a
              WHERE a.project_id = t.project_id AND a.task_id = t.id
              ORDER BY a.number DESC, a.id DESC LIMIT 1) AS latest_attempt_id
-         FROM tasks t WHERE t.project_id = ? AND t.feature_id = ? ORDER BY t.id`,
+         FROM tasks t WHERE t.project_id = ? AND t.feature_id = ? AND t.kind = 'coding' ORDER BY t.id`,
       )
       .all(projectId, featureId);
     return rows.map((row) => {

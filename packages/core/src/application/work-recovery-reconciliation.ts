@@ -165,7 +165,11 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       const gaps: string[] = [];
       const ignoredNeverStartedGaps = new Set(['process_identity_missing', 'process_identity_mismatch',
         'invalid_process_identity', 'stop_unconfirmed', 'stop_failed']);
+      const stoppedFailedVerification = attempt.status === 'failed' && attempt.errorKind === 'non_code_failure'
+        && attempt.executionStage === 'verification' && snapshot.runStatus === 'paused'
+        && snapshot.session?.status === 'stopped' && source.stopConfirmed;
       const startupGaps = source.gaps.filter(gap => gap !== 'workspace_not_reconciled'
+        && !(stoppedFailedVerification && gap === 'terminal_attempt_reconciliation_required')
         && !((neverStarted || stoppedWithoutProcess) && snapshot.resources.leases.length === 0 && gap === 'incomplete_resource_group')
         && !((neverStarted || stoppedWithoutProcess) && ignoredNeverStartedGaps.has(gap)));
       for (const gap of startupGaps) addGap(gaps, `startup_${gap}`);

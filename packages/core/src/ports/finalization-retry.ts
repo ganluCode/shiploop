@@ -257,7 +257,7 @@ export interface FinalizationRetryScope {
     readonly checkKeys: readonly string[];
   };
   readonly approval: {
-    readonly required: true;
+    readonly required: boolean;
     readonly valid: boolean;
     readonly approvalItemId: string | null;
     readonly reason: string | null;

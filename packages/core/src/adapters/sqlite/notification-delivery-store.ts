@@ -17,6 +17,7 @@
  */
 import type Database from 'better-sqlite3';
 import { enrichTaskNotification } from './notification-task-summary.js';
+import { deriveSessionStartNotification } from './notification-session-start.js';
 import { resolveWorkflowLocale } from '../../ports/locale.js';
 import { randomUUID } from 'node:crypto';
 import { PublicError } from '../../ports/commands.js';
@@ -570,15 +571,15 @@ export function createSqliteNotificationDeliveryStore(options: SqliteNotificatio
       const locale = resolveWorkflowLocale(global ? JSON.parse(global.payload).locale : undefined);
       const created: NotificationDeliveryRecord[] = [];
       for (const row of rows) {
-        if (isNotificationSubscriptionEventType(row.event_type)) {
-          const event = mapScannedEvent(row);
-          const derived = deriveNotificationSummary(event);
+        if (isNotificationSubscriptionEventType(row.event_type) || row.event_type === 'work.session.updated') {
+          const derived = row.event_type === 'work.session.updated'
+            ? deriveSessionStartNotification(db, row) : deriveNotificationSummary(mapScannedEvent(row));
           if (derived === null) {
             continue;
           }
           const existing = db.prepare<[string, string], { summary_json: string }>(
             'SELECT summary_json FROM notification_deliveries WHERE event_id=? AND channel_id=?',
-          ).get(event.eventId, request.channelId);
+          ).get(row.id, request.channelId);
           // Freeze the complete source projection, including names, codes and
           // legacy summaries. A rename or schema upgrade must not break replay.
           const summary = existing
@@ -586,7 +587,7 @@ export function createSqliteNotificationDeliveryStore(options: SqliteNotificatio
             : { ...enrichTaskNotification(db, row.project_id, derived, row.occurred_at), locale };
           // 防御性摘要上界核验（派生路径只产冻结词汇；越界属编程错误，fail-closed）。
           validateNotificationSummary(summary, context, 'summary');
-          const result = insertDeliveryInTransaction(db, NOTIFICATION_PROJECTION_OPERATION, event.eventId, request.channelId, summary, timestamp);
+          const result = insertDeliveryInTransaction(db, NOTIFICATION_PROJECTION_OPERATION, row.id, request.channelId, summary, timestamp);
           if (result.created) {
             created.push(result.delivery);
           }

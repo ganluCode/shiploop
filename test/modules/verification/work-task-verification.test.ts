@@ -4,6 +4,19 @@ import type { AttemptRecord } from '../../../packages/core/src/ports/attempt-sto
 import { selectFrozenTaskChecks } from '../../../packages/core/src/adapters/work-task-verification.ts';
 
 describe('production Task verification consumer', () => {
+  it('excludes every Feature-only check and selects only the current Task checks', () => {
+    const check = { kind: 'command', argv: ['/usr/bin/true'], cwdRef: null,
+      environmentRef: null, timeout: 1000, required: true };
+    const policy = { featureChecksByFeature: { f1: ['f1-unit'], f2: ['f2-unit'] },
+      checkDefinitions: [
+        { ...check, checkKey: 't1', scope: 'task', requirementRefs: ['task1'] },
+        { ...check, checkKey: 't2', scope: 'task', requirementRefs: ['task2'] },
+        { ...check, checkKey: 'f1-unit', scope: 'module', requirementRefs: [] },
+        { ...check, checkKey: 'f2-unit', scope: 'module', requirementRefs: [] },
+      ], fullFallback: { checkRefs: ['t1', 't2', 'f1-unit', 'f2-unit'] } };
+    expect(selectFrozenTaskChecks(policy, 'task2').map(x => x.checkKey)).toEqual(['t2']);
+    expect(() => selectFrozenTaskChecks(policy, 'missing')).toThrow(expect.objectContaining({ details: { reason: 'task_check_policy_missing' } }));
+  });
   it('fails before model launch when the project has no local verification policy', () => {
     expect(() => selectFrozenTaskChecks(undefined)).toThrow(expect.objectContaining({
       details: { reason: 'task_check_policy_missing' },

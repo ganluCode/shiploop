@@ -25,7 +25,7 @@ it('runs only the approved Feature command and persists verifiable real output w
       { ...base, checkKey: 'unit', scope: 'module' as const, argv: [process.execPath, '-e',
         `const fs=require('node:fs');if(fs.readFileSync('README.md','utf8')!=='downstream\\n')process.exitCode=1;console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['unit']}));`] },
       { ...base, checkKey: 'all', scope: 'project' as const, argv: [process.execPath, '-e', 'process.exit(99)'] },
-    ], fullFallback: { checkRefs: ['all'] }, featureChecks: ['unit'] };
+    ], fullFallback: { checkRefs: ['all'] }, featureChecksByFeature: { [key.featureId]: ['unit'] } };
     const processes = createCommandProcessAdapter({ stopGraceMs: 500, stopConfirmMs: 1000 });
     const verification = createSqliteVerificationStore(f.fixture.session, { nowUtcMs: () => BINDING_NOW });
     let starts = 0;

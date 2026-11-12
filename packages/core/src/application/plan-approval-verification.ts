@@ -32,6 +32,7 @@ import {
   evaluatePlanApprovalValidity,
 } from '../ports/plan-approval-verification.js';
 import type { PlanApprovalValidity } from '../ports/plan-approval-verification.js';
+import type { FeatureCheckPolicyScope } from '../ports/plan-approval-verification.js';
 import type { SettingsPayload } from '../ports/settings-schema.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
 
@@ -50,6 +51,7 @@ export interface SettingsScopeSnapshotLike {
 export function resolveCurrentCheckPolicyDigest(
   globalSettings: SettingsScopeSnapshotLike | null,
   projectSettings: SettingsScopeSnapshotLike | null,
+  scope?: FeatureCheckPolicyScope,
 ): string {
   const effective = mergeEffectiveSettings({
     global:
@@ -61,7 +63,16 @@ export function resolveCurrentCheckPolicyDigest(
         ? null
         : { scopeRevision: projectSettings.scopeRevision, payload: projectSettings.payload },
   });
-  return computeFeatureCheckPolicyDigest(effective.policies.verification?.value);
+  const policy = effective.policies.verification?.value;
+  const scopedDigest = computeFeatureCheckPolicyDigest(policy, scope);
+  if (!scope) return scopedDigest;
+  const decisions = scope.decisions?.filter(decision => decision.subjectDigest === scope.planDigest) ?? [];
+  if (decisions.some(decision => decision.checkPolicyDigest === scopedDigest)) return scopedDigest;
+  const legacy = computeFeatureCheckPolicyDigest(policy);
+  const compatible = decisions.find(decision => decision.checkPolicyDigest === legacy
+    || decision.checkPolicySnapshot !== undefined
+      && computeFeatureCheckPolicyDigest(decision.checkPolicySnapshot, scope) === scopedDigest);
+  return compatible?.checkPolicyDigest ?? scopedDigest;
 }
 
 /**
@@ -90,6 +101,18 @@ export function verifyFeaturePlanApprovalInTransaction(
   projectId: string,
   featureId: string,
 ): FeaturePlanApprovalVerification {
+  return verifyPlanApproval(transaction, projectId, featureId);
+}
+
+/** Read-only evidence check for an already delivered predecessor, never execution authorization. */
+export function verifyDeliveredPlanApprovalInTransaction(
+  transaction: CommandTransaction, projectId: string, featureId: string, deliveredCheckPolicyDigest: string,
+): FeaturePlanApprovalVerification {
+  return verifyPlanApproval(transaction, projectId, featureId, deliveredCheckPolicyDigest);
+}
+
+function verifyPlanApproval(transaction: CommandTransaction, projectId: string, featureId: string,
+  deliveredCheckPolicyDigest?: string): FeaturePlanApprovalVerification {
   // 项目把关：缺失/不可见统一由 getProject 抛出（不泄漏存在性）。
   transaction.getProject(projectId);
   // 计划快照：缺失 not_found、跨项目 ownership 抛出（零写入）。
@@ -97,13 +120,14 @@ export function verifyFeaturePlanApprovalInTransaction(
   const decisions = transaction.listPlanApprovals(projectId, featureId);
   const globalSettings = transaction.getGlobalSettingsOrNull();
   const projectSettings = transaction.getProjectSettingsOrNull(projectId);
-  const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
+  const checkPolicyDigest = deliveredCheckPolicyDigest ?? resolveCurrentCheckPolicyDigest(
     globalSettings === null
       ? null
       : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
     projectSettings === null
       ? null
       : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+    { featureId, taskIds: snapshot.tasks.map(task => task.id), planDigest: snapshot.feature.planDigest, decisions },
   );
   const validity = evaluatePlanApprovalValidity({
     planDigest: snapshot.feature.planDigest,

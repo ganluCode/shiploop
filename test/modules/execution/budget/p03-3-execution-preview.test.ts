@@ -24,6 +24,7 @@ import { createCommandService } from '../../../../packages/core/src/application/
 import type { CommandService } from '../../../../packages/core/src/application/command-service.ts';
 import { createExecutionPreviewService } from '../../../../packages/core/src/application/execution-preview.ts';
 import { mergeEffectiveSettings } from '../../../../packages/core/src/application/effective-settings.ts';
+import { verifyFeaturePlanApprovalInTransaction, verifyDeliveredPlanApprovalInTransaction } from '../../../../packages/core/src/application/plan-approval-verification.ts';
 import { createBaselineWorkspaceReader } from '../../../../packages/core/src/adapters/fs/baseline-workspace.ts';
 import { createRepositoryInspector } from '../../../../packages/core/src/adapters/fs/repository-inspector.ts';
 import { createSqliteArtifactStore } from '../../../../packages/core/src/adapters/sqlite/artifact-store.ts';
@@ -77,6 +78,27 @@ const EDITED_STRATEGY = {
   model: 'claude-sonnet-2',
   credentialRef: 'ref://keychain/pi-anthropic',
 };
+
+it('reports missing per-Task checks in preview before any Runtime can start', async () => {
+  const s = await setup();
+  const atomic = createSqliteAtomicCommandStore(s.session);
+  const original = atomic.transact('test.original', tx => verifyFeaturePlanApprovalInTransaction(tx, s.projectId, s.featureId));
+  const base = { kind: 'command', argv: ['node', 'check.mjs'], cwdRef: null, environmentRef: null, timeout: 1000, required: true };
+  const updated = await s.submit({ ...PROJECT_SETTINGS_PAYLOAD, policies: { verification: {
+    featureChecksByFeature: { [s.featureId]: ['feature-unit'] },
+    checkDefinitions: [
+      { ...base, checkKey: 'task-unit', scope: 'task', requirementRefs: ['t-1'] },
+      { ...base, checkKey: 'feature-unit', scope: 'module', requirementRefs: [] },
+    ], fullFallback: { checkRefs: ['task-unit', 'feature-unit'] },
+  } } }, 'settings.project.update', { scope: { kind: 'project', projectId: s.projectId }, expectedRevision: 1 });
+  expect(updated.status).toBe('completed');
+  expect(atomic.transact('test.current', tx => verifyFeaturePlanApprovalInTransaction(tx, s.projectId, s.featureId)).validity.valid).toBe(false);
+  expect(atomic.transact('test.delivered', tx => verifyDeliveredPlanApprovalInTransaction(tx, s.projectId, s.featureId,
+    original.checkPolicyDigest)).validity.valid).toBe(true);
+  expect(resultOf(await s.previewSubmit())).toMatchObject({ status: 'blocked', blocked: expect.arrayContaining([
+    { kind: 'verification_policy', reason: 'task_check_policy_missing', featureId: s.featureId },
+  ]) });
+});
 
 function samplePlan(artifactIds: { readonly src: string; readonly req: string }): Record<string, unknown> {
   return {

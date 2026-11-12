@@ -16,7 +16,23 @@ Feature 所有 Task 通过才执行已声明的 Feature 检查。失败时开启
 
 auto_push 在 Task/Feature 检查与审批通过且本地 commit 成功后执行，精确 SHA 到分支、不 force。回执未知先查远端；远端地址漂移或认证失败保留本地提交并停止交付。不要为重试 push 而重跑已完成代码。Git 隔离环境不默认继承用户全局 credential helper。
 
-飞书 notify 字段：task_completed、feature_completed、rate_limited、model_fallback、error_stopped、human_blocked。使用持久通知队列，失败不会回滚业务；网络结果未知可能重复消息，以 delivery ID 识别。普通成功 Run 不重复发送错误通知。
+飞书 notify 字段：run_started、task_started、task_completed、feature_completed、rate_limited、model_fallback、error_stopped、human_blocked。未指定的事件默认开启。启动只认 Session started，不把排队、命令 accepted 或预占当成模型启动；首个 Session 合并展示 Feature 与当前 Task 开始，其后按 Task/Attempt 通知。使用持久通知队列，失败不会回滚业务；网络结果未知可能重复消息，以 delivery ID 识别。普通成功 Run 不重复发送错误通知。
+
+## 轻量流程日志
+
+Runtime 提供 `read_required_input`，按本次已绑定 purpose 读取必读制品，返回正文及哈希核验信息；不接受任意文件路径或未授权制品。Runner 启动前会传递并复核完整 requiredInputs，不能用其他文档替代。输入不可读时必须调用 `report_input_blocked`，该结构化标记会阻止正常完成结果进入验收，不能只在普通回复中描述阻塞。
+
+基础设施验收失败的暂停分支与用户暂停均接入持久通知，显示任务编码、Run 原因和执行阶段；由现有 `error_stopped` 开关控制。暂停不等于 Task 永久失败，也不自动授权恢复。
+
+Host 在 ready 后按已提交状态和索引持续生成 `<数据根>/logs/runs/<runId>.log`，可执行：
+
+```bash
+tail -F "$HOME/Library/Application Support/shiploop/logs/runs/<runId>.log"
+```
+
+日志记录启动/暂停/结果、检查摘要、Git 节点和活动阶段，默认两秒观察、30 秒心跳；包含 Task 编码、完成数/总数、耗时、最近活动间隔与记录水位。不复制模型回复、工具参数、命令输出或凭据；详细排查按 execution recordings/session 的正式接口定向读取。
+
+`heldLeases` 仅说明占用记录，`liveness=unprobed` 表示没有额外探测进程存活，不能把心跳当模型持续生成或任务验收成功。每文件 4 MiB，保留 `.1`、`.2` 两个轮转副本，故使用 `tail -F`。日志故障不改变业务状态；重启从持久扫描位置继续，崩溃末批可能重复，节点带 event sequence。日志首次启用只接续当前现场，不全量回扫历史会话。
 
 卡片与 Nezha 使用相同的宽屏分组布局和颜色：项目与任务、状态详情、Task 用量；成功绿色、失败红色、降级/人工确认橙色。Task 累计当前 Run 内该 Task 的各次尝试，显示难度、执行模型、会话耗时、普通输入＋输出 Token（不含缓存、单位 k）和连接故障次数。缺失值未知，部分数据标注已记录部分；不扫描 transcript 或把缺失指标当零。
 

@@ -67,15 +67,19 @@ import { enqueueAuthorizedRunInTransaction } from './execution-dispatch.js';
 
 const OPERATION = EXECUTION_RESUME_OPERATION;
 
-/** A finalization resume reuses its reserved Run; every other budget gate remains applicable. */
+/** Resume reuses an existing Run; only creation of a new Run consumes maxRuns. */
 export function evaluateResumeBudget(batch: ExecutionBatchRecord, run: RunRecord, nowMs: number): boolean {
+  return resumeBudgetBlocker(batch, run, nowMs) === null;
+}
+
+function resumeBudgetBlocker(batch: ExecutionBatchRecord, run: RunRecord, nowMs: number): ExecutionResumeRejectedReason | null {
   const decision = evaluateBatchBudgetReservation(batch.budgetSnapshot.batch, {
     runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated,
     runtimeStarts: batch.runtimeStarts, noProgressRuns: batch.noProgressRuns,
   }, nowMs);
-  const blocked = decision.reasons.some(reason =>
-    reason.dimension !== 'maxRuns' || !isFinalizationOnlyRun(run));
-  return !blocked && evaluateRunBudgetReservation(run, run, nowMs).allowed;
+  const blocked = decision.reasons.some(reason => reason.dimension !== 'maxRuns');
+  if (blocked || !evaluateRunBudgetReservation(run, run, nowMs).allowed) return 'budget_exhausted';
+  return decision.unconfirmedDimensions.length ? 'budget_usage_unconfirmed' : null;
 }
 
 function publicError(
@@ -91,6 +95,7 @@ function publicError(
 }
 
 export interface ExecutionResumeServiceDeps {
+  readonly preflight?: import('../ports/execution-preflight.js').ExecutionPreflight;
   readonly facts: ExecutionResumeFactsReader;
   readonly dag: Pick<TaskDagStore, 'readTaskDagView'>;
   readonly attempts: Pick<AttemptStore, 'listTaskAttempts' | 'listWorkspaceLeases' | 'getAttempt'>;
@@ -137,6 +142,8 @@ function rejectReasonForDag(result: TaskDagResult, view: TaskDagView): Execution
       return null;
     case 'budget_exhausted':
       return 'budget_exhausted';
+    case 'budget_usage_unconfirmed':
+      return 'budget_usage_unconfirmed';
     case 'resource_busy':
       return 'occupancy_unresolved';
     case 'dependency_failed':
@@ -322,17 +329,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       return notResumable('occupancy_unresolved');
     }
     const nowMs = now();
-    const runBudget = evaluateRunBudgetReservation(run, run, nowMs);
     /* P05-1 / F-010：planning resume 复用既有 Run（不新建 Run），Batch 的
      * maxRuns 维度不适用；按尝试/无进展/deadline 与 Run 尝试上限重核。 */
-    const planningRun = run.purpose === 'plan';
     const finalizationRun = isFinalizationOnlyRun(run);
-    if (planningRun) {
-      const limits = batch.budgetSnapshot.batch;
-      if (batch.attemptsCreated >= limits.maxTotalAttempts
-        || batch.noProgressRuns >= limits.maxNoProgressRuns
-        || nowMs >= limits.deadlineUtcMs || !runBudget.allowed) return notResumable('budget_exhausted');
-    } else if (!evaluateResumeBudget(batch, run, nowMs)) return notResumable('budget_exhausted');
+    const budgetBlocker = resumeBudgetBlocker(batch, run, nowMs);
+    if (budgetBlocker) return notResumable(budgetBlocker);
 
     /* P05-1 / F-010：planning Run 的显式 resume 走独立就绪判定（规划上下文/
      * planning Task/预算/deadline/占用/工作区；不调 coding DAG 预演，也不要求
@@ -359,7 +360,8 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         if (isStorageError(error)) return notResumable('resume_stale');
         throw error;
       }
-      const checkPolicy = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project);
+      const checkPolicy = resolveCurrentCheckPolicyDigest(view.settings.global, view.settings.project,
+        { featureId: view.plan.feature.id, taskIds: view.plan.tasks.map(task => task.id), planDigest: view.plan.feature.planDigest, decisions: view.approvals });
       checkPolicyDigest = checkPolicy;
       const validity = evaluatePlanApprovalValidity({
         planDigest: view.plan.feature.planDigest,
@@ -384,6 +386,10 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
     }
 
     const strategies = planning === null ? sortedTaskDigests(view!) : [];
+    if (planning === null && !isFinalizationOnlyRun(run) && deps.preflight) {
+      const blockers = await deps.preflight(projectId, [run.featureId]);
+      if (blockers.length) return { kind: 'not_resumable', reason: 'preflight_failed', targetKind, targetId, blockers };
+    }
     const permissions = planning === null ? permissionDigests(deps.permissions, projectId, view!) : [];
     const inputs = planning === null ? inputSummaries(view!) : [];
 
@@ -444,7 +450,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         targetId,
         expectedRevision: targetKind === 'run' ? run.revision : batch.revision,
         batchId: batch.id,
-        featureId: batch.featureId,
+        featureId: run.featureId,
         runId: run.id,
         resumeScope: 'planning',
         nextTaskIds: [],
@@ -468,7 +474,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       targetId,
       expectedRevision: targetKind === 'run' ? run.revision : batch.revision,
       batchId: batch.id,
-      featureId: batch.featureId,
+      featureId: run.featureId,
       runId: run.id,
       resumeScope: scope.scope,
       nextTaskIds: scope.nextTaskIds,
@@ -575,7 +581,8 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       const rejected = (reason: ExecutionResumeRejectedReason): CommandReceipt => {
         const receipt = createRejectedReceipt({
           ...receiptIdentity,
-          error: new PublicError('conflict', OPERATION, undefined, { details: { reason } }),
+          error: new PublicError('conflict', OPERATION, undefined, { details: { reason,
+            ...(prepared.kind === 'not_resumable' && prepared.blockers ? { blockers: prepared.blockers } : {}) } }),
         });
         transaction.saveReceipt(receipt);
         return receipt;
@@ -613,17 +620,8 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       const run = transaction.getExecutionRun(projectId, prepared.runId);
       const nowMs = now();
       /* P05-1 / F-010：planning resume 不新建 Run，Batch maxRuns 维度不适用。 */
-      if (prepared.resumeScope === 'planning') {
-        const limits = batch.budgetSnapshot.batch;
-        if (batch.attemptsCreated >= limits.maxTotalAttempts
-          || batch.noProgressRuns >= limits.maxNoProgressRuns
-          || nowMs >= limits.deadlineUtcMs
-          || !evaluateRunBudgetReservation(run, run, nowMs).allowed) {
-          return rejected('budget_exhausted');
-        }
-      } else if (!evaluateResumeBudget(batch, run, nowMs)) {
-        return rejected('budget_exhausted');
-      }
+      const budgetBlocker = resumeBudgetBlocker(batch, run, nowMs);
+      if (budgetBlocker) return rejected(budgetBlocker);
 
       /* P05-1 / F-010：planning resume 只重核规划上下文/Task CAS/Feature 身份；
        * 不调 coding 计划批准/检查政策（规划先于业务计划批准）。 */
@@ -664,6 +662,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
         globalSettings === null ? null : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
         projectSettings === null ? null : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+        { featureId: snapshot.feature.id, taskIds: snapshot.tasks.map(task => task.id), planDigest: snapshot.feature.planDigest, decisions },
       );
       const validity = evaluatePlanApprovalValidity({
         planDigest: snapshot.feature.planDigest,

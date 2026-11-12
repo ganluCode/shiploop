@@ -4445,6 +4445,17 @@ ALTER TABLE phase_delivery_approvals ADD COLUMN phase_revision INTEGER;
 ALTER TABLE phase_delivery_approvals ADD COLUMN dag_digest TEXT;
 `;
 
+const VERIFICATION_POLICY_SNAPSHOTS_SQL = `
+CREATE TABLE verification_policy_snapshots (
+  digest TEXT PRIMARY KEY NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
+  payload TEXT NOT NULL CHECK(json_valid(payload) AND json_type(payload)='object')
+);
+CREATE TRIGGER verification_policy_snapshots_no_update BEFORE UPDATE ON verification_policy_snapshots
+BEGIN SELECT RAISE(ABORT, 'verification policy snapshots are immutable'); END;
+CREATE TRIGGER verification_policy_snapshots_no_delete BEFORE DELETE ON verification_policy_snapshots
+BEGIN SELECT RAISE(ABORT, 'verification policy snapshots are immutable'); END;
+`;
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -4587,4 +4598,5 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 75, sql: INTEGRATION_REPAIR_CONTEXTS_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_CONTEXTS_MIGRATION_SQL) },
   { version: 76, sql: INTEGRATION_REPAIR_CANDIDATES_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_CANDIDATES_MIGRATION_SQL) },
   { version: 77, sql: INTEGRATION_REPAIR_VERIFICATIONS_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_VERIFICATIONS_MIGRATION_SQL) },
+  { version: 78, sql: VERIFICATION_POLICY_SNAPSHOTS_SQL, checksum: sha256Hex(VERIFICATION_POLICY_SNAPSHOTS_SQL) },
 ];

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { buildFeatureCloseoutPlan } from '../../../packages/core/src/application/feature-closeout-plan.ts';
+import { buildFeatureCloseoutPlan, buildPredecessorCheckPlan } from '../../../packages/core/src/application/feature-closeout-plan.ts';
 import { validateConfirmedTaskVerificationPolicy } from '../../../packages/core/src/ports/task-verification-policy.ts';
 import { validateSettingsPayload } from '../../../packages/core/src/ports/settings-schema.ts';
 import { computeFeatureCheckPolicyDigest } from '../../../packages/core/src/ports/plan-approval-verification.ts';
@@ -39,4 +39,23 @@ it('retains Feature scope through settings validation and binds it to the approv
   expect(payload).toMatchObject({ policies: { verification: { featureChecks: ['unit-b', 'unit-a'] } } });
   const { featureChecks: _, ...old } = policy;
   expect(computeFeatureCheckPolicyDigest(policy)).not.toBe(computeFeatureCheckPolicyDigest(old));
+});
+
+it('selects independent Feature scopes and never borrows another Feature or the legacy default', () => {
+  const scoped = { ...policy, featureChecksByFeature: { f1: ['unit-a'], f2: ['unit-b'] } };
+  expect(buildFeatureCloseoutPlan(scoped, ['unit-b'], 'f2')).toMatchObject({ status: 'ready', selectedCheckKeys: ['unit-b'] });
+  expect(buildFeatureCloseoutPlan(scoped, ['unit-a'], 'f2').selectedChecks).toEqual([]);
+  expect(buildFeatureCloseoutPlan(scoped, ['unit-a'], 'missing').selectedChecks).toEqual([]);
+  expect(validateSettingsPayload({ schemaVersion: 2, policies: { verification: scoped } }, { operation: 'test' }))
+    .toMatchObject({ policies: { verification: { featureChecksByFeature: scoped.featureChecksByFeature } } });
+  for (const refs of [[], ['all'], ['unknown'], ['unit-a', 'unit-a']]) {
+    expect(() => validateConfirmedTaskVerificationPolicy({ ...policy, featureChecksByFeature: { f1: refs } }, { operation: 'test' })).toThrow();
+  }
+});
+
+it('checks only delivered predecessors during integration, never future successor tests', () => {
+  const scoped = { ...policy, featureChecksByFeature: { f1: ['unit-a'], f2: ['unit-b'] } };
+  expect(buildPredecessorCheckPlan(scoped, ['f1'])).toMatchObject({ status: 'ready', selectedCheckKeys: ['unit-a'] });
+  expect(buildPredecessorCheckPlan(scoped, ['f1', 'f2']).selectedCheckKeys).toEqual(['unit-a', 'unit-b']);
+  expect(buildPredecessorCheckPlan(scoped, ['missing']).status).not.toBe('ready');
 });

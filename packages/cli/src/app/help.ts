@@ -1471,6 +1471,7 @@ const TASK_CONTINUE_HELP = [
 const EXECUTION_AUTHORIZATION_BLOCK = [
   '执行授权边界：',
   '- 预览不是授权：execution preview 只读展示候选执行身份与预算，不创建 Batch/Run、不扣预算；',
+  '- authorization_ready 可提交执行授权；其 integration_not_ready 为延后准备项，由调度器在授权后准备依赖基线，不要求手工提前合并；',
   '- 授权只经 execution start --confirm + --preview-digest（或同父 Batch 重试 --retry-batch）；',
   '- 本版本支持 Phase 或有界 Feature 集合选择（默认最多 16 个成员），实际并发仍以服务端授权摘要为准；',
   '- accepted 只代表执行授权提交成功：尚未执行、未验收，不代表 Feature 完成或业务完成；',

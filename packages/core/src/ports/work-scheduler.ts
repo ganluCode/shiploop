@@ -120,6 +120,7 @@ export interface SchedulerPlanningPorts {
 }
 
 export interface SchedulerRunResult {
+  readonly diagnostic?: string;
   readonly projectId: string;
   readonly runId: string;
   readonly reason: TaskDagReason | FeatureDagReason | 'repair_consumer_handed_off' | 'scheduler_capability_missing' | 'claim_rejected' | 'handoff_delivery_failed' | 'scheduler_exception';
