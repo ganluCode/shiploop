@@ -53,7 +53,11 @@ export function createSqliteGitIntegrationJournal(session: SqliteStorageSession,
       const previous = this.read(tx, projectId, operationId);
       if (previous !== null) {
         if (isDeepStrictEqual(previous, value)) return;
-        if (previous.outcome !== 'merging' || value.steps.length < previous.steps.length
+        const resolvedConflict = previous.outcome === 'blocked' && previous.reason === 'merge_conflict'
+          && value.steps.length > previous.steps.length
+          && ['merging', 'pending_verification'].includes(value.outcome)
+          && value.steps[previous.steps.length]?.parentBefore === previous.workspace?.currentHead;
+        if ((!resolvedConflict && previous.outcome !== 'merging') || value.steps.length < previous.steps.length
           || !isDeepStrictEqual(previous.steps, value.steps.slice(0, previous.steps.length))) fail('observation_conflict');
       }
       const row = db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM git_integration_observations WHERE project_id = ? AND operation_id = ?')

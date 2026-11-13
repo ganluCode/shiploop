@@ -635,10 +635,9 @@ export function assembleWorkExecution(options: {
     maintenanceGate: app.maintenanceGate,
     workspaceAuthority: app.workWorkspaceAuthority,
     assertCanClaim() {
-      if (options.startupRecovery.blocked()) {
-        throw new StorageError('conflict', 'PlanningClaim.claimPlanningTask', 'Startup recovery census is not complete',
-          { details: { reason: 'startup_recovery' } });
-      }
+      // Planning claims use an isolated snapshot workspace. Their own claim
+      // transaction checks held/quarantined resources; unrelated historical
+      // coding recovery must not prevent a planner from being dispatched.
     },
     ...(options.nowUtcMs === undefined ? {} : { nowUtcMs: options.nowUtcMs }),
   });
@@ -850,7 +849,9 @@ export function assembleWorkExecution(options: {
   const finalization = options.finalizationFactory?.({ ownerId: owner, hostInstanceId });
   const finalizationExecution = options.finalizationExecution ?? finalization?.execution;
   const finalizationCompletion = options.finalizationCompletion ?? finalization?.completion;
-  const scheduler = createWorkScheduler({ store, featureDag, dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
+  const scheduler = createWorkScheduler({ store, featureDag, shouldScheduleRun: run =>
+      !options.startupRecovery.blocked() || run.purpose === 'plan',
+    dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
       const result = await featureCloseout.execute(handoff);
@@ -1113,17 +1114,24 @@ export function assembleWorkExecution(options: {
     ).all() as { project_id: string; run_id: string }[];
     for (const row of rows) settleRun(row.project_id, row.run_id);
   }
-  const scan = () => options.startupRecovery.blocked()
-    ? Promise.resolve({ closed: false, pages: 0, bounded: true, runs: [] })
-    : (() => { settleClaimedRuns(); return scheduler.scan(); })();
+  const scan = () => {
+    if (!options.startupRecovery.blocked()) settleClaimedRuns();
+    return scheduler.scan();
+  };
   return {
     scan,
     enterRecovery: () => options.startupRecovery.enter(),
     recover: async () => { await options.integration?.recover?.(); return options.startupRecovery.recover(); },
     recoveryState: () => options.startupRecovery.state(),
-    start() { if (options.runtimeFactory && !options.startupRecovery.blocked()) scheduler.start(); },
+    start() {
+      if (!options.runtimeFactory) return;
+      if (options.startupRecovery.blocked()) scheduler.startPlanning();
+      else scheduler.start();
+    },
     signalRunDispatched(input: { projectId: string; runId: string }) {
-      if (quiescing || options.startupRecovery.blocked()) return;
+      if (quiescing) return;
+      const purpose = (session.database.prepare('SELECT purpose FROM runs WHERE project_id=? AND id=?').get(input.projectId, input.runId) as { purpose?: string } | undefined)?.purpose;
+      if (options.startupRecovery.blocked() && purpose !== 'plan') return;
       if (!options.runtimeFactory) { store.recordRunReason(input.projectId, input.runId, 'runtime_not_found'); return; }
       scheduler.wake(input.projectId, input.runId);
     },

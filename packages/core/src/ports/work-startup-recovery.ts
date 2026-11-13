@@ -19,6 +19,8 @@ export interface WorkStartupRecoveryEvidence extends WorkStartupRecoveryTarget {
   readonly schemaVersion: 1;
   readonly kind: 'work-startup-recovery';
   readonly stopConfirmed: boolean;
+  /** Verified immutable Runtime settlement, used when stopped Planner leases have already been released. */
+  readonly stopEvidenceRef?: string;
   readonly observedAtUtcMs: number;
   readonly workspaceReconciled: false;
   /** Monotonic observation revision; schemaVersion remains the evidence contract version. */

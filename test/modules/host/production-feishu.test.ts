@@ -54,7 +54,8 @@ it('shows stable readable identities and distinguishes planning from accepted co
   const input = { deliveryId: 'display-1', attempt: 1, signal: new AbortController().signal,
     summary: { kind: 'task_terminal', status: 'passed', taskKind: 'planning', projectName: 'desktop-platform',
       featureId: 'feature-uuid', featureCode: 'P01-F02', featureTitle: 'Storage',
-      taskId: 'task-uuid', taskCode: 'P01-F02-PLAN', taskTitle: 'Generate plan', runId: 'run-uuid' } };
+      taskId: 'task-uuid', taskCode: 'P01-F02-PLAN', taskTitle: 'Generate plan', runId: 'run-uuid',
+      models: ['wlb/gpt-6.1-sol'] } };
   await channel.send(input);
   expect(bodies[0].card.header.title.content).toBe('[shiploop] 规划完成，等待批准');
   const identity = bodies[0].card.elements[1].fields;
@@ -65,6 +66,8 @@ it('shows stable readable identities and distinguishes planning from accepted co
   expect(JSON.stringify(identity)).not.toContain('uuid');
   expect(JSON.stringify(bodies[0].card.elements.at(-1))).toContain('run-uuid');
   expect(JSON.stringify(bodies[0].card.elements.at(-1))).toContain('task-uuid');
+  expect(JSON.stringify(bodies[0])).toContain('wlb/gpt-6.1-sol');
+  expect(JSON.stringify(bodies[0])).not.toContain('难度');
   await channel.send({ ...input, summary: { ...input.summary, locale: 'en-US', taskKind: 'planning' } });
   expect(bodies[1].card.header.title.content).toBe('[shiploop] Plan ready for approval');
   await channel.send({ ...input, summary: { ...input.summary, taskKind: 'coding', taskCode: 'P01-F02-T001' } });
@@ -72,6 +75,10 @@ it('shows stable readable identities and distinguishes planning from accepted co
   await channel.send({ ...input, summary: { kind: 'task_terminal', status: 'failed', taskKind: 'planning', taskId: 'old-uuid' } });
   expect(bodies[3].card.header.title.content).toBe('[shiploop] 执行失败停止');
   expect(JSON.stringify(bodies[3])).toContain('old-uuid');
+  await channel.send({ ...input, summary: { ...input.summary, kind: 'task_started' } });
+  expect(bodies[4].card.header.title.content).toBe('[shiploop] 规划开始执行');
+  expect(JSON.stringify(bodies[4])).toContain('wlb/gpt-6.1-sol');
+  expect(JSON.stringify(bodies[4])).not.toContain('难度');
 });
 
 it('defaults to English, honors frozen summary locale on retries and preserves raw values', async () => {

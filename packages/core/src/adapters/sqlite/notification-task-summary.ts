@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { computeExecutionStrategyCopyDigest } from '../../ports/execution-input-prepare.js';
+import { computePlanningStrategyCopyDigest } from '../../ports/planning-input-prepare.js';
 import { notificationIdentity } from './notification-identity.js';
 
 /** Bounded metadata projection at the source event boundary; never scan transcripts. */
@@ -23,17 +24,20 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
   if (summary.kind !== 'task_terminal' && summary.kind !== 'task_started') {
     return summary;
   }
-  const task = db.prepare(`SELECT t.feature_id,t.complexity,t.execution_config,t.config_source,t.config_source_key,p.display_name
+  const task = db.prepare(`SELECT t.feature_id,t.kind,t.complexity,t.execution_config,t.config_source,t.config_source_key,p.display_name
     FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.project_id=? AND t.id=?`)
-    .get(projectId, summary.taskId) as { feature_id: string; complexity: string | null;
+    .get(projectId, summary.taskId) as { feature_id: string; kind: string; complexity: string | null;
       execution_config: string; config_source: string; config_source_key: string | null; display_name: string } | undefined;
   if (!task) return summary;
+  // Planner copies use their own digest domain, matching launch-time validation.
+  const computeStrategyCopyDigest = task.kind === 'planning'
+    ? computePlanningStrategyCopyDigest : computeExecutionStrategyCopyDigest;
   if (summary.kind === 'task_started') {
     const attempt = db.prepare('SELECT input_snapshot FROM attempts WHERE id=? AND project_id=? AND task_id=? AND run_id=?')
       .get(summary.attemptId, projectId, summary.taskId, summary.runId) as { input_snapshot: string } | undefined;
     const snapshot = attempt ? JSON.parse(attempt.input_snapshot) : null;
     const config = JSON.parse(task.execution_config);
-    const selected = snapshot?.runtimeFallback?.strategy ?? (snapshot?.digests?.strategyCopyDigest === computeExecutionStrategyCopyDigest({
+    const selected = snapshot?.runtimeFallback?.strategy ?? (snapshot?.digests?.strategyCopyDigest === computeStrategyCopyDigest({
       executionConfig: config, configSource: task.config_source, configSourceKey: task.config_source_key,
     }) ? config : null);
     return { ...summary, complexity: task.complexity,
@@ -56,7 +60,7 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
   for (const row of attempts.slice(0, 100)) {
     const snapshot = JSON.parse(row.input_snapshot);
     const config = JSON.parse(task.execution_config);
-    const primaryMatches = snapshot.digests?.strategyCopyDigest === computeExecutionStrategyCopyDigest({
+    const primaryMatches = snapshot.digests?.strategyCopyDigest === computeStrategyCopyDigest({
       executionConfig: config, configSource: task.config_source, configSourceKey: task.config_source_key,
     });
     const selected = snapshot.runtimeFallback?.strategy ?? (primaryMatches ? config : null);

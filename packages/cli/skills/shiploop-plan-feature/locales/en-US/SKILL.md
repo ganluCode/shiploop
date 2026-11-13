@@ -7,6 +7,13 @@ description: Use the current Harness to plan ShipLoop Phase Features, PRDs and r
 
 Plan with the current conversation model, no additional model calls/subagents. Features are independently deliverable/acceptable outcomes; Tasks implement them. Verify repository/formal state before proposing new work. Use English by default under en-US, preserving user/source language and honoring explicit deliverable language.
 
+## Document Location and Workspace
+
+- Query project documents and create new PRDs, Phase scope and designs directly in its unified managed workingDirectory, outside the source repository and Feature worktrees. Commands may run from any directory; the shell working directory is not the document output location.
+- Documentation/planning alone must not create worktrees/development branches or switch the project branch. Generic isolation Skills do not require a worktree here. Preserve the current branch and dirty files.
+- Do not pre-create coding workspaces or guess a branch baseline before defining the DAG. Feature creation freezes only the standard branch name; after the complete DAG is saved and verified, Core prepares coding workspaces from fixed delivery/integration SHAs during authorized execution.
+- Core owns Planner's managed detached code snapshots. They are not document output directories and do not authorize manual Feature worktree creation.
+
 ## Inspect and Bound Scope
 
 1. Read AGENTS.md. Query `shiploop project documents --project <id> --json` for the managed document directory independent of code branches, then read its product/architecture/Phase docs and index, following [documentation](../shiploop/references/documentation.md). Search selectively, not entire session histories.
@@ -24,6 +31,8 @@ Plan with the current conversation model, no additional model calls/subagents. F
 - Concurrency is a ceiling, not a target. DAG, resource locks, approval and integration determine actual readiness.
 
 ## Deliver
+
+For visual layouts and interaction design, use [UI design](../shiploop-design-ui/SKILL.md) for reviewable targets and coding handoff. Technical design is not visual design, and unbound images are not Runtime-readable inputs.
 
 Use [the map](feature-map.md): scope, deliverables, contracts, changed directories, shared ownership, real predecessors, parallel candidates, resource/integration risks, independent acceptance, affected tests and owner decisions.
 Write each PRD, link one authoritative technical design for storage/protocol/concurrency/recovery. Show DAG with an edge rationale. Tasks run related unit tests, Features scoped union, Phase affected regression/necessary integration; full regression belongs to CI/explicit authorization.

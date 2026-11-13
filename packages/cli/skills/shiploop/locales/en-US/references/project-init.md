@@ -13,12 +13,14 @@ First registration requires --name; an existing canonical path reuses its bindin
 shiploop project init . --confirm
 ```
 
-After successful registration CLI replaces only its two dedicated directories in each Harness:
+After successful registration CLI replaces only its dedicated official Skill directories in each Harness:
 ```text
 .agents/skills/shiploop/
 .agents/skills/shiploop-plan-feature/
+.agents/skills/shiploop-design-ui/
 .claude/skills/shiploop/
 .claude/skills/shiploop-plan-feature/
+.claude/skills/shiploop-design-ui/
 ```
 
 The global locale selects English (en-US, default) or Chinese (zh-CN). Rerun confirmed init to sync a new language/version; changing locale does not silently overwrite existing projects. Other Skills remain untouched. Sync does not prove the Harness actually loads a Skill.

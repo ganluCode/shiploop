@@ -72,9 +72,20 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
     const frozen = auth.dependencies.map(edge => ({ featureId: edge.featureId, dependsOnId: edge.dependsOnId, revision: edge.revision })).sort((a,b)=>a.dependsOnId.localeCompare(b.dependsOnId));
     if (!edges.length || !isDeepStrictEqual(edges.map(edge => ({ featureId: edge.feature_id, dependsOnId: edge.depends_on_id, revision: edge.revision })), frozen)) integrationFailure('dependency_edges_changed');
     const approval = verifyFeaturePlanApprovalInTransaction(tx, projectId, feature.id);
-    const frozenApproval = batch.configSnapshot.approval as { checkPolicyDigest?: unknown };
+    // A multi-feature Batch freezes one approval per member. The aggregate
+    // approval is retained only for legacy single-feature batches.
+    const memberApproval = Array.isArray(batch.configSnapshot.members)
+      ? (batch.configSnapshot.members as { featureId: string; approval?: unknown }[])
+        .find(member => member.featureId === feature.id)?.approval
+      : undefined;
+    const frozenApproval = (memberApproval ?? batch.configSnapshot.approval) as {
+      planDigest?: unknown; checkPolicyDigest?: unknown; decisionId?: unknown;
+    } | undefined;
     if (!approval.validity.valid || approval.planDigest !== run.inputSnapshot.planDigest
-      || approval.checkPolicyDigest !== frozenApproval?.checkPolicyDigest) integrationFailure('approval_not_current');
+      || approval.planDigest !== frozenApproval?.planDigest
+      || approval.checkPolicyDigest !== frozenApproval?.checkPolicyDigest
+      || (frozenApproval?.decisionId !== undefined
+        && frozenApproval.decisionId !== approval.currentDecision?.id)) integrationFailure('approval_not_current');
     if (db.prepare(`SELECT id FROM tasks WHERE project_id=? AND feature_id=? AND manual_block<>0 LIMIT 1`).get(projectId,feature.id)) integrationFailure('manual_block');
     const global = tx.getGlobalSettingsOrNull(), project = tx.getProjectSettingsOrNull(projectId);
     const settings = mergeEffectiveSettings({ global: global && { scopeRevision: global.revision, payload: global.payload },

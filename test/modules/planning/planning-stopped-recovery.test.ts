@@ -1,0 +1,107 @@
+import { afterEach, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openF007Fixture, F007_NOW_BASE, type F007Fixture } from '../../helpers/planning/p05-1-f007-fixture.ts';
+import { createSqliteWorkStartupRecoveryStore } from '../../../packages/core/src/adapters/sqlite/work-startup-recovery.ts';
+
+const fixtures: F007Fixture[] = [];
+
+it('does not let a verified stopped old Planner Attempt block a newer successful Run on restart', async () => {
+  const f = await failedPlanner();
+  expect(await f.core.workExecution.recover()).toEqual({ status: 'complete', reason: null });
+  const old = f.query('SELECT * FROM attempts WHERE task_id=?', f.planningTaskId);
+  const store = createSqliteWorkStartupRecoveryStore(f.session);
+  expect(store.planningCompletionFinalized!(old.id as string)).toBe(false);
+  f.session.transactWrite('test.newer-success', () => {
+    const next = { ...old, id: randomUUID(), session_id: null, invocation_id: randomUUID(), number: Number(old.number) + 1, status: 'succeeded', execution_version: Number(old.execution_version) + 2 };
+    const keys = Object.keys(next);
+    f.session.database.prepare(`INSERT INTO attempts (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(next));
+    f.session.database.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(f.planningRunId);
+  });
+  expect(store.planningCompletionFinalized!(old.id as string)).toBe(true);
+}, 30000);
+
+it('does not treat a successful Run as proof of an unreconciled old Planner stop', async () => {
+  const f = await failedPlanner();
+  const old = f.query('SELECT * FROM attempts WHERE task_id=?', f.planningTaskId);
+  f.session.transactWrite('test.unverified-terminal-run', () => {
+    const next = { ...old, id: randomUUID(), session_id: null, invocation_id: randomUUID(), number: Number(old.number) + 1, status: 'succeeded', execution_version: Number(old.execution_version) + 2 };
+    const keys = Object.keys(next);
+    f.session.database.prepare(`INSERT INTO attempts (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(next));
+    f.session.database.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(f.planningRunId);
+  });
+  expect(createSqliteWorkStartupRecoveryStore(f.session).planningCompletionFinalized!(old.id as string)).toBe(false);
+}, 30000);
+afterEach(async () => { for (const f of fixtures.splice(0)) await f.close(); });
+
+async function failedPlanner() {
+  const f = await openF007Fixture({ prefix: 'planning-stopped-', skipSeedWorkspace: true, attemptBudget: 3,
+    steps: [{ op: 'await_gate', name: 'submit' }, { op: 'fail', reason: 'provider_rejected' }] });
+  fixtures.push(f);
+  await f.core.workExecution.scan();
+  await f.waitForExecutingState();
+  f.gate.release();
+  const deadline = Date.now() + 10000;
+  while (f.query('SELECT status FROM runs WHERE id=?', f.planningRunId).status !== 'paused') {
+    if (Date.now() > deadline) throw new Error('failed Planner did not pause');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  // Match production Pi: its confirmed Runtime stop has already released workspace leases.
+  f.session.transactWrite('test.pi-resource-release', () => {
+    f.session.database.prepare('DELETE FROM workspace_leases WHERE owner_id IN (SELECT id FROM attempts WHERE task_id=?)').run(f.planningTaskId);
+  });
+  return f;
+}
+
+it('recovers a stopped failed Planner using its detached snapshot and preserves all execution counters', async () => {
+  const f = await failedPlanner();
+  const before = f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches');
+  expect(f.query('SELECT count(*) AS n FROM managed_workspaces')).toEqual({ n: 0 });
+  const starts = f.runtimeStarts();
+  const recovered = await f.core.workExecution.recover();
+  const diagnostic = f.query('SELECT diagnostic_ref FROM attempts WHERE task_id=?', f.planningTaskId);
+  expect(recovered, JSON.stringify(diagnostic)).toEqual({ status: 'complete', reason: null });
+  expect(f.query('SELECT status FROM runs WHERE id=?', f.planningRunId)).toEqual({ status: 'paused' });
+  expect(f.query('SELECT status FROM attempts WHERE task_id=?', f.planningTaskId)).toEqual({ status: 'interrupted' });
+  expect(f.query('SELECT status FROM tasks WHERE id=?', f.planningTaskId)).toEqual({ status: 'pending' });
+  expect(f.query("SELECT count(*) AS n FROM run_dispatch_claims WHERE state<>'released'")).toEqual({ n: 0 });
+  expect(f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches')).toEqual(before);
+  expect(await f.core.workExecution.recover()).toEqual({ status: 'complete', reason: null });
+  expect(f.runtimeStarts()).toBe(starts);
+  const restarted = await f.box.openApplication({ workStartupRecoveryRequired: true });
+  try { expect(await restarted.workExecution.recover()).toEqual({ status: 'complete', reason: null }); }
+  finally { await restarted.workExecution.close(); restarted.close(); }
+  const owner = f.box.localOwner();
+  const recovery = await f.core.queryService.getRunRecovery(owner, { projectId: f.projectId, runId: f.planningRunId });
+  expect(recovery.startup.nextSteps).toContainEqual({ action: 'execution.resume', executable: true, blockedBy: [] });
+  const revision = f.query('SELECT revision FROM runs WHERE id=?', f.planningRunId).revision;
+  const commandId = randomUUID();
+  const command = { schemaVersion: 5, commandId, issuedAt: new Date(F007_NOW_BASE).toISOString(),
+    operation: 'execution.resume', scope: { kind: 'project', projectId: f.projectId },
+    expectedRevision: revision, payload: { runId: f.planningRunId, batchId: null } };
+  const receipt = await f.core.commandService.submit(owner, command);
+  expect(receipt.status).toBe('completed');
+  expect(await f.core.commandService.submit(owner, command)).toEqual({ ...receipt, replayed: true });
+  expect(f.runtimeStarts()).toBe(starts);
+}, 30000);
+
+it('retains isolation when the planning snapshot has local changes', async () => {
+  const f = await failedPlanner();
+  writeFileSync(join(f.planningWorkspacePath, 'unexpected.txt'), 'retain this file');
+  expect((await f.core.workExecution.recover()).status).toBe('blocked');
+  expect(f.query("SELECT count(*) AS n FROM run_dispatch_claims WHERE state='quarantined'")).toEqual({ n: 1 });
+  const ref = f.query('SELECT diagnostic_ref FROM attempts WHERE task_id=?', f.planningTaskId).diagnostic_ref as string;
+  const evidence = JSON.parse(readFileSync(join(f.box.dataRoot, 'projects', f.projectId, 'artifacts', ref, 'content'), 'utf8'));
+  expect(evidence.gaps).toContain('planning_snapshot_changed');
+  expect(readFileSync(join(f.planningWorkspacePath, 'unexpected.txt'), 'utf8')).toBe('retain this file');
+}, 30000);
+
+it('does not advertise resume for an isolated Planner dispatch even when workspace leases were released', async () => {
+  const f = await failedPlanner();
+  const artifact = f.query('SELECT result_ref FROM sessions WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?)', f.planningTaskId).result_ref as string;
+  appendFileSync(join(f.box.dataRoot, 'projects', f.projectId, 'artifacts', artifact, 'content'), 'corrupt');
+  await f.core.workExecution.recover();
+  const control = await f.core.queryService.getRunControl(f.box.localOwner(), { projectId: f.projectId, runId: f.planningRunId });
+  expect(control.nextActions).not.toContain('resume');
+}, 30000);

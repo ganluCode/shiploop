@@ -2591,6 +2591,7 @@ export function createSqlitePlanAccess(
         operation,
         featureIds: new Set(featureRows.map((row) => row.id)),
         edges: edgeRows.map((row) => ({ featureId: row.feature_id, dependsOnId: row.depends_on_id })),
+        excludeCancelledBatches: true,
       });
       const featureEdges: FeatureDependencyRecord[] = edgeRows.map((row) => ({
         id: row.id, projectId: row.project_id, phaseId: row.phase_id,

@@ -27,17 +27,20 @@ it('文件工具拒绝路径穿越、Git 元数据和符号链接', async () => 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inputs', 'model_limits', 'length'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
+it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inputs', 'model_limits', 'length',
+  'thinking_unset', 'thinking_off', 'thinking_low'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
   const built = await import(new URL('../../../packages/host/dist/runtime/production-pi.js', import.meta.url).href);
   const productionPiOptions = built.productionPiOptions as typeof import('../../../packages/host/src/runtime/production-pi.js').productionPiOptions;
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-production-')));
   let requests = 0;
+  const requestBodies: Record<string, unknown>[] = [];
   const documentArtifacts: { ref: RuntimeExecutionRequest['inputManifest']; content: string }[] = [];
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => {
       const body = JSON.parse(Buffer.concat(chunks).toString()) as { model: string; messages?: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+      requestBodies.push(body);
       expect(req.headers.authorization).toBe('Bearer offline-key');
       expect(body.model).toBe('test-model');
       if (mode === 'model_limits') {
@@ -103,10 +106,12 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
     mkdirSync(join(root, 'work/docs'));
     writeFileSync(join(root, 'work/docs/README.md'), 'PRIVATE_DOCUMENT_BODY');
     writeFileSync(join(root, 'pi/runtime.json'), JSON.stringify({ schemaVersion: 1, execution: { commandTimeoutMs: 1000,
+      ...(mode === 'thinking_off' ? { thinkingLevel: 'off' } : mode === 'thinking_low' ? { thinkingLevel: 'low' } : {}),
       ...(mode === 'model_limits' ? { maxInputBytes: 1, maxOutputTokens: 1 } : {}) }, providers: [{ id: 'offline', models: ['test-model'],
       custom: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, contextWindow: 128000, maxTokens: 16384, reasoning: false,
         compat: { supportsDeveloperRole: false }, modelOverrides: { 'test-model': { name: 'Offline', contextWindow: mode === 'model_limits' ? 1048576 : 32000,
-          maxTokens: mode === 'model_limits' ? 65536 : 4096, reasoning: true, input: ['text'], thinkingLevelMap: { off: null } } } } }] }), { mode: 0o600 });
+          maxTokens: mode === 'model_limits' ? 65536 : 4096, reasoning: true, input: ['text'],
+          thinkingLevelMap: { off: mode.startsWith('thinking_') ? 'none' : null } } } } }] }), { mode: 0o600 });
     writeFileSync(join(root, 'pi/auth.json'), JSON.stringify({ offline: { type: 'api_key', key: 'offline-key' } }), { mode: 0o600 });
     const bytes = Buffer.from('Write probe.txt using write_file, then finish.' + (mode === 'model_limits' ? 'x'.repeat(520000) : ''));
     const requiredBody = Buffer.from('APPROVED_REQUIRED_BODY');
@@ -163,6 +168,12 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
       return;
     }
     expect(result, JSON.stringify(result)).toMatchObject({ terminal: 'completed' });
+    if (mode.startsWith('thinking_')) {
+      for (const body of requestBodies) {
+        if (mode === 'thinking_unset') expect(body).not.toHaveProperty('reasoning_effort');
+        else expect(body.reasoning_effort).toBe(mode === 'thinking_off' ? 'none' : 'low');
+      }
+    }
     expect(result.usage?.costUsdMicros).toBeNull();
     expect(requests).toBe(mode === 'documents' ? 3 : 2);
     expect(JSON.stringify(events)).not.toContain('offline-key');

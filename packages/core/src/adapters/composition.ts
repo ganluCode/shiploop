@@ -29,6 +29,7 @@ import { preparePlanningPreReleaseRecovery } from './planning-pre-release-recove
 export { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
 import { createWorkStartupRecovery } from '../application/work-startup-recovery.js';
 import { createPlanningStartupRecovery } from '../application/planning-recovery.js';
+import { createPlanningStoppedRecovery } from './planning-stopped-recovery.js';
 import { createWorkRecoveryResumptionService } from '../application/work-recovery-resumption.js';
 import { PublicError } from '../ports/commands.js';
 import { createSqliteWorkStartupRecoveryStore } from './sqlite/work-startup-recovery.js';
@@ -1132,8 +1133,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 不代表规划完成）。
     const planningStart: PlanningStartPort = createPlanningStartService({
       assertCanDispatch() {
-        if (startupRecovery.blocked()) throw new PublicError('resource_busy', 'planning.start', undefined,
-          { details: { reason: 'startup_recovery' } });
+        /* Planner uses an isolated snapshot workspace. Historical interrupted
+         * coding Attempts may keep execution recovery blocked, but planning is
+         * admitted when the planning claim's own held/quarantined resource
+         * checks pass. Execution/resume keeps the stricter recovery gate. */
       },
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
     });
@@ -1208,8 +1211,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
       });
     };
-    const startupReconciler = createWorkRecoveryReconciler({
-      store: createSqliteWorkRecoveryReconciliationStore(session, { resources: workResources, nowUtcMs }),
+    const recoverySnapshots = createSqliteWorkRecoveryReconciliationStore(session, { resources: workResources, nowUtcMs });
+    const codingReconciler = createWorkRecoveryReconciler({
+      store: recoverySnapshots,
       inspect: async (projectId, baseline) => (await recoveryInspectorForCall(projectId)).inspect(baseline),
       git: createRecoveryGitReader({
         driverFor: projectId => createGitCommitDriver({
@@ -1226,6 +1230,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       lock: workspaceGitLock,
       nowUtcMs,
     });
+    const startupReconciler = createPlanningStoppedRecovery({ session, fallback: codingReconciler, snapshots: recoverySnapshots,
+      artifacts: createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore, limits: { maxReadBytes: 4 * 1024 * 1024 } }),
+      paths: pathService, inspector: repositoryInspector, resources: workResources, stopVerifier: workspaceStopVerifier,
+      binding: projectId => stateStore.getRepositoryBinding(projectId),
+      publish: (projectId, evidence) => publishWorkspaceEvidence(projectId, randomUUID(), evidence), nowUtcMs });
     const startupRecovery = createWorkStartupRecovery({
       async recoverAuxiliaryWriters() {
         const rows = session.database.prepare(`SELECT project_id,run_id,ordinal,process_identity FROM feature_repair_attempts
@@ -1330,6 +1339,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           { details: { reason: 'startup_recovery' } });
       },
       recoveryResumption: workRecoveryResumption,
+      verifyPlanningWorkspace: startupReconciler.verifyWorkspace,
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
     });
     // P03-9 / F-010：retryFinal 先复用 F-009 只读资格/范围（真实证据按文件
@@ -1794,6 +1804,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       dataBackup: dataBackupCommands,
       batchDelivery,
       featureDelivery,
+      integrationResolution: input => dagIntegration!.resolveConflicts(input),
       repositoryInspector,
       projectProfileService,
       projectResources: { service: projectResourceService, store: projectResourceStore },
@@ -1811,6 +1822,13 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         inspect:async(projectId,baseline)=>(await workspaceInspectorForCall(projectId)).inspect(baseline),publish:publishWorkspaceEvidence}),
       afterPlanningRetirement:async()=>{await startupRecovery.retry();workExecution.start();},
       prepareFeatureDocuments: (principal, projectId, sources) => managedDocuments.checkSources(principal, projectId, sources),
+      async refreshFeatureDocuments(principal, projectId, featureId, plan) {
+        const captured = await managedDocuments.capture(principal, projectId, featureId);
+        const input = plan as { feature: Record<string, unknown>; tasks: Record<string, unknown>[] };
+        if (!input || !input.feature || !Array.isArray(input.tasks)) throw new Error('invalid_feature_plan');
+        return { ...input, feature: { ...input.feature, sourceRefs: captured.requirementRefs },
+          tasks: input.tasks.map(task => ({ ...task, requirementsRefs: captured.requirementRefs })) };
+      },
       async prepareManagedPlanning(principal, projectId, request) {
         const captured = await managedDocuments.capture(principal, projectId, request.featureId);
         const { inputDigest: _inputDigest, ...basis } = request;

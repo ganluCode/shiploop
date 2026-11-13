@@ -100,6 +100,7 @@ export function createIntegrationGitRecoveryReader(options: {
       {
         const facts = await workspaceSession.facts();
         const dirty = (await workspaceSession.stagedPaths()).length > 0 || (await workspaceSession.unstagedPaths()).length > 0;
+        const unresolvedPaths = await workspaceSession.unmergedPaths?.() ?? [];
         const prior = observation?.steps ?? [];
         let steps = [...prior];
         const expectedParent = prior.at(-1)?.commitSha ?? plan.target.baseCommit;
@@ -132,7 +133,7 @@ export function createIntegrationGitRecoveryReader(options: {
           targetBase: plan.target.baseCommit, plan, gitIdentity: operation.intent.gitIdentity,
           status: steps.length === plan.mergeOrder.length ? 'succeeded' as const : dirty ? 'blocked' as const : 'ready' as const,
           currentHead: facts.head, steps,
-          facts: { head: facts.head, tree: facts.tree, parents: facts.parents, statusPorcelain: dirty ? 'dirty' : '', unresolvedPaths: [] },
+          facts: { head: facts.head, tree: facts.tree, parents: facts.parents, statusPorcelain: dirty ? 'dirty' : '', unresolvedPaths },
         };
         return { target: { head: targetFacts.head, repoIdentity: operation.intent.repoIdentity,
           gitCommonDir: plan.target.gitCommonDir, statusPorcelain: targetDirty ? 'dirty' : '' }, workspace, steps };

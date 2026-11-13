@@ -9,7 +9,7 @@ Host shutdown and business recovery are separate checks. Confirmed process stop,
 | piAgent | transient_retry_attempts, transient_retry_backoff_base_seconds | 10 consecutive retries, base 1s, waits 2/3/4… up to 60s; complete success resets consecutive count, cumulative faults remain |
 | piAgent | fallback_on_connection_exhausted, fallback_on_server_exhausted, fallback_on_authentication | true; approved fallbacks, confirmed stop/recording and budget required; Task fallbackPolicy takes precedence |
 | piExecution | maxRequests | Defaults to 256 requests; Pi provider/model configuration owns input/output limits. Legacy maxInputBytes/maxOutputTokens fields remain readable but are ignored |
-| piExecution | thinkingLevel, commandTimeoutMs, codemode | off / 600000ms / true; reasoning level is separate from model tier |
+| piExecution | thinkingLevel, commandTimeoutMs, codemode | Omit thinking parameters when unconfigured and use provider defaults; explicit off requests disabled thinking. Other defaults: 600000ms / true; reasoning level is separate from model tier |
 | featureAutoFix | enabled, strategy, maxRepairs, maxTokenTotal, timeoutMs, maxTurns | disabled; default high and 3 repairs (max3); optional repair-specific budgets, parent/Host/model limits remain |
 | deliveryPolicy | auto_push, push_remote | false / origin; formal commits need commitMode: task_and_feature and confirmed gitIdentity |
 | workspaceCleanup | enabled | disabled; only verified, delivered Features with confirmed Feature push qualify; branches remain |

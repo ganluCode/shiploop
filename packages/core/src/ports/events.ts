@@ -309,6 +309,7 @@ function validateWorkRecoveryPayload(payload: Record<string, unknown>, operation
   const observation = payload.phase === 'observed' || payload.phase === 'recorded' || payload.phase === 'reprobed';
   if (!observation && payload.phase !== 'fenced') corrupt(operation, 'event_payload_violation');
   exactPayloadKeys(operation, payload, ['schemaVersion', 'phase', 'projectId', 'runId', 'attemptId',
+    ...(payload.stopEvidenceRef === undefined ? [] : ['stopEvidenceRef']),
     'owner', 'hostInstanceId', 'executionVersion', 'executionStage', 'processIdentity', 'gaps', 'stopConfirmed', 'workspaceReconciled',
     ...(payload.verificationProcesses === undefined ? [] : ['verificationProcesses']),
     ...(observation ? ['kind', 'observedAtUtcMs', 'evidenceRef', ...(payload.phase === 'reprobed'
@@ -327,11 +328,15 @@ function validateWorkRecoveryPayload(payload: Record<string, unknown>, operation
     || !Array.isArray(payload.gaps) || payload.gaps.length > 32
     || payload.gaps.some(gap => typeof gap !== 'string' || !/^[a-z_]{1,64}$/.test(gap))) corrupt(operation, 'event_payload_violation');
   if ((payload.phase === 'fenced' && payload.stopConfirmed !== false)
-    || (payload.stopConfirmed === true && payload.processIdentity === null)
+    || (payload.stopConfirmed === true && payload.processIdentity === null && payload.stopEvidenceRef === undefined)
     || (payload.phase === 'observed' && payload.evidenceRef !== null)
     || (payload.phase === 'recorded' && payload.evidenceRef === null)) corrupt(operation, 'event_payload_violation');
   if (observation && (payload.kind !== 'work-startup-recovery'
     || !isSafeInteger(payload.observedAtUtcMs, 0, Number.MAX_SAFE_INTEGER))) corrupt(operation, 'event_payload_violation');
+  if (payload.stopEvidenceRef !== undefined) {
+    try { validateStableId(payload.stopEvidenceRef, { operation }, 'stopEvidenceRef'); }
+    catch { corrupt(operation, 'event_payload_violation'); }
+  }
   if (payload.phase === 'reprobed' && (payload.observationKind !== 'reprobe'
     || !isSafeInteger(payload.observationRevision, 2, Number.MAX_SAFE_INTEGER)
     || (payload.previousObservationAtUtcMs !== null

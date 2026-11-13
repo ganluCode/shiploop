@@ -245,6 +245,7 @@ export interface CommandServiceOptions {
     request: import('../ports/planning-candidates.js').ValidatedPlanningRequest) => Promise<import('../ports/planning-candidates.js').ValidatedPlanningRequest>;
   readonly prepareFeatureDocuments?: (principal: TrustedPrincipal, projectId: string,
     sources: readonly import('../ports/managed-documents.js').ManagedDocumentSource[]) => Promise<void>;
+  readonly refreshFeatureDocuments?: (principal: TrustedPrincipal, projectId: string, featureId: string, plan: unknown) => Promise<unknown>;
   /** P05-1 / F-008：候选 Artifact 正文的事务外核验与候选应用。 */
   readonly planningCandidateDecision?: PlanningCandidateDecisionPort;
   /**
@@ -285,6 +286,9 @@ export interface CommandServiceOptions {
    */
   readonly taskVerificationContinue?: TaskVerificationContinueDeps;
   readonly featureDelivery?: FeatureDeliveryDependencies;
+  readonly integrationResolution?: (input: import('../ports/commands.js').ValidatedIntegrationStartPayload & {
+    readonly projectId: string; readonly expectedRevision: number; readonly commandId: string;
+  }) => Promise<Readonly<Record<string, unknown>>>;
   readonly batchDelivery?: BatchDeliveryDependencies;
   /** P06-3 / F-005：资源命令事务外候选核验 + 同事务配置 CAS。 */
   readonly projectResources?: {
@@ -381,6 +385,7 @@ function isSettingsEnvelope(envelope: ValidatedCommandEnvelope): envelope is Set
 
 export function createCommandService(options: CommandServiceOptions): CommandService {
   const store = options.atomicStore;
+  const integrationCommands = new Map<string, { digest: string; promise: Promise<CommandReceipt> }>();
   const repositoryInspector = options.repositoryInspector;
   const projectProfileService = options.projectProfileService;
   const maintenanceGate = options.maintenanceGate;
@@ -790,6 +795,34 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         const envelope = validateCommandEnvelope(input);
         operation = envelope.operation;
         authorizeCommand(principal, envelope);
+        if (envelope.operation === 'git.operation.start' && envelope.payload.resolution !== undefined) {
+          const digest = computeCommandRequestDigest(envelope);
+          const key = `${principal.principalId}:${envelope.commandId}`;
+          const pending = integrationCommands.get(key);
+          if (pending) {
+            if (pending.digest !== digest) throw new PublicError('conflict', operation, undefined, { details: { reason: 'idempotency_key_reuse' } });
+            return { ...await pending.promise, replayed: true };
+          }
+          const work = (async () => {
+          const previous = store.transact(operation, tx => replay(principal, tx.findReceipt(principal.principalId, envelope.commandId), digest, operation));
+          if (previous) return previous;
+          checkTiming(envelope, nowUtcMs());
+          maintenanceGate?.assertCanWrite('git');
+          if (!options.integrationResolution) throw new PublicError('unsupported', operation);
+          const result = await options.integrationResolution({ ...envelope.payload, projectId: envelope.scope.projectId, expectedRevision: envelope.expectedRevision, commandId: envelope.commandId });
+          return store.transact(operation, tx => {
+            const prior = replay(principal, tx.findReceipt(principal.principalId, envelope.commandId), digest, operation);
+            if (prior) return prior;
+            const receipt = createCompletedReceipt({ principalId: principal.principalId, commandId: envelope.commandId,
+              operation: envelope.operation, scope: envelope.scope, requestDigest: digest, issuedAt: envelope.issuedAt,
+              completedAt: new Date(nowUtcMs()).toISOString(), resultRef: createResultRef(randomBytes(32)), result });
+            tx.saveReceipt(receipt);
+            return receipt;
+          });
+          })();
+          integrationCommands.set(key, { digest, promise: work });
+          try { return await work; } finally { integrationCommands.delete(key); }
+        }
         if (envelope.operation === 'execution.batch.finalize' || envelope.operation === 'phase.delivery.approve' || envelope.operation === 'execution.batch.repair.authorize') {
           const digest = computeCommandRequestDigest(envelope);
           if (batchDelivery === undefined) {
@@ -1173,6 +1206,18 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         // 模型 I/O，仅对新命令执行）；短写事务内重核并原子提交 Batch/Run/
         // planning Task/上下文/派发意图/事件/回执。
         let planningStartPrepared: PreparedPlanningStart | undefined;
+        let refreshedFeaturePlan: unknown;
+        if (envelope.operation === FEATURE_PLAN_REVISE_OPERATION && existing === undefined && envelope.payload.managedDocuments) {
+          if (!options.refreshFeatureDocuments) throw new PublicError('unsupported', FEATURE_PLAN_REVISE_OPERATION);
+          store.transact('feature.plan.revise.documents.guard', tx => {
+            const feature = tx.getFeaturePlan(envelope.scope.projectId, envelope.payload.featureId).feature;
+            if (feature.status !== 'draft' || feature.revision !== envelope.expectedRevision
+              || featurePlanReviseGuards?.activeExecutionInputs({ projectId: envelope.scope.projectId, featureId: feature.id }).active) {
+              throw new PublicError('conflict', FEATURE_PLAN_REVISE_OPERATION);
+            }
+          });
+          refreshedFeaturePlan = await options.refreshFeatureDocuments(principal, envelope.scope.projectId, envelope.payload.featureId, envelope.payload.plan);
+        }
         if (envelope.operation === FEATURE_PLAN_IMPORT_OPERATION && existing === undefined && envelope.payload.documents) {
           if (!options.prepareFeatureDocuments) throw new PublicError('unsupported', FEATURE_PLAN_IMPORT_OPERATION);
           await options.prepareFeatureDocuments(principal, envelope.scope.projectId, envelope.payload.documents);
@@ -1598,7 +1643,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
                 issuedAt: envelope.issuedAt,
                 completedAt: new Date(now).toISOString(),
               },
-              envelope,
+              refreshedFeaturePlan === undefined ? envelope : { ...envelope, payload: { ...envelope.payload, plan: refreshedFeaturePlan } },
               transaction,
               featurePlanReviseGuards,
             );

@@ -413,6 +413,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
         const runKey = key(ref.projectId, ref.runId);
         if (processed.has(runKey)) continue;
         processed.add(runKey);
+        if (options.shouldScheduleRun?.(options.store.readRun(ref.projectId, ref.runId)) === false) continue;
         refs.push(ref);
       }
       // `hasMore` 必须同时具备稳定游标；否则不重复读取同一页。
@@ -492,6 +493,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     },
     scan,
     start(): void { if (started || closed) return; started = true; scheduleTimer(); },
+    startPlanning(): void { if (started || closed) return; started = true; scheduleTimer(); },
     close(): Promise<void> {
       if (closePromise !== null) return closePromise;
       closed = true;

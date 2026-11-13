@@ -10,6 +10,7 @@ import { StorageError } from '../../../packages/core/src/ports/errors.ts';
 import type { IntegrationPlanInput, IntegrationResult } from '../../../packages/core/src/ports/integration-plan.ts';
 import { evaluateFeatureDag } from '../../../packages/core/src/ports/feature-dag.ts';
 import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
+import { readFeatureDagIntegrationEvidenceInView } from '../../../packages/core/src/adapters/sqlite/feature-dag-integration-projection.ts';
 
 const T0 = 1_700_100_000_000;
 const SHA_A = 'a'.repeat(40);
@@ -107,6 +108,27 @@ function passPlan(box: Box, options: Parameters<typeof planInput>[0], at: number
 }
 
 describe('P07 DAG F-004 SQLite Feature DAG integration evidence projection', () => {
+  it('retains cancelled integration history but excludes it from fresh execution authorization', async () => {
+    const box = openBox();
+    try {
+      await seed(box, { edges: [['feature-c', 'feature-a'], ['feature-c', 'feature-b']] });
+      const atomic = createSqliteAtomicCommandStore(box.session, { nowUtcMs: () => T0 });
+      const created = atomic.transact('blocked-history', tx => tx.createIntegrationPlan(planInput({ successor: 'feature-c', deliveryA: null })));
+      expect(created.status).toBe('blocked');
+      const input = { projectId: 'project-a', phaseId: 'phase-a', operation: 'test-preview',
+        featureIds: new Set(['feature-a', 'feature-b', 'feature-c']),
+        edges: [{ featureId: 'feature-c', dependsOnId: 'feature-a' }, { featureId: 'feature-c', dependsOnId: 'feature-b' }] };
+      const read = (excludeCancelledBatches = false) => box.session.transactWrite('test-read', db =>
+        [...readFeatureDagIntegrationEvidenceInView(db, { ...input, excludeCancelledBatches }).edgeEvidence.values()]);
+      expect(read(true).every(e => e?.status === 'blocked')).toBe(true);
+      box.session.database.prepare("UPDATE execution_batches SET status='cancelled' WHERE id='batch-a'").run();
+      expect(read().every(e => e?.integrationId === created.integrationId && e.status === 'blocked')).toBe(true);
+      expect(read(true)).toEqual([null, null]);
+    } finally {
+      box.session.close();
+      box.sandbox.cleanup();
+    }
+  });
   it('[case:feature-dag-store-passed-evidence] projects fixed evidence from the authoritative plan in one read view', async () => {
     const box = openBox();
     try {

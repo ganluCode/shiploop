@@ -58,7 +58,7 @@ export interface GitIntegrationReconciliationDependencies {
   readonly atomic: AtomicCommandStore;
   readonly reader: GitIntegrationRecoveryReader;
   readonly journal: import('./git-integration-journal.js').GitIntegrationJournal;
-  readonly readAuthorization: (request: GitIntegrationReconciliationRequest) => GitIntegrationRecoveryAuthorization;
+  readonly readAuthorization: (request: GitIntegrationReconciliationRequest, transaction?: CommandTransaction) => GitIntegrationRecoveryAuthorization;
   readonly verifyWriterStopped: (authorization: GitIntegrationRecoveryAuthorization) => Promise<boolean>;
   readonly nowUtcMs?: () => number;
 }

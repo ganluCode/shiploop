@@ -79,6 +79,7 @@ import {
   FEATURE_DELIVERY_ROUTE_SUFFIX,
   FEATURE_REPORT_ROUTE_SUFFIX,
   MAX_FEATURE_REPORT_RESPONSE_BYTES,
+  MAX_PROJECT_OBSERVATION_RESPONSE_BYTES,
   FEATURES_ROUTE,
   FEATURES_ROUTE_PREFIX,
   GIT_OPERATIONS_ROUTE,
@@ -2024,7 +2025,9 @@ async function handleQuery(input: ApplicationRequestInput): Promise<void> {
     operation === 'knowledge.read' ? MAX_KNOWLEDGE_READ_RESPONSE_BYTES
       : operation === 'knowledge.search' || operation === 'memory.search' ? MAX_KNOWLEDGE_SEARCH_RESPONSE_BYTES
       : operation === 'execution.session.evidence.get' || operation === 'execution.recording.body.get' ? MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES
-      : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES : MAX_APP_BODY_BYTES, operation);
+      : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES
+      : operation === 'snapshot.get' || operation === 'execution.batch.delivery.get' || operation === 'execution.batch.control.get' ? MAX_PROJECT_OBSERVATION_RESPONSE_BYTES
+      : MAX_APP_BODY_BYTES, operation);
 }
 
 /**

@@ -1086,7 +1086,7 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
     command: 'feature',
     commandId: 'feature.revise',
     valueFlags: ['--project', '--revision', '--input', '--command-id'],
-    boolFlags: [],
+    boolFlags: ['--refresh-documents'],
     repeatableFlags: [],
     minPositionals: 1,
     maxPositionals: 1,
@@ -3105,6 +3105,7 @@ export interface ParsedFeatureRevise {
   readonly featureId: string;
   readonly revision: number;
   readonly inputFile: string;
+  readonly refreshDocuments?: true;
   readonly explicitCommandId?: string;
 }
 
@@ -6038,6 +6039,7 @@ function buildPlanEntity(
         featureId: requirePlanId(scan.positionals[0] as string, state, 'featureId'),
         revision: requireRevision(scan, state),
         inputFile: requireInputFile(scan, state),
+        ...(scan.bools.has('--refresh-documents') ? { refreshDocuments: true as const } : {}),
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
       };
     }

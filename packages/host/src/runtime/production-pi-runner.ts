@@ -21,6 +21,7 @@ import { getRuntimePromptTemplates } from './prompt-templates.js';
 import { productionGitAgentRequest } from './pi-git-agent-adapter.js';
 import { createProjectDocumentTool, parseProjectDocumentSnapshot } from './production-project-documents.js';
 import {createRequiredInputTools} from './production-required-inputs.js';
+import { productionThinkingOptions } from './production-pi-thinking.js';
 
 export { productionFilePath } from './production-pi-tools.js';
 
@@ -151,7 +152,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
             budgetFailure('production_repair_token_budget', { inputBytes, estimatedTokens, chargedTokens, tokenLimit: repairLimits.tokenLimit });
           }
         }
-        const response = stream(actual, messages, { ...options, maxTokens: actual.maxTokens, maxRetries: 0, apiKey: undefined,
+        const response = stream(actual, messages, { ...productionThinkingOptions(options, bootstrap.config.execution?.thinkingLevel), maxTokens: actual.maxTokens, maxRetries: 0, apiKey: undefined,
           ...(provider.id === 'openai-codex' ? { transport: 'sse' as const } : {}),
           fetch: async (url, init) => {
             if (signal?.aborted || Date.now() >= deadline) throw new Error('production_request_cancelled');
@@ -191,8 +192,9 @@ export async function runProductionPiRunner(path: string): Promise<void> {
             ...(bootstrap.projectSkills?.skills.length ? ['runtime/project-skill.md'] : []),
             ...(documents ? ['runtime/project-documents.md', 'runtime/tools/read_project_document.md'] : [])]) }),
         execution: JSON.stringify({ ...bootstrap.config.execution,
-          requestedThinkingLevel: bootstrap.config.execution?.thinkingLevel ?? 'off',
-          resolvedThinkingLevel: clampThinkingLevel(model, bootstrap.config.execution?.thinkingLevel ?? 'off') }),
+          requestedThinkingLevel: bootstrap.config.execution?.thinkingLevel ?? null,
+          resolvedThinkingLevel: bootstrap.config.execution?.thinkingLevel === undefined ? null
+            : clampThinkingLevel(model, bootstrap.config.execution.thinkingLevel) }),
       })];
       if (documents) projectContext.push(templates.render('runtime/project-documents.md', {
         index: JSON.stringify({ featureId: request.featureId, featureMapped: documents.featureMapped,

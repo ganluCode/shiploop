@@ -15,6 +15,8 @@ ShipLoop owns project, Phase, Feature, Task, execution, acceptance, Git, evidenc
 - accepted is submission, not completion. passed, completed, delivered, owner approval and Phase acceptance are distinct facts.
 - Verify structured results/evidence; model text saying "done" is not business truth.
 - Follow the global locale (default en-US; also zh-CN) for explanations/replies. Preserve commands, IDs, enum values and quoted user/source content. Honor an explicit deliverable language.
+- Create new PRDs, designs and Phase planning documents directly in the unified managed workingDirectory returned by project documents, outside the source repository and Feature worktrees. Commands may run from any directory using the project ID. Do not manually create worktrees/development branches or switch branches for these documents.
+- Feature creation freezes branch-name metadata, not the dependency baseline. Define and verify the DAG first; Core prepares development branches/worktrees from verified predecessor delivery SHAs during authorized execution. Never infer the base from numbering, the current branch or a manual candidate.
 
 ## Variables and Workflow
 
@@ -66,6 +68,7 @@ shiploop execution result-diagnostics --project "$PROJECT_ID" --run "$RUN_ID" --
 
 ## Read on Demand
 
+- [UI design](../shiploop-design-ui/SKILL.md): overall layout before detail, visual targets, interaction states, tokens and assets in managed documents; image/Figma links are not automatically bound Runtime inputs.
 - [Feature planning](../shiploop-plan-feature/SKILL.md): use the current Harness, real DAG and shared-file ownership; do not start extra models.
 - [Configuration files](references/configuration-files.md): create a YAML template and confirm routing/fallbacks before syncing/watching.
 - [Documentation](references/documentation.md): conventions and PRD/design templates.

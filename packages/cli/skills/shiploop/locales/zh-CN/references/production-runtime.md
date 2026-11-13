@@ -9,7 +9,7 @@ Host 停机与业务恢复分别核验：进程停止、记录收尾及失败证
 | piAgent | transient_retry_attempts、transient_retry_backoff_base_seconds | 10 次连续重试，基数 1 秒，等待 2/3/4…秒最多 60 秒；完整响应成功重置连续计数，累计故障保留 |
 | piAgent | fallback_on_connection_exhausted、fallback_on_server_exhausted、fallback_on_authentication | 默认 true，仍要求已批准 fallbacks、停止与录制完整、预算充足；Task 显式 fallbackPolicy 优先 |
 | piExecution | maxRequests | 默认 256 请求；模型输入输出完全沿用 Pi Provider/Model 配置，ShipLoop 不额外截断；旧 maxInputBytes/maxOutputTokens 字段兼容读取但忽略 |
-| piExecution | thinkingLevel、commandTimeoutMs、codemode | 默认 off、600000 毫秒、true；high 模型档与思考档独立 |
+| piExecution | thinkingLevel、commandTimeoutMs、codemode | 思考档未配置时不发送思考参数，由 Provider 决定；显式 off 表示请求关闭思考；其余默认 600000 毫秒、true；high 模型档与思考档独立 |
 | featureAutoFix | enabled、strategy、maxRepairs、maxTokenTotal、timeoutMs、maxTurns | 默认关闭；strategy 缺省选 high、次数缺省 3；三个预算字段可省略，省略表示不增加 Feature 专属限制，仍受父 Batch/Host/模型约束 |
 | deliveryPolicy | auto_push、push_remote | 默认 false、origin；正式 commit 还需 commitMode: task_and_feature 及 confirmed gitIdentity |
 | workspaceCleanup | enabled | 默认关闭；开启后成功验收、交付且 Feature push 已确认才尝试安全清理，保留本地和远端分支 |

@@ -5,6 +5,42 @@ import { describe, expect, it } from 'vitest';
 import { syncShiploopSkills } from '../../../packages/cli/src/shiploop-skills.ts';
 
 describe('ShipLoop official Skills sync', () => {
+  it('deploys and refreshes localized UI design resources in both Harness directories', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'shiploop-ui-skills-')));
+    const files = ['SKILL.md', 'design-template.md', 'tokens.json'];
+    try {
+      for (const locale of ['en-US','zh-CN'] as const) {
+        const result = syncShiploopSkills(root,locale);
+        for (const file of files) {
+          expect(result.files).toContain(`shiploop-design-ui/${file}`);
+          const source=readFileSync(new URL(`../../../packages/cli/skills/shiploop-design-ui/locales/${locale}/${file}`,import.meta.url),'utf8');
+          for (const harness of ['.agents','.claude']) {
+            expect(readFileSync(join(root,harness,'skills/shiploop-design-ui',file),'utf8')).toBe(source);
+          }
+        }
+        const tokens=JSON.parse(readFileSync(join(root,'.agents/skills/shiploop-design-ui/tokens.json'),'utf8'));
+        expect(tokens).toMatchObject({schemaVersion:1,status:'draft',modes:{light:expect.any(Object),dark:expect.any(Object)}});
+        writeFileSync(join(root,'.agents/skills/shiploop-design-ui/design-template.md'),'stale');
+      }
+    } finally { rmSync(root,{recursive:true,force:true}); }
+  });
+
+  it('preflights the UI Skill before replacing other official bundles', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'shiploop-ui-link-')));
+    try {
+      const existing=join(root,'.agents/skills/shiploop');
+      mkdirSync(existing,{recursive:true});
+      writeFileSync(join(existing,'SKILL.md'),'preserve');
+      const external=join(root,'external');
+      mkdirSync(external);
+      mkdirSync(join(root,'.claude/skills'),{recursive:true});
+      symlinkSync(external,join(root,'.claude/skills/shiploop-design-ui'));
+      expect(()=>syncShiploopSkills(root)).toThrow('shiploop_skills_target_symlink');
+      expect(readFileSync(join(existing,'SKILL.md'),'utf8')).toBe('preserve');
+      expect(existsSync(join(external,'SKILL.md'))).toBe(false);
+    } finally { rmSync(root,{recursive:true,force:true}); }
+  });
+
   it('defaults to English and switches only managed bundles to Chinese on explicit resync', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'shiploop-locale-skills-')));
     try {

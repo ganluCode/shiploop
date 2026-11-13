@@ -25,11 +25,13 @@ shiploop project init "$REPO" \
 ```text
 .agents/skills/shiploop/
 .agents/skills/shiploop-plan-feature/
+.agents/skills/shiploop-design-ui/
 .claude/skills/shiploop/
 .claude/skills/shiploop-plan-feature/
+.claude/skills/shiploop-design-ui/
 ```
 
-重复执行会覆盖两种 Harness 下这两个官方 Skill 的专用目录，但保留用户其他 Skill。
+重复执行会覆盖两种 Harness 下这三个官方 Skill 的专用目录，但保留用户其他 Skill。
 同步按全局 `locale` 选择中英资源，缺省英文；更改全局语言不会自动改写已有项目，需重新 `init --confirm`。
 `shiploop-plan-feature` 供当前 Harness 模型规划并发友好的 Feature/PRD/DAG，不自动启动额外模型或编码。
 

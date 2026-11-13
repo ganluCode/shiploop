@@ -10,6 +10,13 @@ description: 使用当前 Harness 的模型，按项目需求规划或调整 Shi
 由当前对话模型完成规划，不另开模型请求或子 Agent。Feature 是可独立交付和验收的结果，
 Task 才是 Feature 内部实现步骤。先用当前仓库和正式状态核对事实，再写规划，避免重复工作。
 
+## 文档位置与工作区
+
+- 先查询 `project documents`，新 PRD、Phase 范围和设计直接创建到返回的统一受管文档目录 `workingDirectory`，不创建到源码仓库或 Feature worktree。命令可从任意目录执行，当前 shell 目录不是文档输出位置。
+- 只编写文档或规划时，不手工创建 worktree、开发分支或切换项目分支。通用 Skill 的“先建隔离 worktree”步骤不适用于本流程；保留已有分支和未提交修改。
+- DAG 未确定时不得预建编码工作区或猜测分支起点。创建 Feature 只冻结规范分支名；完整依赖图经正式接口保存并核对后，获准执行时由 Core 从固定交付/集成 SHA 准备代码工作区。
+- Planner 的受管 detached 代码快照由 Core 创建，不是文档目录，也不授权会话自行创建 Feature worktree。
+
 ## 读取与范围
 
 1. 读取项目 AGENTS.md；用 `shiploop project documents --project <id> --json` 查询独立于 Git 分支的受管文档目录，
@@ -36,6 +43,8 @@ Task 才是 Feature 内部实现步骤。先用当前仓库和正式状态核对
 - 并发数是运行上限，不是规划必须填满的数量。DAG、资源锁、批准和集成状态共同决定实际并发。
 
 ## 输出
+
+涉及 UI 布局、视觉稿或交互时，使用 [UI 设计 Skill](../shiploop-design-ui/SKILL.md) 准备可审阅目标与编码交接，不用技术设计替代视觉设计，也不声称未接入图片已被 Runtime 读取。
 
 按 [规划表模板](feature-map.md) 写 Phase 范围与 Feature 表，每项包含：
 目标和非目标、交付物、输入/输出契约、主要修改目录、共享文件所有者、真实前置依赖、

@@ -62,6 +62,26 @@ it('[case:integration-node-exec-evidence] executes confirmed checks, confirms la
   }));
 });
 
+it.each([false, true])('matches each check report to its own target (wrong target: %s)', async wrongTarget => {
+  const f = fixture();
+  f.start.mockImplementation(async (request, confirm) => {
+    await confirm(f.handle.identity);
+    const key = !wrongTarget && request.argv[1] === 'build.mjs' ? 'build' : 'tests';
+    return { ...f.handle, output: (async function* () {
+      yield { stream: 'stdout', bytes: Buffer.from('SHIPLOOP_NODE_CHECK_RESULT=' + JSON.stringify({
+        schemaVersion: 1, protocol: 'shiploop.node-check', collected: true, testCount: 1, targets: [key],
+      }) + '\n') };
+    })() };
+  });
+  const input = { ...f.input, targets: ['tests', 'build'], plan: { ...f.input.plan,
+    selectedCheckKeys: ['tests', 'build'], selectedChecks: [...f.input.plan.selectedChecks,
+      { ...f.input.plan.selectedChecks[0]!, checkKey: 'build', argv: ['node', 'build.mjs'] }] } };
+  expect(await createNodeIntegrationVerificationExecutor(f.deps).start(input)).toMatchObject({
+    status: wrongTarget ? 'inconclusive' : 'passed', stopped: true,
+  });
+  expect(f.start).toHaveBeenCalledTimes(2);
+});
+
 it('[case:integration-node-exec-fences] refuses revoked authorization, expired budget, changed Git and incomplete coverage before checks', async () => {
   for (const mode of ['authority', 'deadline', 'head', 'coverage']) {
     const f = fixture();

@@ -96,11 +96,11 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
   };
   const metricEvent = kind === 'task_terminal' || kind === 'task_delivered' || kind === 'run_ended';
   if (kind === 'task_started') {
-    fields['难度'] = summary.complexity ?? t('未知');
+    if (summary.taskKind !== 'planning') fields['难度'] = summary.complexity ?? t('未知');
     fields['执行模型'] = Array.isArray(summary.models) && summary.models.length ? summary.models.join('; ') : t('未知');
   }
   if (metricEvent) {
-    fields['难度'] = summary.complexity ?? t('未知');
+    if (summary.taskKind !== 'planning') fields['难度'] = summary.complexity ?? t('未知');
     fields['执行模型'] = Array.isArray(summary.models) && summary.models.length
       ? summary.models.filter(model => typeof model === 'string').join('; ')
       : summary.model === undefined ? t('未知')

@@ -240,6 +240,18 @@ export function createGitCommitDriver(options: {
         if (result.reason !== null || (result.exitCode !== 0 && result.exitCode !== 1)) invalid();
         return result.exitCode === 0;
       },
+      async mergeBase(left, right) {
+        if (!oid(left) || !oid(right)) invalid();
+        const result = await run(['merge-base', left, right], undefined, undefined, true);
+        if (result.reason !== null || (result.exitCode !== 0 && result.exitCode !== 1)) invalid();
+        if (result.exitCode === 1) return null;
+        const value = decode(result.output).trim();
+        if (!oid(value)) invalid();
+        return value;
+      },
+      async unmergedPaths() {
+        return (await output(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+      },
       async commit(message, identity) {
         const result = await run(['commit', '--no-gpg-sign', '--cleanup=verbatim', '--file=-'], Buffer.from(message), identity, true);
         return { exitCode: result.exitCode, durationMs: result.durationMs, reason: result.reason };

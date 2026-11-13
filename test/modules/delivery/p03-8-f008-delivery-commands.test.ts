@@ -80,6 +80,25 @@ async function fixture() {
 }
 
 describe('F-008 Feature delivery commands', () => {
+  it('authorizes digest-bound manual integration resolution once and replays its receipt', async () => {
+    const box = await openBudgetFixture(); boxes.push(box);
+    const ids = await box.start();
+    const input = { ...envelope(box.projectId, box.featureId, ids.runId, ids.batchId, 'a'.repeat(64), 'git.operation.start'),
+      payload: { featureId: box.featureId, runId: ids.runId, batchId: ids.batchId, operationId: 'a'.repeat(64),
+        inputDigest: CODE, resolution: { expectedHead: 'b'.repeat(40), files: [{ path: 'src/conflict.ts', contentHash: CODE }] } } };
+    const resolve = vi.fn(async () => ({ outcome: 'resolved', runtimeCalled: false }));
+    const service = createCommandService({ atomicStore: box.atomic, nowUtcMs: () => NOW, integrationResolution: resolve });
+    const [first, second] = await Promise.all([service.submit(box.owner, input), service.submit(box.owner, input)]);
+    expect(first.status).toBe('completed');
+    expect(second).toMatchObject({ status: 'completed', replayed: true });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect((await service.submit(box.owner, input)).replayed).toBe(true);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    for (const path of ['../unsafe', '/tmp/unsafe', '.git/index', 'src/../unsafe']) {
+      expect(() => validateCommandEnvelope({ ...input, payload: { ...input.payload,
+        resolution: { ...input.payload.resolution, files: [{ path, contentHash: CODE }] } } })).toThrow();
+    }
+  });
   it.each(operations)('%s uses the existing v5 envelope and rejects absent trusted dependencies', async operation => {
     const box = await openBudgetFixture(); boxes.push(box);
     const ids = await box.start();

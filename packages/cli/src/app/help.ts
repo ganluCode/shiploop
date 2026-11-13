@@ -819,6 +819,7 @@ const FEATURE_GET_HELP = [
 
 const FEATURE_REVISE_HELP = [
   'usage: shiploop feature revise <featureId> --project <id> --revision <int>',
+  '                                      [--refresh-documents] 重新固定本 Feature 已绑定的受管文档，替换旧需求引用；需重新批准',
   '                                      --input <file> [--command-id <uuid>]',
   '                                      [--data-root <abs>] [--json]',
   '',

@@ -123,7 +123,7 @@ function assertCandidate(
   return { operation, sourcePlan, sourcePlanId, observation };
 }
 
-function validateExecutionResult(value: IntegrationVerificationExecutionResult, candidate: Candidate): void {
+export function validateExecutionResult(value: IntegrationVerificationExecutionResult, candidate: Candidate): void {
   const oid = (candidate: unknown): candidate is string => typeof candidate === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(candidate);
   if (!value || !(INTEGRATION_VERIFICATION_STATUSES as readonly string[]).includes(value.status)
     || value.stopped !== true || !oid(value.commitSha) || !oid(value.treeSha)
@@ -143,7 +143,7 @@ function validateExecutionResult(value: IntegrationVerificationExecutionResult, 
   }
 }
 
-function oldIntegrationResult(
+export function oldIntegrationResult(
   candidate: Candidate,
   result: IntegrationVerificationExecutionResult,
 ): IntegrationResult {

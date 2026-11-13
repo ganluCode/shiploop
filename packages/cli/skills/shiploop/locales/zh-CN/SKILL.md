@@ -20,6 +20,8 @@ description: 当需要初始化 ShipLoop 项目、编写 PRD 或设计文档、�
 - `accepted` 只表示命令已提交，不表示执行完成。
 - `passed`、`completed`、`delivered`、人工批准和 Phase 通过是不同状态，不能互相推断。
 - 不要把模型输出或日志中的“完成”当成业务事实，必须查询结构化结果和证据。
+- 新 PRD、设计和 Phase 规划文档直接创建到 `project documents` 返回的统一受管文档目录 `workingDirectory`，不创建到源码仓库或 Feature worktree。命令可从任意目录执行，通过项目 ID 定位。禁止为编写这些文档手工创建 worktree、开发分支或切换分支。
+- 创建 Feature 只冻结分支名元数据，不确定依赖基线。先维护并核对 DAG，获准执行后由 Core 按前置交付 SHA 准备开发分支/worktree；不得按编号、当前分支或手工候选猜测起点。
 
 ## 常用变量
 
@@ -76,6 +78,8 @@ shiploop execution result-diagnostics --project "$PROJECT_ID" --run "$RUN_ID" --
 ```
 
 ## 按需读取
+
+- UI 布局、视觉稿、交互状态、tokens 和资产交接：使用 [UI 设计 Skill](../shiploop-design-ui/SKILL.md)，先整体后细化，保存到统一受管目录；不把图片/Figma 链接当作已绑定 Runtime 输入。
 
 - 拆分 Phase/Feature、编写 PRD 或优化并发边界：使用 [Feature 规划 Skill](../shiploop-plan-feature/SKILL.md)，由当前 Harness 模型规划，不自动启动额外模型。先核对已有计划，保留真实依赖和共享文件所有权。
 

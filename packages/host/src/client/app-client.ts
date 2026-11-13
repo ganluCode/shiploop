@@ -137,6 +137,7 @@ import {
   FEATURE_DELIVERY_ROUTE_SUFFIX,
   FEATURE_REPORT_ROUTE_SUFFIX,
   MAX_FEATURE_REPORT_RESPONSE_BYTES,
+  MAX_PROJECT_OBSERVATION_RESPONSE_BYTES,
   FEATURES_ROUTE,
   FEATURES_ROUTE_PREFIX,
   GIT_OPERATIONS_ROUTE,
@@ -425,6 +426,7 @@ export interface ReviseFeaturePlanInput {
   readonly featureId: string;
   readonly expectedRevision: number;
   readonly plan: unknown;
+  readonly managedDocuments?: true;
   readonly commandId?: string;
 }
 
@@ -1723,7 +1725,7 @@ function validateSnapshotScope(operation: HostOperation, scope: SettingsScope): 
 const CREATE_PHASE_INPUT_KEYS = ['projectId', 'id', 'title', 'description', 'labels', 'commandId'] as const;
 const IMPORT_PLAN_INPUT_KEYS = ['projectId', 'phaseId', 'expectedRevision', 'plan', 'commandId', 'documents'] as const;
 const UPDATE_PLAN_LABELS_INPUT_KEYS = ['projectId', 'entityType', 'id', 'expectedRevision', 'labels', 'commandId'] as const;
-const REVISE_PLAN_INPUT_KEYS = ['projectId', 'featureId', 'expectedRevision', 'plan', 'commandId'] as const;
+const REVISE_PLAN_INPUT_KEYS = ['projectId', 'featureId', 'expectedRevision', 'plan', 'commandId', 'managedDocuments'] as const;
 const PLAN_LIST_INPUT_KEYS = ['limit', 'cursor'] as const;
 // P03-2 / F-007：决策/策略编辑/输入准备输入键（严格未知键拒绝；身份字段
 //（decisionActor/principalId 等）不能经请求输入，命令信封 payload 面冻结）。
@@ -2332,7 +2334,9 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       maxResponseBytes: operation === 'knowledge.read' ? MAX_KNOWLEDGE_READ_RESPONSE_BYTES
         : operation === 'knowledge.search' || operation === 'memory.search' ? MAX_KNOWLEDGE_SEARCH_RESPONSE_BYTES
         : operation === 'execution.session.evidence.get' || operation === 'execution.recording.body.get' ? MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES
-        : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES : MAX_APP_BODY_BYTES,
+        : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES
+        : operation === 'snapshot.get' || operation === 'execution.batch.delivery.get' || operation === 'execution.batch.control.get' ? MAX_PROJECT_OBSERVATION_RESPONSE_BYTES
+        : MAX_APP_BODY_BYTES,
     });
     if (response.statusCode !== 200) {
       throw mapErrorResponse(response.statusCode, response.json, operation);
@@ -3721,7 +3725,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
           operation: 'feature.plan.revise',
           scope: { kind: 'project', projectId },
           expectedRevision,
-          payload: { featureId, plan: object.plan },
+          payload: { featureId, plan: object.plan, ...(object.managedDocuments === undefined ? {} : { managedDocuments: object.managedDocuments }) },
         },
         options,
       );

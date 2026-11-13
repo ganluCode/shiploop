@@ -65,6 +65,9 @@ export interface GitCommitDriverSession {
   facts(): Promise<GitCommitFacts>;
   /** P03-9 / F-006 read-only ancestry check; no ref, index or working-tree mutation. */
   isAncestor(ancestor: string, descendant: string): Promise<boolean>;
+  /** Read-only shared lineage proof for independently advanced integration inputs. */
+  mergeBase?(left: string, right: string): Promise<string | null>;
+  unmergedPaths?(): Promise<readonly string[]>;
   stagedPaths(): Promise<readonly string[]>;
   unstagedPaths(): Promise<readonly string[]>;
   stage(paths: readonly string[]): Promise<void>;

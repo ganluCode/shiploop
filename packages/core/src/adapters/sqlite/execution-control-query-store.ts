@@ -15,6 +15,7 @@
  * - import 本模块无副作用，会话生命周期由调用方管理。
  */
 import { StorageError } from '../../ports/errors.js';
+import { createSqliteDispatchRecovery } from './dispatch-recovery.js';
 import { validateStableId } from '../../ports/validation.js';
 import type { ValidationContext } from '../../ports/validation.js';
 import type { AttemptRow } from './attempt-store.js';
@@ -431,6 +432,7 @@ export function createSqliteExecutionControlQueryStore(
     }
     return {
       phase,
+      dispatchOccupied: createSqliteDispatchRecovery(session).resumeBlocked(runId, Date.now()),
       interruptedAttempts: interrupted,
       interruptedTruncated,
       activeAttempts: active,
@@ -483,6 +485,7 @@ export function createSqliteExecutionControlQueryStore(
         const scanned = listRunAttempts(projectId, runId, operation, EXECUTION_CONTROL_ATTEMPTS_MAX);
         return {
           run: runRecord,
+          dispatchOccupied: createSqliteDispatchRecovery(session).resumeBlocked(runId, Date.now()),
           batch,
           attempts: scanned.attempts,
           attemptsTruncated: scanned.truncated,
@@ -538,6 +541,7 @@ export function createSqliteExecutionControlQueryStore(
         });
         return {
           batch: batchRecord,
+          dispatchOccupied: runs.some(run => createSqliteDispatchRecovery(session).resumeBlocked(run.id, Date.now())),
           runs,
           runsTruncated,
           attempts,

@@ -260,7 +260,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
       if (!row) return null;
       const { phase: _phase, evidenceRef: _ref, ...evidence } = JSON.parse(row.payload) as WorkStartupRecoveryEvidence & { phase: string; evidenceRef: string | null };
       const { schemaVersion: _schema, kind: _kind, stopConfirmed: _stopped, observedAtUtcMs: _at,
-        workspaceReconciled: _workspace, observationRevision: _revision, observationKind: _observationKind,
+        workspaceReconciled: _workspace, stopEvidenceRef: _stopRef, observationRevision: _revision, observationKind: _observationKind,
         previousObservationAtUtcMs: _previousObservationAt, gaps, ...identity } = evidence;
       const { gaps: currentGaps, ...currentIdentity } = target;
       if (!isDeepStrictEqual(identity, currentIdentity) || currentGaps.some(gap => !gaps.includes(gap))) {
@@ -286,6 +286,12 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
         const fenced = findEvent('fenced', row.id);
         if (!fenced) throw new TypeError('Recovery fence is missing');
         const fencedPayload = JSON.parse(fenced.payload) as WorkStartupRecoveryTarget & { processIdentity: unknown; gaps: unknown };
+        const priorRow = findLatestObservation(row.id);
+        const prior = priorRow ? JSON.parse(priorRow.payload) as WorkStartupRecoveryEvidence : null;
+        const reusedPlanningStop = evidence.stopConfirmed && evidence.stopEvidenceRef !== undefined
+          && prior?.stopConfirmed === true && prior.stopEvidenceRef === evidence.stopEvidenceRef
+          && db.prepare("SELECT s.id FROM sessions s JOIN attempts a ON a.id=s.attempt_id WHERE a.id=? AND s.status='stopped' AND s.result_ref=? AND json_extract(a.input_snapshot,'$.purpose')='planning'")
+            .get(row.id, evidence.stopEvidenceRef) !== undefined;
         if (fencedPayload.projectId !== evidence.projectId || fencedPayload.runId !== evidence.runId
           || fencedPayload.attemptId !== evidence.attemptId || fencedPayload.owner !== evidence.owner
           || fencedPayload.hostInstanceId !== evidence.hostInstanceId
@@ -293,7 +299,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           || fencedPayload.executionStage !== evidence.executionStage
           || !isDeeplyEqualProcessIdentity(fencedPayload.processIdentity, evidence.processIdentity)
           || !isDeepStrictEqual(fencedPayload.verificationProcesses, evidence.verificationProcesses)
-          || !Array.isArray(fencedPayload.gaps) || fencedPayload.gaps.some(gap => !evidence.gaps.includes(String(gap)))) {
+          || !Array.isArray(fencedPayload.gaps) || (!reusedPlanningStop && fencedPayload.gaps.some(gap => !evidence.gaps.includes(String(gap))))) {
           throw new TypeError('Recovery process identity changed');
         }
         if (evidenceRef !== null) {
@@ -316,12 +322,29 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
      * Attempt——终态现场由规划窗口诊断拥有，通用逐个核对不再改写。 */
     planningCompletionFinalized(attemptId: string): boolean {
       const row = db.prepare<[string], AttemptRow & { run_status?: string }>('SELECT a.* FROM attempts a WHERE a.id = ?').get(attemptId);
-      if (row === undefined || !['succeeded', 'failed', 'cancelled'].includes(row.status)) return false;
+      if (row === undefined || !['succeeded', 'failed', 'cancelled', 'interrupted'].includes(row.status)) return false;
       try {
         const snapshot = JSON.parse(row.input_snapshot) as { purpose?: unknown };
         if (snapshot?.purpose !== 'planning') return false;
       } catch { return false; }
       const run = db.prepare<[string], { status: string }>('SELECT status FROM runs WHERE id = ?').get(row.run_id);
+      if (row.status === 'interrupted') {
+        // A recovered old Attempt remains interrupted after a newer Attempt succeeds.
+        // Its verified stopped observation is audit history, not a new recovery owner.
+        if (run?.status !== 'succeeded') return false;
+        const observation = findLatestObservation(row.id);
+        if (!observation) return false;
+        const evidence = JSON.parse(observation.payload) as WorkStartupRecoveryEvidence;
+        if (!evidence.stopConfirmed || evidence.gaps.length || !evidence.stopEvidenceRef
+          || !db.prepare("SELECT id FROM sessions WHERE attempt_id=? AND status='stopped' AND result_ref=?").get(row.id, evidence.stopEvidenceRef)
+          || db.prepare("SELECT id FROM workspace_leases WHERE owner_id=? AND state IN ('held','quarantined') LIMIT 1").get(row.id)
+          || db.prepare("SELECT id FROM run_dispatch_claims WHERE run_id=? AND state<>'released' LIMIT 1").get(row.run_id)
+          || db.prepare("SELECT id FROM execution_slot_claims WHERE run_id=? AND state<>'released' LIMIT 1").get(row.run_id)) return false;
+        const link = dispatch.link(row);
+        if (link.gaps.length || link.claim && link.claim.state !== 'released') return false;
+        return db.prepare("SELECT id FROM attempts WHERE run_id=? AND number>(SELECT number FROM attempts WHERE id=?) AND status='succeeded' LIMIT 1")
+          .get(row.run_id, row.id) !== undefined;
+      }
       return run !== undefined && ['succeeded', 'failed', 'cancelled'].includes(run.status);
     },
     loadRunReceiptBacklogSources(projectId, targetKind, targetId) {

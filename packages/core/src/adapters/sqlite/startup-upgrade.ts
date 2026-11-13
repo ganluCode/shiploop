@@ -25,6 +25,11 @@ export function upgradeBackupFileLimit(artifactCount: number): number {
   // Include the database and one spare slot for the verifier's inclusive budget check.
   return Math.max(20_000, artifactCount + 2);
 }
+/** Upgrade snapshots include the whole retained database; ordinary backup defaults stay unchanged. */
+export function upgradeBackupLimits(artifactCount: number) {
+  return { maxFiles: upgradeBackupFileLimit(artifactCount), maxFileBytes: 1024 * 1024 * 1024,
+    maxBytes: 2 * 1024 * 1024 * 1024, timeoutMs: 600_000 };
+}
 function blocked(reason: string): never {
   throw new StorageError('busy', OPERATION, '升级前执行停止核验未通过', { details: { reason } });
 }
@@ -167,7 +172,7 @@ export async function openUpgradedSqliteStorage(options: SqliteStorageSessionOpt
       try {
         const count = table(session.database, 'artifacts')
           ? (session.database.prepare('SELECT count(*) AS count FROM artifacts').get() as { count: number }).count : 0;
-        const limits = { maxFiles: upgradeBackupFileLimit(count) };
+        const limits = upgradeBackupLimits(count);
         const service = createBackupPackageService({ session, dataRoot: options.dataRoot,
           backupRoot: join(options.dataRoot, 'backups'), files: createArtifactFileStore({ dataRoot: options.dataRoot }),
           preserveRecordingGapsForUpgrade: true,
@@ -184,7 +189,13 @@ export async function openUpgradedSqliteStorage(options: SqliteStorageSessionOpt
           && report.checks.some(check => check.name === 'recorder' && check.status === 'incomplete')
           && report.checks.every(check => check.status === 'available' || (check.name === 'recorder'
             && check.status === 'incomplete' && check.details?.reason === 'recorder_coverage_partial'));
-        if (report.status !== 'complete' && !gapOnly) throw new Error('upgrade_backup_verification_failed');
+        if (report.status !== 'complete' && !gapOnly) {
+          throw Object.assign(new Error('upgrade_backup_verification_failed'), { details: {
+            status: report.status, scannedFiles: report.scannedFiles, durationMs: report.durationMs,
+            checks: report.checks.filter(check => check.status !== 'available').slice(0, 20)
+              .map(check => ({ name: check.name, status: check.status, reason: check.details?.reason })),
+          } });
+        }
         // Recheck the entire census after asynchronous backup, still before migration writes.
         await assertUpgradeProcessesStopped(session.database, { probe: options.stopProbe, budgetMs: options.stopBudgetMs });
       } catch (cause) { throw new SqliteUpgradeError('backup', fromVersion, migrations.length, packagePath, null, cause); }

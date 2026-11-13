@@ -1904,6 +1904,7 @@ async function executePlanCommand(
           featureId: command.featureId,
           expectedRevision: command.revision,
           plan: inputs.planPayload,
+          ...(command.refreshDocuments ? { managedDocuments: true as const } : {}),
         },
         envelopeIdentityOptions(command.explicitCommandId, issuedAt),
       );

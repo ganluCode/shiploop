@@ -143,6 +143,9 @@ export interface SchedulerTimers {
 
 export interface WorkSchedulerOptions {
   readonly store: SchedulerStore;
+  /** Admission filter used during recovery: planning may be scanned while
+   * coding Runs remain fenced, but coding Runs must stay out of the scan. */
+  readonly shouldScheduleRun?: (run: RunRecord) => boolean;
   /** Reads the outer Feature DAG before any input/workspace preparation. */
   readonly featureDag?: { evaluate(projectId: string, phaseId: string): FeatureDagEvaluation };
   /** Returns the approved Feature capacity for this Run's Batch. Defaults to one. */

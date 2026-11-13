@@ -10,6 +10,10 @@ shiploop project documents --project "$PROJECT_ID" --json
 
 返回 workingDirectory，即 `<data-root>/projects/<projectId>/documents/working/`。在其中维护 UTF-8 Markdown：
 
+新 PRD/设计直接创建到此统一受管文档目录 workingDirectory，不创建到源码仓库或 Feature worktree，也不先写入 worktree 再导入。命令可从任意目录执行，使用项目/Phase ID 定位；当前 shell 目录不是文档输出位置。
+
+只编写文档或规划时，禁止手工执行 git worktree add、创建开发分支或切换项目分支；不因通用隔离工作流、DAG 尚未确定或计划将来开发而例外。保留仓库已有分支和未提交修改。下面 document write 的导入示例只用于已有外部文件，不是新文档的必经步骤。
+
 ```text
 README.md
 product/overview.md
@@ -33,11 +37,19 @@ shiploop planning start "$FEATURE_ID" --project "$PROJECT_ID" --json
 
 --design 可省略。路径相对 workingDirectory，必须真实存在。write 重复相同正文幂等；覆盖不同正文需 --expected-hash，避免误覆盖。正文不得包含账号密钥。CLI 自动查询 Phase/revision，Core 仍核验 CAS 和归属；Feature 创建不启动模型。
 
+Feature 创建时 Core 保存稳定分支名；实际依赖、基线和开发工作区仍由后续 DAG 与正式执行决定。先创建文档及 Feature、设置完整 DAG 并查询 phase graph，再进入获准的规划/执行流程。Planner 使用的 detached 代码快照由 Core 管理，不要手工创建、移动或当作 PRD 输出目录。
+
 Planner 自动读取关联 PRD/设计和实际存在的 README.md、product/overview.md、architecture/overview.md，固定正文、文档版本和哈希，构造需求制品引用并保存 SQLite。无需手动发布版本、填写 artifactId、维护映射 JSON 或准备 planning-request.json。文件未改复用文档版本；修改后新规划使用新版本，已运行任务使用原副本。不要编辑不可变制品或 SQLite。
 
 简化 planning start 默认单 Run、最多 3 Attempts/Runtime 启动、7 天、无 Token/费用上限；--budget 可自定义现有完整预算。高级 planning start --phase --revision --input JSON 仍受支持，不混用两套参数。保存 commandId；结果未知先查 receipt，不换 ID 盲发。显式 --command-id 可核对重放。
 
 Planner 经正式工具提交后自动保存候选；用 planning candidate 审阅、planning approve 批准后，正式 Task 元数据才生效。批准不自动授权编码。accepted、候选保存、模型说完成都不是交付通过。
+
+## UI 设计资料
+
+UI 视觉/交互设计使用 [UI 设计 Skill](../../shiploop-design-ui/SKILL.md)，与技术架构设计分开维护。Feature UI 资料放 `phases/p01/ui/f08/`，公共设计系统放 `ui/design-system/`，均相对 workingDirectory。design.md 是可绑定的 Markdown 交接；tokens.json、assets/ 和 prototype/ 为按需维护的资料。
+
+仅绑定 design.md 不会递归发布其中的 JSON、图片、原型或 Figma 链接；需要 Runtime 使用的布局、状态和关键 token 值必须包含在绑定 Markdown 中。视觉资产的版本、来源和实际读取能力单独记录，不能声称目录中全部文件已成为可读制品。
 
 ## 提示词与兼容
 

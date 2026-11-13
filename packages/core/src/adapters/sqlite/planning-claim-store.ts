@@ -262,7 +262,7 @@ export function createSqlitePlanningClaimStore(session: SqliteStorageSession, op
           if (!isDeepStrictEqual(required, supplied)) return notReady('required_inputs_changed');
 
           /* 8) 项目 Work 排他（held/quarantined 占用一律阻止；编码认领同语义）。 */
-          if (db.prepare('SELECT id FROM workspace_leases LIMIT 1').get()
+          if (db.prepare("SELECT id FROM workspace_leases WHERE state IN ('held', 'quarantined') LIMIT 1").get()
             || db.prepare('SELECT id FROM baseline_occupancy WHERE holder_operation_id IS NOT NULL LIMIT 1').get()) {
             fail('resource_busy');
           }

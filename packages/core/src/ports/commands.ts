@@ -820,6 +820,7 @@ export interface ValidatedPlanLabelsUpdatePayload {
 export interface ValidatedFeaturePlanRevisePayload {
   readonly featureId: string;
   readonly plan: unknown;
+  readonly managedDocuments?: true;
 }
 
 /**
@@ -889,6 +890,7 @@ export interface ValidatedFeatureDeliveryPayload {
 
 export interface ValidatedIntegrationStartPayload extends ValidatedFeatureDeliveryPayload {
   readonly inputDigest: string;
+  readonly resolution?: { readonly expectedHead: string; readonly files: readonly { readonly path: string; readonly contentHash: string }[]; readonly retryVerification?: true };
 }
 
 
@@ -1395,7 +1397,7 @@ const METADATA_PAYLOAD_KEYS = ['displayName', 'description', 'labels'] as const;
 const PHASE_CREATE_PAYLOAD_KEYS = ['id', 'title', 'description', 'labels'] as const;
 const FEATURE_PLAN_IMPORT_PAYLOAD_KEYS = ['phaseId', 'plan', 'documents'] as const;
 const PLAN_LABELS_UPDATE_PAYLOAD_KEYS = ['entityType', 'id', 'labels'] as const;
-const FEATURE_PLAN_REVISE_PAYLOAD_KEYS = ['featureId', 'plan'] as const;
+const FEATURE_PLAN_REVISE_PAYLOAD_KEYS = ['featureId', 'plan', 'managedDocuments'] as const;
 const TASK_STRATEGY_UPDATE_PAYLOAD_KEYS = ['taskId', 'executionConfig'] as const;
 const TASK_STRATEGY_REAPPLICATION_PAYLOAD_KEYS = [
   'confirmed', 'previewDigest', 'globalSettingsRevision', 'projectSettingsRevision',
@@ -1405,7 +1407,7 @@ const TASK_STRATEGY_REAPPLICATION_PAYLOAD_KEYS = [
 const TASK_APPROVAL_BLOCK_PAYLOAD_KEYS = ['taskId', 'planDigest', 'kind', 'description', 'responsibleParty', 'codeDigest', 'artifactRefs'] as const;
 const TASK_APPROVAL_DECISION_PAYLOAD_KEYS = ['taskId', 'itemId', 'planDigest', 'codeDigest', 'artifactRefs', 'reason'] as const;
 const TASK_VERIFICATION_CONTINUE_PAYLOAD_KEYS = ['taskId', 'attemptId', 'verificationBatchId', 'codeDigest', 'observationDigest'] as const;
-const INTEGRATION_START_PAYLOAD_KEYS = ['featureId', 'runId', 'batchId', 'operationId', 'inputDigest'] as const;
+const INTEGRATION_START_PAYLOAD_KEYS = ['featureId', 'runId', 'batchId', 'operationId', 'inputDigest', 'resolution'] as const;
 
 const FEATURE_PLAN_DECIDE_PAYLOAD_KEYS = ['featureId', 'planDigest', 'decision', 'reason'] as const;
 const EXECUTION_INPUT_PREPARE_PAYLOAD_KEYS = ['featureId', 'taskId', 'items', 'knowledge'] as const;
@@ -1650,6 +1652,9 @@ function validateFeaturePlanRevisePayload(
   // 权威来源是信封顶层（Feature 聚合 CAS）；planStatus/approval/status/
   // revision 等服务端决定字段一律不能经请求输入（payload 内出现即未知键）。
   exactKeys(operation, object, FEATURE_PLAN_REVISE_PAYLOAD_KEYS, 'payload.');
+  if (object.managedDocuments !== undefined && object.managedDocuments !== true) {
+    fail(operation, 'invalid_input', 'payload.managedDocuments', 'must be true when provided');
+  }
   if (!isPlainObjectPayload(object.plan)) {
     fail(operation, 'invalid_input', 'payload.plan', '必须是 JSON 对象', object.plan);
   }
@@ -1657,6 +1662,7 @@ function validateFeaturePlanRevisePayload(
     return {
       featureId: validateStableId(object.featureId, { operation }, 'payload.featureId'),
       plan: object.plan,
+      ...(object.managedDocuments === true ? { managedDocuments: true as const } : {}),
     };
   } catch (error) {
     if (isStorageError(error, 'validation')) {
@@ -2507,14 +2513,34 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
   if (operation === 'git.operation.start') {
     const payload = requireObject(operation, object.payload, 'payload');
     exactKeys(operation, payload, INTEGRATION_START_PAYLOAD_KEYS, 'payload.');
-    if (!isUuidV4(payload.operationId)) fail(operation, 'invalid_input', 'payload.operationId', '必须是 UUID v4');
+    if (!isUuidV4(payload.operationId) && !(typeof payload.operationId === 'string' && /^[a-f0-9]{64}$/.test(payload.operationId))) fail(operation, 'invalid_input', 'payload.operationId', '必须是 UUID v4 或集成摘要');
     if (typeof payload.inputDigest !== 'string' || !/^[0-9a-f]{64}$/.test(payload.inputDigest)) {
       fail(operation, 'invalid_input', 'payload.inputDigest', '必须是 64 位小写 SHA-256 摘要');
     }
     if (scope.kind !== 'project') fail(operation, 'invalid_input', 'scope.kind', 'scope mismatch');
+    let resolution: ValidatedIntegrationStartPayload['resolution'];
+    if (payload.resolution !== undefined) {
+      const value = requireObject(operation, payload.resolution, 'payload.resolution');
+      exactKeys(operation, value, ['expectedHead', 'files', 'retryVerification'], 'payload.resolution.');
+      if (typeof value.expectedHead !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.expectedHead)
+        || !Array.isArray(value.files) || (!value.files.length && value.retryVerification !== true) || value.files.length > 128
+        || value.retryVerification !== undefined && (value.retryVerification !== true || value.files.length !== 0)) fail(operation, 'invalid_input', 'payload.resolution', '非法修复身份');
+      const paths = new Set<string>();
+      const files = (value.files as unknown[]).map(raw => {
+        const file = requireObject(operation, raw, 'payload.resolution.files');
+        exactKeys(operation, file, ['path', 'contentHash'], 'payload.resolution.files.');
+        if (typeof file.path !== 'string' || file.path.length > 1024 || !file.path.length || file.path.startsWith('/')
+          || file.path.includes('\\') || file.path.split('/').some(part => !part || part === '.' || part === '..' || part === '.git')
+          || paths.has(file.path) || typeof file.contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(file.contentHash)) fail(operation, 'invalid_input', 'payload.resolution.files', '非法文件摘要');
+        paths.add(file.path as string);
+        return { path: file.path as string, contentHash: file.contentHash as string };
+      });
+      resolution = { expectedHead: value.expectedHead as string, files, ...(value.retryVerification === true ? { retryVerification: true } : {}) };
+    }
     return { ...base, operation, scope: scope as { kind: 'project'; projectId: string }, expectedRevision: expectedRevision as number,
       payload: { featureId: validateStableId(payload.featureId, { operation }, 'payload.featureId'), runId: validateStableId(payload.runId, { operation }, 'payload.runId'),
-        batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'), operationId: payload.operationId, inputDigest: payload.inputDigest } };
+        batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'), operationId: payload.operationId, inputDigest: payload.inputDigest,
+        ...(resolution === undefined ? {} : { resolution }) } };
   }
   if (operation === 'feature.verification.continue' || operation === 'git.operation.reconcile') {
     const payload = requireObject(operation, object.payload, 'payload');

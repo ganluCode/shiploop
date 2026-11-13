@@ -58,6 +58,15 @@ function fixture() {
 }
 
 describe('P05-7 F-006 integration reconciliation', () => {
+  it('compares persisted intent identity independently of registration-only revision', async () => {
+    const f = fixture();
+    f.authorization = { ...f.authorization, intent: { ...f.authorization.intent, expectedFeatureRevision: 7 } as any };
+    await expect(f.service.reconcile({ projectId: 'project-1', operationId: f.operation.intent.operationId }))
+      .resolves.toMatchObject({ outcome: 'matched', observation: { outcome: 'pending_verification' } });
+    f.authorization = { ...f.authorization, intent: { ...f.authorization.intent, expectedHead: sha('e') } };
+    await expect(f.service.reconcile({ projectId: 'project-1', operationId: f.operation.intent.operationId }))
+      .resolves.toMatchObject({ outcome: 'blocked', reasonCode: 'authorization_changed' });
+  });
   it('[case:integration-commit-reused-on-recovery] reuses an exact final commit and CAS-writes one pending-verification observation', async () => {
     const f = fixture();
     const first = await f.service.reconcile({ projectId: 'project-1', operationId: f.operation.intent.operationId });

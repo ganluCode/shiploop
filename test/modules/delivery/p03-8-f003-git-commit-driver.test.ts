@@ -32,6 +32,17 @@ function fixture(options: { result?: Partial<CommandProcessResult>; output?: str
 }
 
 describe('F-003 controlled Git process boundary', () => {
+  it('reads an exact common ancestor without changing refs or accepting unrelated histories', async () => {
+    const shared = fixture({ output: 'b'.repeat(40) + '\n' });
+    expect(await shared.driver.open(shared.baseline, () => {}).mergeBase!('a'.repeat(40), 'c'.repeat(40)))
+      .toBe('b'.repeat(40));
+    expect(shared.requests[0].argv.slice(-3)).toEqual(['merge-base', 'a'.repeat(40), 'c'.repeat(40)]);
+    const unrelated = fixture({ result: { exitCode: 1 } });
+    expect(await unrelated.driver.open(unrelated.baseline, () => {}).mergeBase!('a'.repeat(40), 'c'.repeat(40))).toBeNull();
+    const invalid = fixture({ output: 'not-a-commit\n' });
+    await expect(invalid.driver.open(invalid.baseline, () => {}).mergeBase!('a'.repeat(40), 'c'.repeat(40)))
+      .rejects.toMatchObject({ reason: 'invalid_git_output' });
+  });
   it('uses argv/stdin, explicit identity and a bounded minimal environment without disabling real hooks', async () => {
     const f = fixture();
     const session = f.driver.open(f.baseline, () => {});

@@ -155,7 +155,7 @@ function createExecutor(options: IntegrationVerificationExecutorOptions, candida
         return committed;
       }, options.signal);
       try {
-        const observed = await observeNodeCheckProtocol(handle, input.targets);
+        const observed = await observeNodeCheckProtocol(handle, [check.checkKey]);
         const captured = await evidence.collect({ projectId: input.projectId, operationId: evidenceId,
           checkKey: check.checkKey, request, handle: observed.handle, environmentRef: check.environmentRef,
           codeIdentity: { headCommit: workspace.currentHead, workingTreeDigest: codeDigest!, hasUncommittedChanges: candidate !== undefined } });

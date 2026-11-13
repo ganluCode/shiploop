@@ -12,6 +12,7 @@ import type {
   GitIntegrationWorkspaceFacts,
 } from '../ports/git-integration-reconciliation.js';
 import type { GitOperationRecord } from '../ports/git-operations.js';
+import { computeGitOperationIntentDigest } from '../ports/git-operations.js';
 import type { IntegrationExecutionObservation } from '../ports/git-integration-journal.js';
 import type { IntegrationWorkspaceStep } from '../ports/integration-workspace.js';
 
@@ -49,7 +50,7 @@ function sameAuthorization(
   operation: GitOperationRecord,
   authorization: GitIntegrationRecoveryAuthorization,
 ): boolean {
-  return isDeepStrictEqual(authorization.intent, operation.intent)
+  return computeGitOperationIntentDigest(authorization.intent) === computeGitOperationIntentDigest(operation.intent)
     && authorization.intent.operationType === 'integration'
     && authorization.intent.integrationPlan !== null
     && authorization.intent.integrationPlan !== undefined
@@ -232,7 +233,7 @@ export function createGitIntegrationReconciliationService(
           return { operation: current, observation: observed, outcome: 'blocked' as const, reasonCode: 'reconciliation_conflict' };
         }
         let currentAuthorization: GitIntegrationRecoveryAuthorization;
-        try { currentAuthorization = deps.readAuthorization(request); }
+        try { currentAuthorization = deps.readAuthorization(request, tx); }
         catch { return { operation: current, observation: observed, outcome: 'blocked' as const, reasonCode: 'authorization_unavailable' }; }
         if (!isDeepStrictEqual(authorization, currentAuthorization)
           || !sameAuthorization(current, currentAuthorization) || currentAuthorization.approvalCurrent !== true) {

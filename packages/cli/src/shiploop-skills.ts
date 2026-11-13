@@ -9,6 +9,7 @@ const SKILL_FILES = ['SKILL.md', 'references/project-init.md', 'references/provi
 const SKILL_BUNDLES = [
   { name: 'shiploop', files: SKILL_FILES },
   { name: 'shiploop-plan-feature', files: ['SKILL.md', 'feature-map.md'] },
+  { name: 'shiploop-design-ui', files: ['SKILL.md', 'design-template.md', 'tokens.json'] },
 ] as const;
 const HARNESS_ROOTS = ['.agents', '.claude'] as const;
 
@@ -78,5 +79,6 @@ export function syncShiploopSkills(repositoryRoot: string, language: unknown = '
       rmSync(stage, { recursive: true, force: true });
     }
   }
-  return { status: 'synced', files: [...SKILL_FILES, ...SKILL_BUNDLES[1].files.map(file => `shiploop-plan-feature/${file}`)] };
+  return { status: 'synced', files: SKILL_BUNDLES.flatMap(bundle =>
+    bundle.files.map(file => bundle.name === 'shiploop' ? file : `${bundle.name}/${file}`)) };
 }

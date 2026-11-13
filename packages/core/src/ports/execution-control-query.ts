@@ -183,6 +183,7 @@ export interface ExecutionRunRecoveryObservationEntry {
 
 /** Run 启动恢复诊断视图（同一 BEGIN DEFERRED 一致读内组装）。 */
 export interface ExecutionRunRecoveryStartupView {
+  readonly dispatchOccupied?: boolean;
   /** 本次恢复阶段：Run 内最落后 interrupted Attempt 的观察阶段派生。 */
   readonly phase: 'none' | 'pending' | 'observed' | 'recorded' | 'reprobed';
   readonly interruptedAttempts: readonly AttemptRecord[];
@@ -242,6 +243,7 @@ export interface ExecutionControlLeaseEntry {
 
 /** Run 控制视图（同一 BEGIN DEFERRED 读事务内组装）。 */
 export interface ExecutionRunControlView {
+  readonly dispatchOccupied?: boolean;
   readonly run: RunRecord;
   readonly batch: ExecutionBatchRecord;
   /** Run 下全部 Attempt（稳定 (task_id,number,id) 升序；有界）。 */
@@ -255,6 +257,7 @@ export interface ExecutionRunControlView {
 
 /** Batch 控制视图（含子 Run/Attempt 有界扫描）。 */
 export interface ExecutionBatchControlView {
+  readonly dispatchOccupied?: boolean;
   readonly batch: ExecutionBatchRecord;
   readonly runs: readonly RunRecord[];
   readonly runsTruncated: boolean;
@@ -1039,7 +1042,7 @@ export function buildRunControlDetailResult(view: ExecutionRunControlView): RunC
     nextActions: deriveExecutionControlNextActions({
       targetStatus: view.run.status,
       hasActiveAttempt: view.attempts.some((attempt) => ACTIVE_ATTEMPT_STATUSES.includes(attempt.status)),
-      hasOpenLease: view.leases.some(isOpenLease),
+      hasOpenLease: view.leases.some(isOpenLease) || view.dispatchOccupied === true,
       hasStoppingOperation: view.stopOperations.some((operation) => operation.status === 'stopping'),
       hasUncertainOperation: view.stopOperations.some((operation) => operation.status === 'uncertain'),
       hasPausedRun: false,
@@ -1069,7 +1072,7 @@ export function buildBatchControlDetailResult(view: ExecutionBatchControlView): 
     nextActions: deriveExecutionControlNextActions({
       targetStatus: view.batch.status,
       hasActiveAttempt: view.attempts.some((attempt) => ACTIVE_ATTEMPT_STATUSES.includes(attempt.status)),
-      hasOpenLease: view.leases.some(isOpenLease),
+      hasOpenLease: view.leases.some(isOpenLease) || view.dispatchOccupied === true,
       hasStoppingOperation: view.stopOperations.some((operation) => operation.status === 'stopping'),
       hasUncertainOperation: view.stopOperations.some((operation) => operation.status === 'uncertain'),
       hasPausedRun: view.runs.some((run) => run.status === 'paused'),
@@ -1199,6 +1202,7 @@ export function deriveRunRecoveryNextSteps(view: ExecutionRunRecoveryView): read
       /* 隔离占用无 pending 回执可结算时才预判阻塞；有回执时 resume 先结算。 */
       const hasPendingReceipts = view.startup.pendingGitOperations.length > 0;
       if (!hasPendingReceipts) {
+        if (view.startup.dispatchOccupied) blockedBy.push('quarantined_occupancy');
         if (view.startup.leases.some((entry) => entry.lease.state === 'quarantined')) {
           blockedBy.push('quarantined_occupancy');
         }

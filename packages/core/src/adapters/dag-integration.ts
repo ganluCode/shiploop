@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, lstat, realpath, readFile } from 'node:fs/promises';
+import { dirname, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { stableStringify } from '../ports/feature-plan.js';
 import type { SqliteStorageSession } from './sqlite/session.js';
@@ -18,7 +18,8 @@ import { createIntegrationPlan } from '../ports/integration-plan.js';
 import { createIntegrationExecutionPlan, computeCoveredInputDigest } from '../ports/integration-execution-plan.js';
 import { createDeterministicIntegrationService } from '../application/deterministic-integration.js';
 import { createGitIntegrationReconciliationService } from '../application/git-integration-reconciliation.js';
-import { createIntegrationVerificationService } from '../application/integration-verification.js';
+import { createIntegrationVerificationService, validateExecutionResult, oldIntegrationResult } from '../application/integration-verification.js';
+import { createSqliteIntegrationReverificationStore } from './sqlite/integration-reverification-store.js';
 import { createIntegrationGitWorkspace } from './fs/integration-git-workspace.js';
 import { createIntegrationGitRecoveryReader } from './fs/recovery-git-reader.js';
 import { createGitCommitDriver } from './fs/git-commit-driver.js';
@@ -64,8 +65,10 @@ export function assembleDagIntegration(options: {
   const artifacts = createArtifactVerifier({ artifacts: options.artifacts, files: options.files, limits: { maxReadBytes: 16_000_000 } });
   const verificationStore = createSqliteVerificationStore(session, { nowUtcMs: now });
   const repairAuthorizations = createSqliteIntegrationRepairAuthorizations(session, { nowUtcMs: now });
+  const reverifications = createSqliteIntegrationReverificationStore(session);
   const hostOwner = randomUUID();
   const pending = new Map<string,Promise<void>>();
+  const diagnosticDigests = new Map<string, string>();
   const projectTails = new Map<string, Promise<void>>();
   const pendingRepairContexts = new Map<string,Promise<IntegrationRepairContextReceipt>>();
   const pendingRepairConsumers = new Map<string,Promise<IntegrationRepairConsumeResult>>();
@@ -155,9 +158,15 @@ export function assembleDagIntegration(options: {
       canonicalPath:current.binding.canonicalPath,gitCommonDir:current.binding.gitCommonDir!,branch:'',baseCommit:current.auth.targetBaseline},()=>outside());
     const facts=await git.facts();
     if(facts.head!==current.auth.targetBaseline) integrationFailure('target_head_drift');
+    let canReuseSingle = current.predecessors.length === 1;
     for(const parent of current.predecessors) {
       if(!await git.isAncestor(parent.operation.actualCommit!,parent.operation.actualCommit!)) integrationFailure('input_missing');
-      if(!await git.isAncestor(current.auth.targetBaseline,parent.operation.actualCommit!)) integrationFailure('ancestor_not_verified');
+      if(!await git.isAncestor(current.auth.targetBaseline,parent.operation.actualCommit!)) {
+        const common = await git.mergeBase?.(current.auth.targetBaseline, parent.operation.actualCommit!);
+        if (!common || !await git.isAncestor(common, current.auth.targetBaseline)
+          || !await git.isAncestor(common, parent.operation.actualCommit!)) integrationFailure('ancestor_not_verified');
+        canReuseSingle = false;
+      }
       for(const ref of parent.operation.intent.verificationRefs) if(ref.kind==='verification_batch') {
         await verifyStoredVerificationOutputs({verification:verificationStore,artifacts:options.artifacts,files:options.files},current.projectId,ref.id);
       }
@@ -166,6 +175,7 @@ export function assembleDagIntegration(options: {
         if(verified.kind!=='verified_ready'||verified.contentHash!==ref.contentHash) integrationFailure('input_evidence_changed');
       }
     }
+    return { canReuseSingle };
   }
   function quarantine(projectId:string,operationId:string,reason:string) {
     session.transactWrite('DagIntegration.quarantine',()=>{
@@ -199,10 +209,10 @@ export function assembleDagIntegration(options: {
     if(!accepting)return;
     options.assertCanDispatch();
     const current=context.snapshot(projectId,runId);
-    await verifyDeliveries(current);
+    const deliveryFacts = await verifyDeliveries(current);
     const frozen=context.snapshot(projectId,runId);
     if(integrationContextDigest(current)!==integrationContextDigest(frozen)) integrationFailure('authorization_changed');
-    if(frozen.predecessors.length===1) {
+    if(deliveryFacts.canReuseSingle) {
       const parent=frozen.predecessors[0]!;
       const proof={projectId,runId,authorizationDigest:frozen.auth.authorizationDigest,featureId:parent.feature.id,
         deliveryOperationId:parent.operation.intent.operationId,commitSha:parent.operation.actualCommit,
@@ -286,9 +296,12 @@ export function assembleDagIntegration(options: {
       if(admission.row.admission==='settled') return;
       if(!await stopped(projectId,operationId)){quarantine(projectId,operationId,'stop_unconfirmed');return;}
       const recovery=createGitIntegrationReconciliationService({atomic,journal,reader:createIntegrationGitRecoveryReader({driverFor}),nowUtcMs:now,
-        readAuthorization:()=>{const auth=readAuth(projectId,operationId);return {intent:auth.intent,approvalCurrent:true,ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases};},
+        readAuthorization:(_request,tx)=>{options.assertCanDispatch();const auth=tx?context.authorize(tx,projectId,operationId):readAuth(projectId,operationId);return {intent:auth.intent,approvalCurrent:true,ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases};},
         verifyWriterStopped:()=>stopped(projectId,operationId)});
       const result=await recovery.reconcile({projectId,operationId}); observation=result.observation;
+      if (result.outcome === 'blocked' || result.outcome === 'unknown' || !observation) {
+        integrationFailure(result.reasonCode ?? 'integration_pending');
+      }
       if(observation?.outcome==='merging' && observation.workspace) {
         const auth=readAuth(projectId,operationId), original=observation.workspace;
         const resumed=await workspace.resume!({plan:admission.intent.integrationPlan!,integrationPath:admission.intent.worktreePath,
@@ -302,7 +315,9 @@ export function assembleDagIntegration(options: {
         }
       }
     }
-    if(observation?.outcome!=='pending_verification'||!observation.workspace)return;
+    if(observation?.outcome!=='pending_verification'||!observation.workspace) {
+      integrationFailure(observation?.reason ?? 'integration_pending');
+    }
     if(!await stopped(projectId,operationId)){quarantine(projectId,operationId,'stop_unconfirmed');return;}
     const verifier=createNodeIntegrationVerificationExecutor({processes,artifacts:options.artifacts,files:options.files,publisher:options.publisher,
       driverFor,inspector:createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes,confirmProcessIdentity:confirm,integrationRepair:true}),
@@ -317,11 +332,20 @@ export function assembleDagIntegration(options: {
       const cached=atomic.transact('DagIntegration.verificationAdmit',tx=>{
         const auth=authorize(tx);
         if(auth.row.verification_result)return JSON.parse(auth.row.verification_result);
-        if(auth.row.verification_started)integrationFailure('verification_reconciliation_required');
-        db.prepare('UPDATE integration_execution_claims SET verification_started=1,revision=revision+1 WHERE project_id=? AND operation_id=?').run(projectId,operationId);return null;
+        if(auth.row.verification_started && auth.row.reason !== 'verification_retry_authorized')integrationFailure(auth.row.reason ?? 'verification_reconciliation_required');
+        db.prepare('UPDATE integration_execution_claims SET verification_started=1,reason=NULL,revision=revision+1 WHERE project_id=? AND operation_id=?').run(projectId,operationId);return null;
       });
       if(cached)return cached;
-      const result=await verifier.start(input);
+      let result;
+      try { result=await verifier.start(input); }
+      catch (error) {
+        const detail = error && typeof error === 'object' ? error as {reason?:unknown;details?:{reason?:unknown}} : {};
+        const reason = detail.details?.reason ?? detail.reason;
+        const safe = typeof reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(reason) ? reason : 'verification_executor_failed';
+        session.transactWrite('DagIntegration.verificationError', () => db.prepare('UPDATE integration_execution_claims SET reason=? WHERE project_id=? AND operation_id=?')
+          .run(safe, projectId, operationId));
+        throw error;
+      }
       atomic.transact('DagIntegration.verificationReceipt',tx=>{authorize(tx);db.prepare('UPDATE integration_execution_claims SET verification_result=?,revision=revision+1 WHERE project_id=? AND operation_id=?')
         .run(JSON.stringify(result),projectId,operationId);});return result;
     }};
@@ -336,7 +360,7 @@ export function assembleDagIntegration(options: {
     const auth=rawAuth;
     const verified=await createIntegrationVerificationService({atomic,journal,executor,nowUtcMs:now,readAuthorization:(tx)=>{authorize(tx);return true;}}).run({projectId,operationId,
       ownerId:auth.row.owner_id,ownerVersion:auth.row.owner_version,verificationPlan:auth.current.policy,targets:auth.current.policy.selectedCheckKeys});
-    if(verified.outcome!=='passed'||!verified.integration)return;
+    if(verified.outcome!=='passed'||!verified.integration) integrationFailure(context.claim(projectId,operationId).row.reason ?? verified.reason ?? 'integration_pending');
     if(!await stopped(projectId,operationId)){quarantine(projectId,operationId,'stop_unconfirmed');return;}
     atomic.transact('DagIntegration.bindSuccessor',tx=>settleIntegrationSuccessInTransaction(tx,projectId,operationId,runId));
     options.wake();
@@ -356,6 +380,21 @@ export function assembleDagIntegration(options: {
     try{await work;}catch(error){
       const reason=error && typeof error==='object' && 'details' in error ? (error as {details?:{reason?:unknown}}).details?.reason : undefined;
       const recorded=typeof reason==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(reason) ? reason : 'integration_pending';
+      if (recorded === 'integration_pending' && error instanceof Error) {
+        // Persist code locations only: exception messages can contain command output or secrets.
+        const locations = (error.stack ?? '').split('\n').slice(1, 9).flatMap(line => {
+          const match = /[/\\]([^/\\]+\.[cm]?[jt]s):(\d+):(\d+)\)?$/.exec(line.trim());
+          return match ? [`${match[1]}:${match[2]}:${match[3]}`] : [];
+        });
+        const content = Buffer.from(JSON.stringify({ runId, reason: recorded,
+          errorType: /^[A-Za-z]+Error$/.test(error.name) ? error.name : 'Error', locations }));
+        const digest = createHash('sha256').update(content).digest('hex');
+        if (diagnosticDigests.get(key) !== digest) {
+          await options.publisher.publishArtifact({ projectId, kind: 'integration-diagnostic', mediaType: 'application/json',
+            locator: `integrations/diagnostics/${runId}/${randomUUID()}.json`, expectedHash: digest, content: [content] });
+          diagnosticDigests.set(key, digest);
+        }
+      }
       session.transactWrite('DagIntegration.reason',()=>db.prepare(`UPDATE runs SET reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND status='queued' AND reason IS NOT ?`)
         .run(recorded,now(),projectId,runId,recorded));throw error;
     }finally{
@@ -366,7 +405,214 @@ export function assembleDagIntegration(options: {
     const fresh=atomic.transact('DagIntegration.run',tx=>tx.getExecutionRun(projectId,runId));
     if(!readRunExecutionBaseline(db,fresh))integrationFailure('integration_pending');
   }
+  async function verificationSummary(projectId: string, ref: {id: string; digest: string}) {
+    const record = await options.artifacts.getArtifactInputRef(projectId, ref.id);
+    if (record.contentHash !== ref.digest || record.sizeBytes > 1_000_000) integrationFailure('verification_evidence_incomplete');
+    const source = await options.files.openFinalRead({projectId, artifactId: ref.id});
+    const chunks: Buffer[] = []; let size = 0;
+    for await (const chunk of source.stream) {
+      const bytes = Buffer.from(chunk); size += bytes.length;
+      if (size > 1_000_000) integrationFailure('verification_evidence_incomplete');
+      chunks.push(bytes);
+    }
+    const body = Buffer.concat(chunks);
+    if (createHash('sha256').update(body).digest('hex') !== ref.digest) integrationFailure('verification_evidence_incomplete');
+    const report = JSON.parse(body.toString('utf8')) as {results?: {checkKey:string;status:string;reason:string|null;exitCode:number|null;testCount:number|null;outputRef:unknown;reportRef:unknown}[]};
+    return (report.results ?? []).map(({checkKey,status,reason,exitCode,testCount,outputRef,reportRef}) =>
+      ({checkKey,status,reason,exitCode,testCount,outputRef,reportRef}));
+  }
   return {ensure,
+    async resolveConflicts(input: import('../ports/commands.js').ValidatedIntegrationStartPayload & { projectId: string; expectedRevision: number; commandId: string }) {
+      if (!accepting || !input.resolution) integrationFailure('integration_quiescing');
+      const key = `${input.projectId}:${input.runId}`;
+      while (pending.has(key)) {
+        try { await pending.get(key); } catch { /* Recheck durable conflict facts below after the scanner settles. */ }
+      }
+      let commit: string | undefined;
+      let failedChecks: Awaited<ReturnType<typeof verificationSummary>> | undefined;
+      const work = (async () => {
+        const { projectId, operationId, resolution } = input;
+        const replay = reverifications.read(projectId, input.commandId);
+        if (replay) {
+          const frozen = context.claim(projectId, operationId).intent;
+          if (replay.operationId !== operationId || replay.runId !== input.runId || replay.head !== resolution!.expectedHead
+            || frozen.integrationPlan?.inputDigest !== input.inputDigest || !resolution!.retryVerification || resolution!.files.length
+            || frozen.featureId !== input.featureId || frozen.expectedFeatureRevision !== input.expectedRevision
+            || frozen.integrationPlan?.batchId !== input.batchId) {
+            integrationFailure('reverification_identity_changed');
+          }
+          if (replay.result) {
+            if (replay.result.status !== 'passed') {
+              failedChecks = await verificationSummary(projectId, replay.result.verificationResult);
+              return;
+            }
+            commit = replay.head;
+            return;
+          }
+          // Explicit command replay may resume an unsettled verification only
+          // after the authorization, clean HEAD and process-stop checks below.
+        }
+        const initial = readAuth(projectId, operationId);
+        if (initial.current.run.id !== input.runId || initial.current.batch.id !== input.batchId
+          || initial.current.feature.id !== input.featureId || initial.current.feature.revision !== input.expectedRevision
+          || initial.intent.integrationPlan?.inputDigest !== input.inputDigest) integrationFailure('resolution_identity_changed');
+        if (!await stopped(projectId, operationId)) integrationFailure('stop_unconfirmed');
+        const observed = atomic.transact('DagIntegration.resolutionEvidence', tx => journal.read(tx, projectId, operationId));
+        const workspace = observed?.workspace;
+        if (resolution!.retryVerification) {
+          if (!workspace || observed?.outcome !== 'pending_verification' || workspace.currentHead !== resolution!.expectedHead
+            || workspace.facts.unresolvedPaths.length || resolution!.files.length) integrationFailure('verification_retry_not_safe');
+          const inspector = createWorkspaceInspector({ authorizedRoots: [options.dataRoot], processes: processPort(projectId, operationId),
+            integrationRepair: true, confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+          const inspected = await inspector.inspect({ repositoryBindingId: initial.current.binding.id, repositoryBindingRevision: initial.current.binding.bindingRevision,
+            repoIdentity: initial.intent.repoIdentity, canonicalPath: workspace.path, gitCommonDir: workspace.gitCommonDir,
+            branch: 'HEAD', baseCommit: workspace.targetBase });
+          if (inspected.repository.headCommit !== resolution!.expectedHead || inspected.statusPorcelainBase64 !== ''
+            || !await stopped(projectId, operationId)) integrationFailure('verification_retry_not_safe');
+          if (initial.row.verification_result) {
+            const failed = JSON.parse(initial.row.verification_result) as import('../ports/integration-verification.js').IntegrationVerificationExecutionResult;
+            const candidate = atomic.transact('DagIntegration.reverificationCandidate', tx => {
+              const auth = context.authorize(tx, projectId, operationId);
+              const operation = tx.getGitOperation(projectId, operationId);
+              const sourcePlan = tx.getIntegrationPlan(projectId, auth.row.source_plan_id);
+              if (operation.status !== 'failed' || operation.reasonCode !== 'verification_failed'
+                || failed.stopped !== true || failed.status === 'passed' || sourcePlan.status !== 'blocked'
+                || sourcePlan.integrationResult?.operationId !== operationId
+                || sourcePlan.integrationResult.ownerId !== auth.row.owner_id
+                || sourcePlan.integrationResult.ownerVersion !== auth.row.owner_version
+                || failed.commitSha !== workspace.currentHead || failed.treeSha !== workspace.facts.tree
+                // The request identifies execution inputs; verification evidence
+                // identifies the source plan, using a different digest domain.
+                || failed.inputDigest !== sourcePlan.inputDigest
+                || !isDeepStrictEqual([...sourcePlan.verificationScope].sort(), [...auth.current.policy.selectedCheckKeys].sort())) {
+                integrationFailure('verification_retry_not_safe');
+              }
+              if (replay && (replay.tree !== workspace.facts.tree || replay.inputDigest !== sourcePlan.inputDigest
+                || replay.policyDigest !== integrationHash(auth.current.policy) || replay.sourcePlanRevision !== sourcePlan.revision
+                || replay.ownerId !== auth.row.owner_id || replay.ownerVersion !== auth.row.owner_version)) {
+                integrationFailure('reverification_identity_changed');
+              }
+              reverifications.createInTransaction({ projectId, attemptId: input.commandId, operationId, runId: input.runId,
+                head: workspace.currentHead, tree: workspace.facts.tree, inputDigest: sourcePlan.inputDigest,
+                policyDigest: integrationHash(auth.current.policy), sourcePlanRevision: sourcePlan.revision,
+                ownerId: auth.row.owner_id, ownerVersion: auth.row.owner_version, startedAt: replay?.startedAt ?? now() });
+              return { operation, sourcePlan, sourcePlanId: sourcePlan.integrationId, observation: observed! };
+            });
+            const verifier = createNodeIntegrationVerificationExecutor({ processes: processPort(projectId, operationId),
+              artifacts: options.artifacts, files: options.files, publisher: options.publisher,
+              driverFor: () => createGitCommitDriver({ processes: processPort(projectId, operationId),
+                confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) }),
+              inspector, assertOutsideTransaction: outside, nowUtcMs: now,
+              authorize: async () => {
+                const auth = readAuth(projectId, operationId);
+                if (integrationHash(auth.current.policy) !== integrationHash(initial.current.policy)) integrationFailure('authorization_changed');
+                return { deadlineUtcMs: auth.current.deadlineUtcMs, bindingId: auth.current.binding.id,
+                  bindingRevision: auth.current.binding.bindingRevision };
+              },
+              confirmProcessIdentity: async (_request, identity) => ({ launchId: identity.launchId }),
+              resolveCwd: async (root, ref) => {
+                if (ref === null) return root;
+                const resolved = await createBaselineWorkspaceReader().resolveContainedCwd(root, ref);
+                if (resolved.status !== 'inside') integrationFailure('verification_cwd_invalid');
+                return resolved.canonicalPath;
+              },
+              resolveEnvironment: ref => { if (ref !== null) integrationFailure('verification_environment_unavailable'); return {}; },
+            });
+            const result = await verifier.start({ projectId, operationId, sourcePlanId: candidate.sourcePlanId,
+              targetBaseline: candidate.sourcePlan.targetBaseline, inputDigest: candidate.sourcePlan.inputDigest,
+              workspace, plan: initial.current.policy, targets: initial.current.policy.selectedCheckKeys });
+            validateExecutionResult(result, candidate);
+            if (result.commitSha !== workspace.currentHead || result.treeSha !== workspace.facts.tree
+              || result.inputDigest !== candidate.sourcePlan.inputDigest || result.targetBase !== candidate.sourcePlan.targetBaseline
+              || !await stopped(projectId, operationId)) integrationFailure('verification_retry_not_safe');
+            atomic.transact('DagIntegration.settleReverification', tx => {
+              const auth = context.authorize(tx, projectId, operationId);
+              const source = tx.getIntegrationPlan(projectId, candidate.sourcePlanId);
+              if (source.revision !== candidate.sourcePlan.revision || integrationHash(auth.current.policy) !== integrationHash(initial.current.policy)) {
+                integrationFailure('authorization_changed');
+              }
+              reverifications.settleInTransaction(projectId, input.commandId, result);
+              if (result.status !== 'passed') return;
+              tx.updateIntegrationPlanResult({ projectId, integrationId: source.integrationId, expectedRevision: source.revision,
+                operationId, ownerId: auth.row.owner_id, ownerVersion: auth.row.owner_version,
+                integrationResult: oldIntegrationResult(candidate, result) });
+              settleIntegrationSuccessInTransaction(tx, projectId, operationId, input.runId);
+            });
+            if (result.status !== 'passed') {
+              failedChecks = await verificationSummary(projectId, result.verificationResult);
+              return;
+            }
+            commit = workspace.currentHead;
+            return;
+          }
+          atomic.transact('DagIntegration.retryVerification', tx => {
+            const auth = context.authorize(tx, projectId, operationId);
+            if (auth.row.verification_result) integrationFailure('verification_retry_not_safe');
+            db.prepare("UPDATE integration_execution_claims SET reason='verification_retry_authorized',revision=revision+1 WHERE project_id=? AND operation_id=?")
+              .run(projectId, operationId);
+          });
+          commit = resolution!.expectedHead;
+          return;
+        }
+        if (!workspace || observed?.reason !== 'merge_conflict' || !workspace.facts.unresolvedPaths.length) integrationFailure('merge_conflict_evidence_required');
+        const paths = resolution!.files.map(file => file.path).sort();
+        if (!isDeepStrictEqual(paths, [...workspace.facts.unresolvedPaths].sort())
+          || workspace.currentHead !== resolution!.expectedHead) integrationFailure('resolution_scope_changed');
+        const plan = initial.intent.integrationPlan!;
+        const next = plan.predecessors.find(parent => parent.featureId === plan.mergeOrder[observed.steps.length]);
+        const inputSha = next?.delivery?.commitSha;
+        if (!inputSha) integrationFailure('input_not_approved');
+        const root = await realpath(workspace.path);
+        const checkFiles = async () => {
+          for (const file of resolution!.files) {
+            const path = join(root, file.path), actual = await realpath(path), stat = await lstat(path);
+            if (!actual.startsWith(root + sep) || actual !== path || !stat.isFile() || stat.isSymbolicLink() || stat.size > 4_000_000) integrationFailure('resolution_path_invalid');
+            const content = await readFile(path);
+            if (createHash('sha256').update(content).digest('hex') !== file.contentHash
+              || /^(?:<{7}|={7}|>{7})(?:\s|$)/m.test(content.toString('utf8'))) integrationFailure('resolution_content_changed');
+          }
+        };
+        const lease = await options.lock.acquire({ repoIdentity: initial.intent.repoIdentity, workspacePath: root,
+          gitCommonDir: plan.target.gitCommonDir, operationId: randomUUID() });
+        let stopConfirmed = true;
+        try {
+          const driver = createGitCommitDriver({ processes: processPort(projectId, operationId),
+            confirmProcessIdentity: async identity => ({ launchId: identity.launchId }),
+            observeStop: receipt => { if (!receipt.stopConfirmed) stopConfirmed = false; } });
+          const git = driver.open({ repositoryBindingId: initial.current.binding.id, repositoryBindingRevision: initial.current.binding.bindingRevision,
+            repoIdentity: initial.intent.repoIdentity, canonicalPath: root, gitCommonDir: plan.target.gitCommonDir,
+            branch: 'HEAD', baseCommit: plan.target.baseCommit }, () => { lease.assertCurrent?.(); readAuth(projectId, operationId); });
+          const facts = await git.facts();
+          if (facts.head !== resolution!.expectedHead) integrationFailure('resolution_head_changed');
+          if (!isDeepStrictEqual(await git.mergeHeads!(), [inputSha])) integrationFailure('resolution_merge_changed');
+          if ((await git.unstagedPaths()).some(path => !paths.includes(path))) integrationFailure('resolution_out_of_scope');
+          const unresolved = await git.unmergedPaths!();
+          if (unresolved.some(path => !paths.includes(path))) integrationFailure('resolution_scope_changed');
+          await checkFiles();
+          await git.stage(paths);
+          if ((await git.unmergedPaths!()).length) integrationFailure('merge_conflict');
+          await checkFiles();
+          const tree = await git.tree();
+          const result = await git.commit(`Merge ${inputSha} into ShipLoop integration ${plan.integrationId}\n`, initial.intent.gitIdentity);
+          if (result.exitCode !== 0 || result.reason !== null) integrationFailure('merge_failed');
+          const after = await git.facts();
+          if (!isDeepStrictEqual(after.parents, [resolution!.expectedHead, inputSha]) || after.tree !== tree) integrationFailure('commit_facts_mismatch');
+          commit = after.head;
+        } finally {
+          if (stopConfirmed && await stopped(projectId, operationId)) await lease.release();
+        }
+      })();
+      pending.set(key, work);
+      try { await work; }
+      catch (error) {
+        const reason = error && typeof error === 'object' && 'reason' in error ? error.reason : undefined;
+        if (typeof reason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(reason)) integrationFailure(reason);
+        throw error;
+      } finally { if (pending.get(key) === work) pending.delete(key); }
+      options.wake();
+      return { outcome: failedChecks ? 'verification_failed' : 'resolved', operationId: input.operationId, runId: input.runId,
+        commit, runtimeCalled: false, ...(failedChecks ? { checks: failedChecks } : {}) };
+    },
     async prepareRepairContext(projectId: string, repairId: string): Promise<IntegrationRepairContextReceipt> {
       if (!accepting) integrationFailure('integration_quiescing');
       const key = `repair-context:${projectId}:${repairId}`;

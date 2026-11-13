@@ -152,6 +152,8 @@ export function readFeatureDagIntegrationEvidenceInView(
     readonly operation: string;
     readonly featureIds: ReadonlySet<string>;
     readonly edges: readonly FeatureDagEdgeRef[];
+    /** Fresh authorization must not reuse or be vetoed by a cancelled Batch's plan. */
+    readonly excludeCancelledBatches?: boolean;
   },
 ): FeatureDagIntegrationEvidenceView {
   const plans = listIntegrationPlansByPhaseInTransaction(db, input.projectId, input.phaseId, `${input.operation}.plans`);
@@ -172,7 +174,11 @@ export function readFeatureDagIntegrationEvidenceInView(
   }
   return projectFeatureDagIntegrationEvidence({
     featureIds: [...input.featureIds],
-    plans,
+    plans: input.excludeCancelledBatches ? plans.filter(plan => {
+      const batch = db.prepare('SELECT status FROM execution_batches WHERE project_id=? AND id=?')
+        .get(input.projectId, plan.batchId) as { status: string } | undefined;
+      return batch?.status !== 'cancelled';
+    }) : plans,
     edges: input.edges,
   });
 }

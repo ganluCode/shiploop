@@ -101,6 +101,7 @@ export interface ExecutionResumeServiceDeps {
   readonly attempts: Pick<AttemptStore, 'listTaskAttempts' | 'listWorkspaceLeases' | 'getAttempt'>;
   /** Trusted, bounded worktree inspection. Required when a managed workspace exists. */
   readonly inspectorFor?: (projectId: string) => Promise<WorkspaceInspector>;
+  readonly verifyPlanningWorkspace?: (projectId: string, runId: string) => Promise<void>;
   /** Trusted synchronous permissions face reader (same assembly as claim/start). */
   readonly permissions: ExecutionPermissionsReader;
   /** Trusted startup gate, invoked in the committing transaction. */
@@ -423,7 +424,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       const hasHistory = planning !== null
         ? planning.attemptCount > 0
         : view!.plan.tasks.some(task => deps.attempts.listTaskAttempts(projectId, task.id).length > 0);
-      if (hasHistory) return notResumable('workspace_invalid');
+      if (hasHistory) {
+        if (planning === null || deps.verifyPlanningWorkspace === undefined) return notResumable('workspace_invalid');
+        try { await deps.verifyPlanningWorkspace(projectId, run.id); }
+        catch { return notResumable('workspace_invalid'); }
+      }
     }
 
     /* planning 就绪：摘要覆盖规划上下文/Task CAS/Feature 计划身份与历史
