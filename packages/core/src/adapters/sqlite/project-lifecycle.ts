@@ -18,6 +18,7 @@ import { validateStableId } from '../../ports/validation.js';
 import { transactSqliteConsistentRead } from './state-store.js';
 import type { SqliteStorageSession } from './session.js';
 import type { Database } from 'better-sqlite3';
+import { countUnconfirmedBatchDeliveryWriters } from './batch-delivery-closeout.js';
 
 const OPERATION = 'ProjectLifecycle.readProjectArchiveCloseout';
 const PROJECT_STATUSES: readonly ProjectStatus[] = ['active', 'archiving', 'archived', 'deleting'];
@@ -62,9 +63,10 @@ function readCloseoutInDatabase(db: Database, projectId: string): ProjectLifecyc
     activeAttempts: count(db,
       `SELECT COUNT(*) AS n FROM attempts WHERE project_id = ? AND status IN (${activeAttempts})`,
       projectId, ...ACTIVE_ATTEMPT_STATUSES),
+    // Include Feature/integration resource ownership; a terminal Run can still have writers.
     heldWorkspaceLeases: count(db,
       "SELECT COUNT(*) AS n FROM workspace_leases WHERE project_id = ? AND state IN ('held','quarantined')",
-      projectId),
+      projectId) + count(db,"SELECT COUNT(*) AS n FROM feature_resource_leases WHERE project_id=? AND state IN ('held','quarantined')",projectId),
     heldDispatchClaims: count(db,
       "SELECT COUNT(*) AS n FROM run_dispatch_claims WHERE project_id = ? AND state IN ('held','quarantined')",
       projectId),
@@ -75,7 +77,7 @@ function readCloseoutInDatabase(db: Database, projectId: string): ProjectLifecyc
       "SELECT COUNT(*) AS n FROM execution_stop_operations WHERE project_id = ? AND (status <> 'stopped' OR stop_confirmed IS NOT 1)",
       projectId) + count(db,
       "SELECT COUNT(*) AS n FROM feature_repair_attempts WHERE project_id=? AND (status IN ('reserved','running','uncertain') OR stop_confirmed <> 1)",
-      projectId),
+      projectId) + countUnconfirmedBatchDeliveryWriters(db,projectId),
     activeBaselineOperations: count(db,
       `SELECT COUNT(*) AS n FROM baseline_operations WHERE project_id = ? AND status IN (${activeBaseline})`,
       projectId, ...ACTIVE_BASELINE_OPERATION_STATUSES),

@@ -790,7 +790,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         const envelope = validateCommandEnvelope(input);
         operation = envelope.operation;
         authorizeCommand(principal, envelope);
-        if (envelope.operation === 'execution.batch.finalize' || envelope.operation === 'phase.delivery.approve') {
+        if (envelope.operation === 'execution.batch.finalize' || envelope.operation === 'phase.delivery.approve' || envelope.operation === 'execution.batch.repair.authorize') {
           const digest = computeCommandRequestDigest(envelope);
           if (batchDelivery === undefined) {
             const receipt = store.transact(operation, tx => replay(principal, tx.findReceipt(principal.principalId, envelope.commandId), digest, operation));

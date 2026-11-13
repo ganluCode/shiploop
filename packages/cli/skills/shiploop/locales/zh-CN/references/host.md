@@ -33,6 +33,12 @@ GET  /v1/events
 ```
 
 跨语言客户端必须核对 discovery、协议版本、实例身份、dataRootIdentity 和能力目录，不要只看 HTTP 200。
+
+## 升级与重启
+
+构建或重装命令不会更新已运行的 Host。先查询 `host status` 的实例、PID、活动数，并核对 Run/Batch 和待执行授权；空闲时通过 `host stop` 优雅排空，确认旧实例停止后再 `host start`。停止不确定时保留现场，不删 `writer.lock`、不按 PID 强杀。
+
+启动后核对新实例、`ready`、数据根身份及预期能力。Host 会恢复后台调度与补扫，不能把重启描述成纯客户端刷新。升级不自动开启并发或清理政策，也不批准 F07 等草稿、授权新的 Batch 修复或手工放行 Phase。重新 `project init <repo> --confirm` 会刷新两个受管 Skills 目录，保留其他 Skills 与项目文档。
 ## 受管项目文档
 
 `GET /v1/projects/:projectId/documents` 查询文档根目录；可选 `featureId` 查询绑定。`POST /v1/projects/:projectId/documents/write` 接收 `{path,content,expectedHash?}`，通过 CAS 写入相对 Markdown 草稿。正式规划由 Core 固定文档版本和上下文。

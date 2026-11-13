@@ -49,6 +49,7 @@ Plan approval is not execution authorization. Use server revisions/digests/appro
 ```text
 execution preview|start|budget|revise
 execution batch-delivery|batch-observe|finalize
+execution repair-authorize <batchId> --project <id> --revision <int> --input <file> --confirm
 execution schedule|attempts|runs|diagnostics|dispatch|resources
 execution sessions|session|session-evidence
 execution recordings|recording-body|result-diagnostics
@@ -69,7 +70,7 @@ feature delivery|feature final-approve|feature finalize
 phase delivery-approve
 ```
 
-Use controlled Git/workspace commands and cleanup previews, not arbitrary shell/worktree deletion.
+Use controlled Git/workspace commands. `policies.workspaceCleanup.enabled` controls automatic cleanup; verify `workspace get/operations` and cleanup events as described in [diagnostics](diagnostics.md). `discard-preview/discard` is a separate manual discard flow, not a substitute for post-delivery cleanup. Do not delete worktrees directly. See [execution](execution.md) for Batch repair authorization and execution.
 
 ## Baseline, Resources, Knowledge and Backup
 

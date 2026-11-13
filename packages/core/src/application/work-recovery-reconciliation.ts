@@ -151,6 +151,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         return { status: 'reconciled', gaps: [], evidenceRef: snapshot.priorEvidenceRef, alreadyReconciled: true };
       }
       const attempt = snapshot.attempt;
+      const retryFailedRuntime = explicit && snapshot.failedRuntimeRetryEligible === true;
       const neverStarted = snapshot.resources.invocationId === null && snapshot.resources.processIdentity === null
         && snapshot.resources.leases.every(lease => lease.processIdentity === null)
         && attempt.startedAtUtcMs === null && attempt.executionStage === 'preflight';
@@ -169,7 +170,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         && attempt.executionStage === 'verification' && snapshot.runStatus === 'paused'
         && snapshot.session?.status === 'stopped' && source.stopConfirmed;
       const startupGaps = source.gaps.filter(gap => gap !== 'workspace_not_reconciled'
-        && !(stoppedFailedVerification && gap === 'terminal_attempt_reconciliation_required')
+        && !((stoppedFailedVerification || retryFailedRuntime) && gap === 'terminal_attempt_reconciliation_required')
         && !((neverStarted || stoppedWithoutProcess) && snapshot.resources.leases.length === 0 && gap === 'incomplete_resource_group')
         && !((neverStarted || stoppedWithoutProcess) && ignoredNeverStartedGaps.has(gap)));
       for (const gap of startupGaps) addGap(gaps, `startup_${gap}`);
@@ -343,7 +344,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           addGap(gaps, 'last_activity_after_stop');
         }
       }
-      if (recordingGaps.length > 0) addGap(gaps, 'recording_gaps_present');
+      if (recordingGaps.length > 0 && !retryFailedRuntime) addGap(gaps, 'recording_gaps_present');
 
       const artifactIds = [...new Set(snapshot.artifacts.map(artifact => artifact.id))].slice(0, ARTIFACT_CHECK_MAX);
       const verifiedArtifacts = new Set<string>();
@@ -361,7 +362,30 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           addGap(gaps, 'artifact_verification_failed');
         }
       }
-      const recordingBound = snapshot.session !== null && attempt.sessionId === snapshot.session.id
+      if (retryFailedRuntime) {
+        // Verify only the exact failed settlement; incomplete transcripts remain historical evidence,
+        // never a native Session continuation or proof that code passed verification.
+        try {
+          const ref = snapshot.session?.resultRef;
+          const artifact = snapshot.artifacts.find(record => record.id === ref);
+          if (!ref || ref !== attempt.diagnosticRef || !verifiedArtifacts.has(ref)
+            || !artifact || artifact.sizeBytes === null || artifact.sizeBytes > 1_048_576
+            || !options.artifacts.readVerifiedContent) throw new Error('settlement_missing');
+          const body = JSON.parse(Buffer.from((await options.artifacts.readVerifiedContent(source.projectId, ref)).content).toString('utf8'));
+          const expected = { projectId: attempt.projectId, runId: attempt.runId, taskId: attempt.taskId,
+            attemptId: attempt.id, sessionId: attempt.sessionId, invocationId: attempt.invocationId,
+            owner: attempt.owner, hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion };
+          const allowedGaps = new Set(['recording_required', 'usage_scope_unknown', 'recording_failed:recording_scope_incomplete']);
+          if (body.schemaVersion !== 1 || body.kind !== 'runtime-settlement'
+            || Object.entries(expected).some(([key, value]) => value === null || body.identity?.[key] !== value)
+            || body.execution?.result?.terminal !== 'failed' || body.execution?.failure?.kind !== attempt.errorKind
+            || body.stop?.evidence?.confirmed !== true || body.recording?.cleanupStatus !== 'confirmed'
+            || body.recording?.complete !== false || !Array.isArray(body.recording.gaps)
+            || !body.recording.gaps.includes('recording_failed:recording_scope_incomplete')
+            || [...body.recording.gaps, ...recordingGaps].some(gap => !allowedGaps.has(gap))) throw new Error('settlement_invalid');
+        } catch { addGap(gaps, 'failed_runtime_settlement_unverified'); }
+      }
+      const recordingBound = !retryFailedRuntime && snapshot.session !== null && attempt.sessionId === snapshot.session.id
         && snapshot.resources.invocationId !== null;
       const recordingRecovery = !recordingBound ? null : await inspectWorkRecordingRecovery({
         identity: { projectId: attempt.projectId, sessionId: snapshot.session.id, runId: attempt.runId,
@@ -378,7 +402,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         for (const diagnostic of recordingRecovery.diagnostics) addGap(gaps, diagnostic);
       }
 
-      const recoverySelection = attempt.inputSnapshot.rework?.recovery.selection;
+      const recoverySelection = retryFailedRuntime ? undefined : attempt.inputSnapshot.rework?.recovery.selection;
       const recoverySource = recoverySelection !== undefined && recoverySelection.mode !== 'new'
         ? recoverySelection.source : undefined;
       await recheckWorkspace();
@@ -478,8 +502,8 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           verifiedThrough: recordingRecovery?.verifiedThrough ?? null,
           messageCount: recordingRecovery?.messageCount ?? snapshot.recording.messages.length,
           manifestCount: recordingRecovery?.manifestCount ?? snapshot.recording.manifests.length,
-          continuation: recordingRecovery?.continuation ?? null,
-          recoveryDiagnostics: recordingRecovery?.diagnostics ?? [],
+          continuation: retryFailedRuntime ? 'none' : recordingRecovery?.continuation ?? null,
+          recoveryDiagnostics: retryFailedRuntime ? ['failed_runtime_retry_new_session_only'] : recordingRecovery?.diagnostics ?? [],
         },
         runtime,
         native,

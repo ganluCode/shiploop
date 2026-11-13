@@ -10,6 +10,7 @@ export type VerificationPlanMode = (typeof VERIFICATION_PLAN_MODES)[number];
 export type VerificationPlanReasonCode =
   | 'feature_scope_configured'
   | 'feature_scope_unavailable'
+  | 'phase_integration_checks_missing'
   | 'candidate_covered'
   | 'candidate_missing'
   | 'candidate_invalid'

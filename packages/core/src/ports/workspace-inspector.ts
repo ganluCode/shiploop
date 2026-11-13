@@ -50,6 +50,8 @@ export interface WorkspaceInspection {
   };
   /** Set only by the trusted integration inspector; it scans actual file bytes. */
   readonly conflictMarkerPaths?: readonly string[];
+  /** Generated dependency trees omitted from source evidence are never deletion authority. */
+  readonly excludedDependencyPaths?: readonly string[];
   readonly ignoredProtection: 'preserve' | 'none_present';
   readonly directoryProtection: 'preserve' | 'none_present';
   readonly observedFileCount: number;

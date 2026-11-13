@@ -131,6 +131,7 @@ export interface BatchFinalizationVerificationExecutor {
 }
 
 export interface BatchFinalizationPrepareRequest {
+  readonly repairAuthorizationId?: string;
   /** Command-channel CAS; legacy trusted callers may omit these checks. */
   readonly expectedBatchRevision?: number;
   readonly phaseId?: string;
@@ -139,7 +140,7 @@ export interface BatchFinalizationPrepareRequest {
   readonly commandId: string;
 }
 
-export interface BatchFinalizationRunRequest extends BatchFinalizationPrepareRequest {}
+export interface BatchFinalizationRunRequest extends BatchFinalizationPrepareRequest { readonly repairAuthorizationId?: string }
 
 export type BatchFinalizationPrepareResult =
   | { readonly status: 'blocked'; readonly blockReasons: readonly string[]; readonly candidate: null }
@@ -253,7 +254,7 @@ function blockedReasons(
   evidenceByFeature: ReadonlyMap<string, BatchFinalizationLeafEvidence | undefined>,
 ): string[] {
   const reasons: string[] = [];
-  if (leaves.length < 2) reasons.push('no_parallel_leaf_set');
+  if (leaves.length < 1) reasons.push('no_parallel_leaf_set');
   const approvedById = new Map(snapshot.approvedInputs.map(input => [input.inputId, input]));
   const covered = new Set<string>();
   for (const featureId of leaves) {
@@ -309,7 +310,8 @@ function buildCandidate(
   return {
     schemaVersion: 1,
     revision: 1,
-    candidateId: candidateId(request.projectId, request.batchId, frozenInputDigest),
+    candidateId: candidateId(request.projectId, request.batchId, request.repairAuthorizationId === undefined ? frozenInputDigest
+      : digest('shiploop:batch-repair-candidate:v1', { inputDigest: frozenInputDigest, authorizationId: request.repairAuthorizationId })),
     commandId: request.commandId,
     projectId: request.projectId,
     phaseId: snapshot.phaseId,

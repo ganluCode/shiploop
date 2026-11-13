@@ -1,9 +1,20 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createWorkTaskVerificationConsumer } from '../../../packages/core/src/application/work-task-verification.ts';
 import type { AttemptRecord } from '../../../packages/core/src/ports/attempt-store.ts';
-import { selectFrozenTaskChecks } from '../../../packages/core/src/adapters/work-task-verification.ts';
+import { selectFrozenTaskChecks, taskVerificationFailureReason } from '../../../packages/core/src/adapters/work-task-verification.ts';
+import { GitCommitProcessError } from '../../../packages/core/src/ports/controlled-git-commit.ts';
+import { WorkspaceInspectionError } from '../../../packages/core/src/ports/workspace-inspector.ts';
+import { StorageError } from '../../../packages/core/src/ports/errors.ts';
+import { PublicError } from '../../../packages/core/src/ports/commands.ts';
 
 describe('production Task verification consumer', () => {
+  it('retains typed closeout failures without exposing arbitrary error text', () => {
+    expect(taskVerificationFailureReason(new GitCommitProcessError('git_timeout', true))).toBe('task_commit_git_timeout');
+    expect(taskVerificationFailureReason(new WorkspaceInspectionError('scan_timeout'))).toBe('workspace_inspection_scan_timeout');
+    expect(taskVerificationFailureReason(new PublicError('resource_busy', 'test', undefined, { details: { reason: 'git_metadata_queue_timeout' } }))).toBe('git_metadata_queue_timeout');
+    expect(taskVerificationFailureReason(new StorageError('conflict', 'test', 'private text', { details: { reason: 'source_changed' } }))).toBe('source_changed');
+    expect(taskVerificationFailureReason(new Error('private text'))).toBe('task_verification_failed');
+  });
   it('excludes every Feature-only check and selects only the current Task checks', () => {
     const check = { kind: 'command', argv: ['/usr/bin/true'], cwdRef: null,
       environmentRef: null, timeout: 1000, required: true };

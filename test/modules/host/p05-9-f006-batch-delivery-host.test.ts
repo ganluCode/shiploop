@@ -116,6 +116,24 @@ async function within<T>(promise: Promise<T>): Promise<T> {
 }
 
 describe('P05-9 F-006 Batch delivery public protocol', () => {
+  it('transports explicit Batch repair authorization with a replayable receipt and no Runtime',async()=>{
+    let calls=0;
+    const s=await openFixture(fixture=>({...deliveryServices(fixture,{integrations:0}),
+      repairAuthorization:{async authorize(input){calls++;return {schemaVersion:1,projectId:input.projectId,
+        batchId:input.batchId,candidateId:input.candidateId,candidateRevision:input.expectedCandidateRevision,
+        authorizationId:'repair-grant',authorizationDigest:'a'.repeat(64),status:'authorized',runtimeExecuted:false};}}}));
+    try {
+      const started=await startParallelBatch(s.fixture);
+      const batch=s.fixture.atomic.transact('test.batch',tx=>tx.getExecutionBatch(s.fixture.projectId,started.batchId));
+      const input={operation:'execution.batch.repair.authorize' as const,commandId:randomUUID(),scope:{kind:'project' as const,projectId:s.fixture.projectId},
+        expectedRevision:batch.revision,payload:{phaseId:'phase-1',batchId:batch.id,candidateId:'candidate',expectedCandidateRevision:2,
+          writablePaths:['src/conflict.ts'],budget:{remainingAttempts:1,remainingTokens:1000,remainingRuntimeMs:1000,deadlineUtcMs:NOW+10000}}};
+      const receipt=await s.client.submitCommand(input,{issuedAt:new Date(NOW).toISOString()});
+      expect(receipt).toMatchObject({status:'completed',result:{status:'authorized',runtimeExecuted:false}});
+      expect(await s.client.submitCommand(input,{issuedAt:new Date(NOW).toISOString()})).toMatchObject({status:'completed',replayed:true});
+      expect(calls).toBe(1);
+    }finally{await s.close();}
+  });
   it('[case:batch-delivery-host-query] transports the fixed Batch identity, revision and bounded read-only delivery view', async () => {
     const s = await openFixture();
     try {

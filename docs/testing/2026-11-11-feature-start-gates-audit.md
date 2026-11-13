@@ -168,8 +168,8 @@ flowchart TD
 | Session | workTimeoutMs | 与父 Run/Batch 剩余时间取小值 |
 | Tool | toolTimeoutMs / commandTimeoutMs | 还受 Session/父层剩余时间约束 |
 | Pi 请求 | maxRequests，普通任务缺省 256 | 本 Session 请求次数 |
-| Pi 输入 | maxInputBytes，缺省 512000 | 序列化请求大小 |
-| Pi 单次输出 | maxOutputTokens，缺省 16384 | 还受模型 contextWindow/maxTokens 约束 |
+| Pi 输入 | 2026-11-12 已移除 ShipLoop 额外限制 | 沿用 Pi Provider/Model 上下文配置；旧 maxInputBytes 只兼容读取 |
+| Pi 单次输出 | 2026-11-12 已移除 ShipLoop 额外限制 | 沿用 Pi Model maxTokens；旧 maxOutputTokens 只兼容读取 |
 | Runtime 记录 | maxEvents=10000、maxOutputBytes=8000000 | 本次公开事件数、输出字节 |
 
 Core 通用 Session/Tool 缺省分别是 60 秒/30 秒；F02 的已冻结策略显式为 2 小时/10 分钟，因此本项目不使用这两个短缺省。

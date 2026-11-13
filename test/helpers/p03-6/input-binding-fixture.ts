@@ -343,6 +343,15 @@ export async function openBindingFixture(options: BindingFixtureOptions = {}): P
       'feature.plan.import',
     );
     const featureId = (imported['feature'] as { id: string }).id;
+    // P07 recovery fixtures exercise the real Task commit path, which requires
+    // the stable display-code identity introduced after the original fixture.
+    // Keep this compatibility seed idempotent for older migrated test schemas.
+    const taskRows = db.prepare('SELECT id FROM tasks WHERE project_id = ? AND feature_id = ? ORDER BY created_at, rowid').all(projectId, featureId) as { id: string }[];
+    const featureCode = (db.prepare("SELECT code FROM entity_display_codes WHERE project_id = ? AND entity_kind = 'feature' AND entity_id = ?").get(projectId, featureId) as { code: string } | undefined)?.code ?? 'P07-F001';
+    for (const [index, task] of taskRows.entries()) {
+      db.prepare(`INSERT OR IGNORE INTO entity_display_codes(project_id,entity_kind,entity_id,parent_id,ordinal,code)
+        VALUES(?,?,?,?,?,?)`).run(projectId, 'task', task.id, featureId, index + 1, `${featureCode}-T${String(index + 1).padStart(3, '0')}`);
+    }
     const featureRow = db.prepare('SELECT plan_digest, revision FROM features WHERE id = ?').get(featureId) as {
       plan_digest: string; revision: number;
     };

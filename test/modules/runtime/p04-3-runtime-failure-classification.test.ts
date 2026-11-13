@@ -13,6 +13,14 @@ function category(input: Parameters<typeof classifyRuntimeFailure>[0]) {
 }
 
 describe('P04-3 Runtime failure classification', () => {
+  it('distinguishes model length truncation from an interrupted connection', () => {
+    const result = category({ terminal: 'failed', terminalObserved: true, stream: 'interrupted',
+      errorChain: [{ source: 'sdk', message: 'Response incomplete: length' }] });
+    expect(result).toMatchObject({ outcome: 'failure', category: 'configuration', reason: 'model_output_truncated' });
+    expect(toRuntimeSettlementFailure(result)).toEqual({ kind: 'configuration', reason: 'model_output_truncated' });
+    expect(classifyRuntimeExecutionResult({ schemaVersion: 1, terminal: 'failed', reason: 'model_output_truncated',
+      exitCode: 0, signal: null, durationMs: 1, usage: null, lastEventSequence: 1 })).toMatchObject({ reason: 'model_output_truncated' });
+  });
   it('[case:f001-ten-categories] classifies deterministic SDK, transport, HTTP, tool, timeout, cancel and unknown facts', () => {
     expect(category({ errorChain: [{ code: 'invalid_api_key', message: 'bad credential' }] }).category).toBe('authentication');
     expect(category({ errorChain: [{ code: 'model_not_found', message: 'unsupported model' }] }).category).toBe('configuration');

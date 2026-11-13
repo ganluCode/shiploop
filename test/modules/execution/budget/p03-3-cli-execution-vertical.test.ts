@@ -573,16 +573,6 @@ describe('F-012 执行授权 CLI 纵向（真实 Host + SQLite + Git）', () => 
         args: [
           'execution', 'start', seeded.featureId,
           '--project', seeded.projectId,
-          '--input', concurrencyPath,
-          '--preview-digest', 'a'.repeat(64),
-          '--confirm',
-        ],
-        reason: 'concurrency_not_supported',
-      },
-      {
-        args: [
-          'execution', 'start', seeded.featureId,
-          '--project', seeded.projectId,
           '--retry-batch', randomUUID(),
           '--input', budgetPath,
           '--confirm',
@@ -605,6 +595,11 @@ describe('F-012 执行授权 CLI 纵向（真实 Host + SQLite + Git）', () => 
       const receipt = await runApp(env, ['receipt', 'get', commandId, '--data-root', root, '--json']);
       failureOf(receipt, 1, 'not_found');
     }
+    const mismatchId=randomUUID();
+    const mismatch=await runApp(env,['execution','start',seeded.featureId,'--project',seeded.projectId,
+      '--input',concurrencyPath,'--preview-digest','a'.repeat(64),'--confirm','--command-id',mismatchId,'--data-root',root,'--json']);
+    expect(failureOf(mismatch,1,'conflict').details?.reason).toBe('concurrency_policy_mismatch');
+    failureOf(await runApp(env,['receipt','get',mismatchId,'--data-root',root,'--json']),1,'not_found');
   });
 
   it('授权拒绝（跨项目预算查询）不泄漏存在性；预算查询零写入', async () => {

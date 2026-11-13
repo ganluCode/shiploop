@@ -8,6 +8,9 @@ import { validateRuntimeExecutionResult, validateRuntimeStopEvidence } from '../
 import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
 import { isPlanningAttemptSnapshot } from '../ports/attempt-store.js';
 import { StorageError } from '../ports/errors.js';
+import { PublicError } from '../ports/commands.js';
+import { GitCommitProcessError } from '../ports/controlled-git-commit.js';
+import { WorkspaceInspectionError } from '../ports/workspace-inspector.js';
 import { createSqliteAttemptAccess } from './sqlite/attempt-store.js';
 import { createSqliteVerificationStore } from './sqlite/verification-store.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
@@ -15,6 +18,15 @@ import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import type { assembleFeatureCloseout } from './feature-closeout.js';
 
 type Dependencies = Parameters<typeof assembleFeatureCloseout>[0];
+
+/** Persist bounded reason codes, never arbitrary process output or exception text. */
+export function taskVerificationFailureReason(error: unknown): string {
+  if ((error instanceof StorageError || error instanceof PublicError)
+    && typeof error.details?.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(error.details.reason)) return error.details.reason;
+  if (error instanceof GitCommitProcessError && /^[a-z][a-z0-9_]{0,100}$/.test(error.reason)) return `task_commit_${error.reason}`;
+  if (error instanceof WorkspaceInspectionError) return `workspace_inspection_${error.reason}`;
+  return 'task_verification_failed';
+}
 
 export function selectFrozenTaskChecks(copy: unknown, taskId?: string) {
   const policy = validateConfirmedTaskVerificationPolicy(copy ?? {}, { operation: 'WorkTaskVerification.policy' });

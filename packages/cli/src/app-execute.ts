@@ -23,6 +23,8 @@ import { syncShiploopSkills } from './shiploop-skills.js';
 import { closeSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import {
   ensureHostRunning,
+  validateBatchRepairAuthorizationPayload,
+  type BatchRepairAuthorizationPayload,
   isHostProtocolError,
   isPlainObject,
   HostProtocolError,
@@ -2347,8 +2349,20 @@ async function executeExecutionCommand(
   io: AppCliIo,
   command: ParsedExecutionCommand,
   client: HostClient,
-  inputs: { readonly budget?: ExecutionBudgetWire },
+  inputs: { readonly budget?: ExecutionBudgetWire; readonly repair?:BatchRepairAuthorizationPayload },
 ): Promise<AppCliRunResult> {
+  if (inputs.budget?.concurrency !== undefined) {
+    const { concurrency, ...budget } = inputs.budget;
+    const issuedAt = await replayIssuedAt(client, 'explicitCommandId' in command ? command.explicitCommandId : undefined);
+    const settings = issuedAt === undefined ? await client.getEffectiveSettings(command.projectId) : undefined;
+    const actual = settings?.policies.executionLimits?.value.maxConcurrentWorks ?? 1;
+    if (issuedAt === undefined && concurrency.maxConcurrentWorks !== actual) {
+      throw new HostProtocolError('conflict', 'commands.submit', '预算文件并发声明与项目有效配置不一致，请先更新 executionLimits.maxConcurrentWorks 并重新 preview', {
+        details: { reason: 'concurrency_policy_mismatch', expected: concurrency.maxConcurrentWorks, actual },
+      });
+    }
+    inputs = { budget };
+  }
   switch (command.commandId) {
     case 'execution.preview': {
       const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
@@ -2399,7 +2413,7 @@ async function executeExecutionCommand(
           });
         }
         const expanded = expansion.result as ExecutionPreviewResult;
-        if (expanded.status !== 'ready' || !('memberFeatureIds' in expanded.scope)) {
+        if (!['ready', 'authorization_ready'].includes(expanded.status) || !('memberFeatureIds' in expanded.scope)) {
           return emitFailure(io, command.json, {
             exitCode: 1,
             command: command.commandId,
@@ -2477,10 +2491,18 @@ async function executeExecutionCommand(
       const view = buildBatchObservationView(result);
       return emitSuccess(io, command, result, formatBatchObservationView(view));
     }
+    case 'execution.repair-authorize': {
+      if(!inputs.repair)throw new Error('repair_input_missing');
+      const issuedAt=await replayIssuedAt(client,command.explicitCommandId);
+      const receipt=await client.submitCommand({operation:'execution.batch.repair.authorize',scope:{kind:'project',projectId:command.projectId},
+        expectedRevision:command.revision,payload:inputs.repair},envelopeIdentityOptions(command.explicitCommandId,issuedAt));
+      return emitCommandReceipt(io,command,receipt);
+    }
     case 'execution.finalize': {
       const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
       const receipt = await client.finalizeBatch(
         {
+          ...(command.repairAuthorizationId===undefined?{}:{repairAuthorizationId:command.repairAuthorizationId}),
           projectId: command.projectId,
           phaseId: command.phaseId,
           batchId: command.batchId,
@@ -4534,6 +4556,15 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
   // Host 之前读取/校验：缺少预算、非法日期/整数、有效并发大于一、未知键与形态
   // 错误以退出码 2 拒绝（输入错误不发启动请求）。
   let executionBudget: ExecutionBudgetWire | undefined;
+  let batchRepair:BatchRepairAuthorizationPayload|undefined;
+  if(command.commandId==='execution.repair-authorize') {
+    try {
+      batchRepair=validateBatchRepairAuthorizationPayload(readPlanInputPayload(command));
+      if(batchRepair.batchId!==command.batchId)throw new Error('repair_batch_mismatch');
+    } catch {
+      return emitFailure(io,command.json,{exitCode:2,command:command.commandId,code:'invalid_input',message:'Batch repair authorization input is invalid'});
+    }
+  }
   const executionBudgetFile =
     command.commandId === 'execution.preview' || command.commandId === 'execution.revise'
       ? command.inputFile
@@ -4666,7 +4697,9 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
   // task.continue 同样同步核对现场并受控提交（含项目 Git hooks）；10s 超时后
   // 重发可能撞上尚未结算的 pending 提交。两类长操作均使用有限预算，注入逐字段优先。
   const commandTimeouts: HostClientTimeouts | undefined =
-    command.commandId === 'workspace.discard' || command.commandId === 'task.continue'
+    command.commandId === 'execution.finalize'
+      ? { appRequestMs: 3_600_000, submitBudgetMs: 3_660_000, ...(options.timeouts ?? {}) }
+      : command.commandId === 'workspace.discard' || command.commandId === 'task.continue'
       ? { appRequestMs: 60_000, submitBudgetMs: 120_000, ...(options.timeouts ?? {}) }
       : options.timeouts;
 
@@ -4742,6 +4775,7 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
     if (command.command === 'execution') {
       return await executeExecutionCommand(io, command, client, {
         ...(executionBudget !== undefined ? { budget: executionBudget } : {}),
+        ...(batchRepair===undefined?{}:{repair:batchRepair}),
       });
     }
     if (command.command === 'workspace') {

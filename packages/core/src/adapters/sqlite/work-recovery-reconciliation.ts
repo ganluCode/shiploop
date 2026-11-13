@@ -2,7 +2,7 @@ import { readCurrentWorkspaceWriter, isUnstartedClaimBeforeWorkspacePreparation 
 import { createSqliteVerificationStore } from './verification-store.js';
 import { createSqliteDispatchRecovery, workRecoveryFingerprint } from './dispatch-recovery.js';
 import { createSqliteAttemptAccess } from './attempt-store.js';
-import { canRecoverFailedVerification } from './failed-verification-recovery.js';
+import { canRecoverFailedVerification, canRecoverFailedRuntime } from './failed-verification-recovery.js';
 import { createSqliteExecutionAccess } from './execution-store.js';
 import { createSqliteGitOperationStore, GIT_OPERATION_COLUMNS, gitOperationRecordFromRow } from './git-operations.js';
 import { messageFromRow, manifestFromRow } from './work-recording-store.js';
@@ -269,8 +269,11 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
           refs.push(...operation.result?.evidenceRefs ?? []);
           if (operation.result?.errorRef !== null && operation.result?.errorRef !== undefined) refs.push(operation.result.errorRef);
         }
-        if (new Set(refs).size > ARTIFACT_LIMIT) verificationGaps.push('verification_artifact_limit');
-        const artifacts = loadArtifacts(source.projectId, refs);
+        const failedRuntimeRetryEligible = canRecoverFailedRuntime(session, attempt)
+          && pendingGitOperations.length === 0 && pendingWorkspace.length === 0 && verificationBatches.length === 0;
+        if (!failedRuntimeRetryEligible && new Set(refs).size > ARTIFACT_LIMIT) verificationGaps.push('verification_artifact_limit');
+        const artifacts = loadArtifacts(source.projectId, failedRuntimeRetryEligible
+          ? [attempt.diagnosticRef, sessionRecord?.resultRef].filter((ref): ref is string => typeof ref === 'string') : refs);
         const dispatchLink = dispatch.link(dispatchAttempt(attempt));
         const alreadyReconciled = pendingGitOperations.length === 0 && run.status === 'paused' && workspace?.status === 'retained'
           && resources.leases.length === 0 && dispatchLink.gaps.length === 0
@@ -282,7 +285,7 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         return {
           verificationGaps, verificationCodeDigests: verificationBatches.map(batch => batch.codeDigest),
           recoveryFingerprint: workRecoveryFingerprint(session, attempt.id), dispatchGaps: dispatchLink.gaps,
-          attempt, runStatus: run.status, workspace, session: sessionRecord, recording,
+          attempt, runStatus: run.status, failedRuntimeRetryEligible, workspace, session: sessionRecord, recording,
           resources,
           artifacts,
           pendingGitOperations,
@@ -303,7 +306,8 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         assertEvidenceRef(evidenceRef, source.projectId);
         assertEvidenceIdentity(source, attempt, evidence, 'reconciled');
         const failedVerification = canRecoverFailedVerification(session, attempt);
-        if (attempt.status !== 'interrupted' && !failedVerification) fail('attempt_not_interrupted');
+        const failedRuntime = canRecoverFailedRuntime(session, attempt);
+        if (attempt.status !== 'interrupted' && !failedVerification && !failedRuntime) fail('attempt_not_interrupted');
         const run = db.prepare<[string, string], { status: string; revision: number }>(
           'SELECT status, revision FROM runs WHERE project_id = ? AND id = ?').get(source.projectId, source.runId);
         if (run === undefined) fail('run_missing');
@@ -312,7 +316,7 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
           'SELECT b.status FROM execution_batches b JOIN runs r ON r.batch_id = b.id WHERE r.id = ?').get(source.runId);
         if (!batch || !['queued', 'running', 'pausing', 'paused'].includes(batch.status)) fail('batch_not_recoverable');
         const task = db.prepare<[string], { execution_version: number }>('SELECT execution_version FROM tasks WHERE id = ?').get(attempt.taskId);
-        if (task?.execution_version !== attempt.executionVersion + (failedVerification ? 0 : 1)) fail('stale_recovery_identity');
+        if (task?.execution_version !== attempt.executionVersion + (failedVerification || failedRuntime ? 0 : 1)) fail('stale_recovery_identity');
         if (evidence.status !== 'reconciled' || evidence.gaps.length !== 0) fail('reconciliation_incomplete');
         const workspace = loadWorkspace(source.projectId, attempt.featureId);
         if (workspace === null) fail('workspace_missing');
@@ -343,7 +347,7 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
             }
           }
         }
-        if (!failedVerification) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
+        if (!failedVerification && !failedRuntime) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
         if (run!.status !== 'paused') {
           const changed = db.prepare(`UPDATE runs SET status = 'paused', reason = 'restart_recovery',
             revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?`)
@@ -372,6 +376,12 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         if (release.mode === 'stopped') options.resources.releaseRecoveredStoppedInTransaction(resourceIdentity, release.token);
         else if (release.mode === 'unstarted') options.resources.releaseRecoveredUnstartedInTransaction(resourceIdentity);
         else if (options.resources.readForRecovery(resourceIdentity).leases.length > 0) fail('recovered_occupancy_still_held');
+        if (failedRuntime) {
+          const changed = db.prepare(`UPDATE tasks SET status='pending',revision=revision+1,updated_at=?
+            WHERE project_id=? AND id=? AND status='failed' AND execution_version=?`)
+            .run(timestamp, source.projectId, attempt.taskId, attempt.executionVersion);
+          if (changed.changes !== 1) fail('stale_recovery_identity');
+        }
         dispatch.releaseForAttempt(dispatchAttempt(attempt), timestamp);
       });
     },
@@ -385,11 +395,12 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         assertEvidenceIdentity(source, attempt, evidence, 'quarantined');
         const task = db.prepare<[string], { execution_version: number }>('SELECT execution_version FROM tasks WHERE id = ?').get(attempt.taskId);
         const failedVerification = canRecoverFailedVerification(session, attempt);
-        if (task?.execution_version !== attempt.executionVersion + (failedVerification ? 0 : 1)
+        const failedRuntime = canRecoverFailedRuntime(session, attempt);
+        if (task?.execution_version !== attempt.executionVersion + (failedVerification || failedRuntime ? 0 : 1)
           || dispatch.link(dispatchAttempt(attempt)).gaps.includes('dispatch_generation_changed')) fail('stale_recovery_identity');
-        if (attempt.status !== 'interrupted' && !failedVerification) fail('attempt_not_interrupted');
+        if (attempt.status !== 'interrupted' && !failedVerification && !failedRuntime) fail('attempt_not_interrupted');
         const timestamp = now();
-        if (!failedVerification) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
+        if (!failedVerification && !failedRuntime) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
         const workspace = loadWorkspace(source.projectId, attempt.featureId);
         if (workspace !== null && !isUnstartedClaimBeforeWorkspacePreparation(session, source.projectId, workspace.id, attempt.id)) {
           assertCurrentWorkspaceOwner(workspace, attempt);

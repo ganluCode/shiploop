@@ -4,7 +4,7 @@
  * 纯函数模块（无 I/O）：
  * - 预算文档解析：`--input` 的用户预算 JSON → 既有 HostClient 的完整有限预算
  *   （`ExecutionBudgetProposal` 形态）。缺少预算、非法日期/整数、越界、未知键、
- *   有效并发大于一与形态错误在任何 I/O 之前以稳定 reason 拒绝（输入错误不发
+ *   非法并发声明与形态错误在任何 I/O 之前以稳定 reason 拒绝（输入错误不发
  *   启动请求，由纵向用例复核）；日期接受 epoch 毫秒整数或 ISO-8601 UTC 日期
  *   并映射为 epoch 毫秒；服务端仍是预算语义的单一权威复核方；
  * - 结果视图：把 HostClient 已线校验的回执/查询结果投影为 CLI 结构化输出，
@@ -56,6 +56,8 @@ function failInput(
 
 /** 映射后的完整有限预算（ExecutionBudgetProposal 线形态；不含并发声明）。 */
 export interface ExecutionBudgetWire {
+  /** Local expectation only; stripped before the Host budget request. */
+  readonly concurrency?: { readonly maxConcurrentWorks: number };
   readonly batch: {
     readonly maxRuns: number;
     readonly maxTotalAttempts: number;
@@ -81,7 +83,7 @@ const BATCH_MAX_RUNTIME_STARTS_RANGE: readonly [number, number] = [1, 100_000];
 const BATCH_MAX_NO_PROGRESS_RUNS_RANGE: readonly [number, number] = [1, 1_000];
 const RUN_MAX_ATTEMPTS_RANGE: readonly [number, number] = [1, 100];
 const RUN_TIME_LIMIT_MS_RANGE: readonly [number, number] = [1_000, 604_800_000];
-/** 并发上限镜像 settings-schema（1..16）；大于一即本版本明确拒绝。 */
+/** 并发声明范围镜像 settings-schema（1..16），有效值须与项目政策一致。 */
 const MAX_CONCURRENT_WORKS_RANGE: readonly [number, number] = [1, 16];
 
 const BUDGET_DOCUMENT_KEYS = ['batch', 'run', 'concurrency'] as const;
@@ -183,8 +185,8 @@ function readDeadlineUtcMs(
 /**
  * 解析用户预算文档（严格未知键拒绝）：
  * `{ batch: {...}, run: {...}, concurrency?: { maxConcurrentWorks } }`。
- * concurrency 是用户声明的有效并发：大于一即 concurrency_not_supported，
- * 不进入请求体（执行面固定单并发，服务端另有权威并发政策复核）。
+ * concurrency 是本地预期值；CLI 对照有效项目政策，剥离后再发送预算。
+ * 实际并发由 Core 读取配置，并冻结进 preview/start Batch 快照。
  */
 export function parseExecutionBudgetDocument(
   value: Record<string, unknown>,
@@ -258,12 +260,13 @@ export function parseExecutionBudgetDocument(
     if (declared < MAX_CONCURRENT_WORKS_RANGE[0]) {
       failInput(context, 'integer_out_of_range', 'concurrency.maxConcurrentWorks');
     }
-    if (declared > 1) {
-      failInput(context, 'concurrency_not_supported', 'concurrency.maxConcurrentWorks');
+    if (declared > MAX_CONCURRENT_WORKS_RANGE[1]) {
+      failInput(context, 'integer_out_of_range', 'concurrency.maxConcurrentWorks');
     }
   }
 
   return {
+    ...(value.concurrency === undefined ? {} : { concurrency: { maxConcurrentWorks: (value.concurrency as { maxConcurrentWorks: number }).maxConcurrentWorks } }),
     batch: {
       maxRuns,
       maxTotalAttempts,

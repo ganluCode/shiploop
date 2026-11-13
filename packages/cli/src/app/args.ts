@@ -150,6 +150,7 @@ export type AppCliCommandId =
   | 'execution.batch-delivery'
   | 'execution.batch-observe'
   | 'execution.finalize'
+  | 'execution.repair-authorize'
   | 'execution.schedule'
   | 'execution.attempts'
   | 'execution.runs'
@@ -291,6 +292,7 @@ export const APP_CLI_COMMAND_IDS: readonly AppCliCommandId[] = Object.freeze([
   'execution.batch-delivery',
   'execution.batch-observe',
   'execution.finalize',
+  'execution.repair-authorize',
   'execution.schedule',
   'execution.attempts',
   'execution.runs',
@@ -1430,12 +1432,17 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
   'execution.finalize': {
     command: 'execution',
     commandId: 'execution.finalize',
-    valueFlags: ['--project', '--phase', '--revision', '--command-id'],
+    valueFlags: ['--project', '--phase', '--revision', '--command-id', '--repair-authorization'],
     boolFlags: ['--confirm'],
     repeatableFlags: [],
     minPositionals: 1,
     maxPositionals: 1,
     positionalFields: ['batchId'],
+  },
+  'execution.repair-authorize': {
+    command:'execution',commandId:'execution.repair-authorize',
+    valueFlags:['--project','--revision','--input','--command-id'],boolFlags:['--confirm'],repeatableFlags:[],
+    minPositionals:1,maxPositionals:1,positionalFields:['batchId'],
   },
   'execution.schedule': {
     command: 'execution',
@@ -1855,6 +1862,7 @@ const SUBCOMMAND_TO_ID: Readonly<Record<AppCliCommand, Readonly<Record<string, A
       'batch-delivery': 'execution.batch-delivery',
       'batch-observe': 'execution.batch-observe',
       finalize: 'execution.finalize',
+      'repair-authorize': 'execution.repair-authorize',
       schedule: 'execution.schedule',
       attempts: 'execution.attempts',
       runs: 'execution.runs',
@@ -3732,6 +3740,7 @@ export interface ParsedExecutionBatchDelivery {
 
 /** P05-9 Batch finalization: explicit CAS and confirmation are required. */
 export interface ParsedExecutionFinalize {
+  readonly repairAuthorizationId?: string;
   readonly kind: 'command';
   readonly command: 'execution';
   readonly commandId: 'execution.finalize';
@@ -3745,6 +3754,13 @@ export interface ParsedExecutionFinalize {
   readonly revision: number;
   readonly confirm: true;
   readonly explicitCommandId?: string;
+}
+
+export interface ParsedExecutionRepairAuthorize {
+  readonly kind:'command';readonly command:'execution';readonly commandId:'execution.repair-authorize';
+  readonly json:boolean;readonly startTimeoutMs:number;readonly dataRoot?:string;
+  readonly projectId:string;readonly batchId:string;readonly revision:number;readonly inputFile:string;
+  readonly confirm:true;readonly explicitCommandId?:string;
 }
 
 /** P05-9 Phase delivery candidate approval, bound to Batch/Candidate revisions. */
@@ -4369,6 +4385,7 @@ export type ParsedAppCliCommand =
   | ParsedExecutionBatchControl
   | ParsedExecutionBatchDelivery
   | ParsedExecutionFinalize
+  | ParsedExecutionRepairAuthorize
   | ParsedPhaseDeliveryApprove
   | ParsedExecutionRecovery
   | ParsedWorkspaceList
@@ -5262,6 +5279,7 @@ function buildExecution(
         ...base,
         command: 'execution',
         commandId: 'execution.finalize',
+        ...(scan.options.get('--repair-authorization')===undefined?{}:{repairAuthorizationId:requirePlanIdOption(scan,'--repair-authorization',state,'repairAuthorizationId')}),
         operation: 'execution.batch.finalize',
         projectId: requireProjectId(requireOption(scan, '--project', state, 'project'), state),
         phaseId: requirePlanIdOption(scan, '--phase', state, 'phaseId'),
@@ -5270,6 +5288,15 @@ function buildExecution(
         confirm: true,
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
       };
+    }
+    case 'execution.repair-authorize': {
+      if(!scan.bools.has('--confirm'))fail(state,'confirmation_required','confirm');
+      const explicitCommandId=optionalCommandId(scan,state);
+      return {...base,command:'execution',commandId:'execution.repair-authorize',
+        projectId:requireProjectId(requireOption(scan,'--project',state,'project'),state),
+        batchId:requireBatchId(scan.positionals[0] as string,state),revision:requireRevision(scan,state),
+        inputFile:requireInputFile(scan,state),confirm:true,
+        ...(explicitCommandId===undefined?{}:{explicitCommandId})};
     }
     case 'execution.schedule': {
       return {

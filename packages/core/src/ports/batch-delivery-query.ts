@@ -103,6 +103,7 @@ export interface BatchDeliveryBatchView {
 }
 
 export interface BatchDeliveryView {
+  readonly finalization?: BatchDeliveryFinalizationView;
   readonly batch: BatchDeliveryBatchView;
   readonly records: readonly BatchDeliveryFeatureRecord[];
   readonly nextId: string | null;
@@ -134,6 +135,7 @@ export interface PublicBatchDeliveryBudgetView {
 }
 
 export interface PublicBatchDeliveryResult {
+  readonly finalization?: BatchDeliveryFinalizationView;
   readonly schemaVersion: typeof WIRE_MESSAGE_SCHEMA_VERSION;
   readonly scope: 'batch-delivery';
   readonly batch: Omit<BatchDeliveryBatchView, 'deadlineAtUtcMs' | 'budget'> & {
@@ -163,6 +165,15 @@ export interface PublicBatchDeliveryResult {
   readonly integrations: readonly BatchDeliveryIntegrationRecord[];
   readonly nextCursor: string | null;
   readonly limit: number;
+}
+
+export interface BatchDeliveryFinalizationView {
+  readonly candidateId:string;
+  readonly candidateRevision:number;
+  readonly status:'pending_integration'|'awaiting_verification'|'reconciliation_required'|'blocked'|'ready_for_phase_approval';
+  readonly reason:string|null;
+  readonly integrationOperationId:string|null;
+  readonly repairAuthorizationId:string|null;
 }
 
 export interface BatchDeliveryStatusFacts {
@@ -229,12 +240,34 @@ export function isBatchDeliveryPublicSummary(value: unknown): boolean {
   return true;
 }
 
+/** Keep check identities and outcomes here; commands and output belong to the Feature evidence query. */
+function summarizeFeatureDelivery(delivery: FeatureDeliveryDetailResult, batchId: string): FeatureDeliveryDetailResult {
+  const batch = delivery.axes.verification.batch;
+  return {
+    ...delivery,
+    run: delivery.run === null ? null : { ...delivery.run, batchId },
+    axes: {
+      ...delivery.axes,
+      verification: {
+        ...delivery.axes.verification,
+        batch: batch === null ? null : {
+          ...batch,
+          environmentSummary: {},
+          checks: batch.checks.map(check => ({ ...check, argv: ['[omitted]'], cwdRef: null,
+            environmentRef: null, outputTail: null })),
+        },
+      },
+    },
+  };
+}
+
 export function buildBatchDeliveryResult(
   view: BatchDeliveryView,
   cursor: string | null,
   limit: number,
 ): PublicBatchDeliveryResult {
   const result: PublicBatchDeliveryResult = {
+    ...(view.finalization===undefined?{}:{finalization:view.finalization}),
     schemaVersion: WIRE_MESSAGE_SCHEMA_VERSION,
     scope: 'batch-delivery',
     batch: {
@@ -257,7 +290,7 @@ export function buildBatchDeliveryResult(
       reason: record.reason,
       failurePredecessors: [...record.failurePredecessors],
       blockingReasons: [...record.blockingReasons],
-      delivery: record.delivery,
+      delivery: summarizeFeatureDelivery(record.delivery, view.batch.id),
       runs: record.runs.map(run => ({
         runId: run.runId,
         featureId: run.featureId,

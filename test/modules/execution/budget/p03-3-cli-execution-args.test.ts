@@ -353,12 +353,11 @@ describe('F-012 执行授权参数校验（缺少预算/非法日期与整数/�
     );
   });
 
-  it('有效并发大于一 → concurrency_not_supported（本版本单并发）', () => {
-    expectBudgetError(
-      budgetDocument({ concurrency: { maxConcurrentWorks: 2 } }),
-      'concurrency_not_supported',
-      'concurrency.maxConcurrentWorks',
-    );
+  it('accepts a bounded concurrency expectation without changing the server policy', () => {
+    expect(parseExecutionBudgetDocument(budgetDocument({ concurrency: { maxConcurrentWorks: 3 } }),
+      { command: 'execution', commandId: 'execution.preview' }).concurrency).toEqual({ maxConcurrentWorks: 3 });
+    expectBudgetError(budgetDocument({ concurrency: { maxConcurrentWorks: 17 } }),
+      'integer_out_of_range', 'concurrency.maxConcurrentWorks');
     expectBudgetError(
       budgetDocument({ concurrency: { maxConcurrentWorks: 1.5 } }),
       'invalid_integer',
@@ -457,7 +456,7 @@ describe('F-012 完整有限预算参数映射', () => {
       maxTokenTotal: 1000,
       maxCostTotal: 12.5,
     });
-    expect(Object.hasOwn(mapped, 'concurrency')).toBe(false);
+    expect(mapped.concurrency).toEqual({ maxConcurrentWorks: 1 });
   });
 });
 

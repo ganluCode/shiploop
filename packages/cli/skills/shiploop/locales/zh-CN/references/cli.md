@@ -51,6 +51,7 @@ config create/update/watch 均支持 JSON/YAML 和策略内有序 fallbacks。co
 ```text
 execution preview|start|budget|revise
 execution batch-delivery|batch-observe|finalize
+execution repair-authorize <batchId> --project <id> --revision <int> --input <file> --confirm
 execution schedule|attempts|runs|diagnostics|dispatch|resources
 execution sessions|session|session-evidence
 execution recordings|recording-body|result-diagnostics
@@ -71,7 +72,7 @@ feature delivery|feature final-approve|feature finalize
 phase delivery-approve
 ```
 
-Git 和 Workspace 操作必须使用受控命令；清理前先读取 preview，不直接执行任意 shell 或删除 worktree。
+Git 和 Workspace 操作必须使用受控命令。自动清理由 `policies.workspaceCleanup.enabled` 控制，用 `workspace get/operations` 和清理事件核对结果，见 [诊断](diagnostics.md)。`discard-preview/discard` 是独立的人工丢弃流程，不能替代交付后自动清理；不直接删除 worktree。Batch 修复授权与执行参数见 [执行](execution.md)。
 
 ## 基线、资源、知识和备份
 

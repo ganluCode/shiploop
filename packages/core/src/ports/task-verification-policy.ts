@@ -62,6 +62,7 @@ export interface VerificationFullFallback {
 }
 
 export interface ConfirmedTaskVerificationPolicy {
+  readonly phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
   /** Explicit Feature-local checks; never inferred from project fullFallback. */
   readonly featureChecks?: readonly string[];
   /** When present, every executing Feature needs its own explicit scope. */
@@ -72,7 +73,7 @@ export interface ConfirmedTaskVerificationPolicy {
   readonly fullFallback?: VerificationFullFallback;
 }
 
-const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks', 'featureChecksByFeature'] as const;
+const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks', 'featureChecksByFeature', 'phaseChecksByPhase'] as const;
 const CHECK_KEYS = [
   'checkKey',
   'scope',
@@ -333,6 +334,7 @@ export function validateConfirmedTaskVerificationPolicy(
   const object = requirePlainObject(value, context, field);
   rejectUnknownKeys(object, POLICY_KEYS, context, field);
   const result: {
+    phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
     featureChecks?: readonly string[];
     featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
     requireChecksBeforeDone?: boolean;
@@ -381,6 +383,19 @@ export function validateConfirmedTaskVerificationPolicy(
     });
     result.featureChecksByFeature = Object.fromEntries(entries);
   }
+  if (object.phaseChecksByPhase !== undefined) {
+    requireProjectScopedDefinitions(context);
+    const scopes=requirePlainObject(object.phaseChecksByPhase,context,`${field}.phaseChecksByPhase`);
+    if(!Object.keys(scopes).length || Object.keys(scopes).length>TASK_CHECK_MODULES_MAX_COUNT) throw fieldError(context,`${field}.phaseChecksByPhase`,'Phase scopes must be a nonempty bounded map');
+    result.phaseChecksByPhase=Object.fromEntries(Object.entries(scopes).map(([id,value])=>{
+      validateReference(id,context,`${field}.phaseChecksByPhase`);
+      const refs=validateStringList(value,context,`${field}.phaseChecksByPhase.${id}`,{min:1,max:TASK_CHECK_DEFINITIONS_MAX_COUNT,path:false});
+      if(new Set(refs).size!==refs.length || refs.some(ref=>!checks?.some(check=>check.checkKey===ref && check.scope!=='project' && check.required))) {
+        throw fieldError(context,`${field}.phaseChecksByPhase.${id}`,'Phase checks must reference unique required non-project checks');
+      }
+      return [id,refs];
+    }));
+  }
   if (object.fullFallback !== undefined) {
     result.fullFallback = validateFullFallback(
       object.fullFallback,
@@ -409,7 +424,7 @@ export function featureCheckRefs(policy: ConfirmedTaskVerificationPolicy | undef
 }
 
 export function featureOnlyCheckRefs(policy: ConfirmedTaskVerificationPolicy): ReadonlySet<string> {
-  return new Set([...(policy.featureChecks ?? []), ...Object.values(policy.featureChecksByFeature ?? {}).flat()]);
+  return new Set([...(policy.featureChecks ?? []), ...Object.values(policy.featureChecksByFeature ?? {}).flat(), ...Object.values(policy.phaseChecksByPhase ?? {}).flat()]);
 }
 
 export function localTaskChecks(policy: ConfirmedTaskVerificationPolicy, taskId?: string): readonly CheckDefinition[] {

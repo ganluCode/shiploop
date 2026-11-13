@@ -91,6 +91,7 @@ export const BIND_OVERRIDE_ENV_KEYS = [
 const ALLOWED_OPTION_KEYS = [
   'workToolAuthority',
   'workRuntimeFactory',
+  'workTaskVerificationFactory',
   'gitAgentRuntimeFactory',
   'workRecordingMode',
   'batchDeliveryFactory',
@@ -121,6 +122,8 @@ export interface HostStartOptions {
   readonly workToolAuthority?: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>;
   /** Trusted code injection only; not accepted from CLI, environment or discovery. */
   readonly workRuntimeFactory?: WorkRuntimeFactory;
+  /** Trusted verifier override for embedded integration harnesses; omitted keeps the production verifier. */
+  readonly workTaskVerificationFactory?: CoreApplicationOptions['workTaskVerificationFactory'];
   readonly executionReadiness?: CoreApplicationOptions['executionReadiness'];
   readonly gitAgentRuntimeFactory?: CoreApplicationOptions['gitAgentRuntimeFactory'];
   /** Explicit trusted recording policy; omitted means required. Not a request/env/CLI option. */
@@ -416,6 +419,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       ...(options.projectResourceSources === undefined ? {} : { projectResourceSources: options.projectResourceSources }),
       ...(options.notificationChannels === undefined ? {} : { notificationChannels: options.notificationChannels }),
       workRuntimeFactory: options.workRuntimeFactory,
+      ...(options.workTaskVerificationFactory === undefined ? {} : { workTaskVerificationFactory: options.workTaskVerificationFactory }),
       gitAgentRuntimeFactory: options.gitAgentRuntimeFactory,
       workRecordingMode: options.workRecordingMode,
       batchDeliveryFactory: options.batchDeliveryFactory,
@@ -449,29 +453,39 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     work.enterRecovery();
     if (!locked.writer.dataRestoreIsolation) await locked.writer.baselineExecutionService.recover();
     await work.recover();
+    if(!locked.writer.dataRestoreIsolation) await locked.writer.batchDeliveryRuntime.recover();
     const baseline = locked.writer.baselineExecutionService;
     // P07-4 / F-008：默认通知运行时纳入同一活动门：quiesce 停止新认领，
     // 有限预算内在途发送收尾；未确认时停止流程保持隔离，不关闭状态库。
     const notifications = locked.writer.notificationRuntime;
+    const workspaceCleanup = locked.writer.workspaceCleanupRuntime;
+    const batchFinalization = locked.writer.batchFinalizationRuntime;
+    const batchDelivery = locked.writer.batchDeliveryRuntime;
     const activityGate: HostActivityGate = {
       enterQuiesce() {
         const local = baseline.enterQuiesce(options.baselineStopPolicy ?? 'wait');
         const runtime = work.enterQuiesce();
         const notificationQuiesce = notifications.enterQuiesce();
+        const cleanupQuiesce = workspaceCleanup.enterQuiesce();
+        const batchQuiesce = batchFinalization.enterQuiesce();
+        const integrationQuiesce = batchDelivery.enterQuiesce();
         const delivery = locked.writer.commandService.deliveryActivity?.enterQuiesce();
         const additional = options.activityGate?.enterQuiesce();
-        return { accepted: local.accepted + runtime.accepted + notificationQuiesce.accepted + (delivery?.accepted ?? 0) + (additional?.accepted ?? 0) };
+        return { accepted: local.accepted + runtime.accepted + notificationQuiesce.accepted + cleanupQuiesce.accepted + batchQuiesce.accepted + integrationQuiesce.accepted + (delivery?.accepted ?? 0) + (additional?.accepted ?? 0) };
       },
       async awaitQuiesce(budgetMs) {
-        const [local, runtime, notificationSettled, delivery, additional] = await Promise.all([
+        const [local, runtime, notificationSettled, cleanupSettled, batchSettled, integrationSettled, delivery, additional] = await Promise.all([
           baseline.awaitQuiesce(budgetMs),
           work.awaitQuiesce(budgetMs),
           notifications.awaitQuiesce(budgetMs),
+          workspaceCleanup.awaitQuiesce(budgetMs),
+          batchFinalization.awaitQuiesce(budgetMs),
+          batchDelivery.awaitQuiesce(budgetMs),
           locked.writer.commandService.deliveryActivity?.awaitQuiesce(budgetMs),
           options.activityGate?.awaitQuiesce(budgetMs),
         ]);
-        return { confirmed: local.confirmed && runtime.confirmed && notificationSettled.confirmed && (delivery?.confirmed ?? true) && (additional?.confirmed ?? true),
-          pending: [...local.pending, ...runtime.pending, ...notificationSettled.pending, ...(delivery?.pending ?? []), ...(additional?.pending ?? [])] };
+        return { confirmed: local.confirmed && runtime.confirmed && notificationSettled.confirmed && cleanupSettled.confirmed && batchSettled.confirmed && integrationSettled.confirmed && (delivery?.confirmed ?? true) && (additional?.confirmed ?? true),
+          pending: [...local.pending, ...runtime.pending, ...notificationSettled.pending, ...cleanupSettled.pending, ...batchSettled.pending, ...integrationSettled.pending, ...(delivery?.pending ?? []), ...(additional?.pending ?? [])] };
       },
     };
     const store = createHostFileStore({ canonicalRoot });
@@ -613,6 +627,8 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     });
     lifecycle = 'ready';
     locked.writer.executionProgress.start();
+    workspaceCleanup.start();
+    batchFinalization.start();
     work.start();
     // P07-4 / F-008：锁 + Schema + 恢复核对完成后启动本地通知服务（立即补扫
     // 积压 + 周期持久补扫）；通知恢复不自动恢复业务 Task 或新建 Run/Attempt。

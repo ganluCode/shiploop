@@ -23,7 +23,6 @@ export function buildFeatureCloseoutPlan(policy: unknown, featureCheckKeys?: rea
 /** Integration runs before successor code exists; select only delivered inputs. */
 export function buildPredecessorCheckPlan(policy: unknown, predecessorIds: readonly string[]): VerificationPlan {
   const confirmed = validateConfirmedTaskVerificationPolicy(policy ?? {}, { operation: 'Integration.checkPlan' });
-  if (confirmed.featureChecksByFeature === undefined) return buildVerificationPlan({ policy, changedPaths: [], candidate: null });
   const plans = predecessorIds.map(id => buildFeatureCloseoutPlan(confirmed, featureCheckRefs(confirmed, id), id));
   const failed = plans.find(plan => plan.status !== 'ready');
   if (failed) return failed;
@@ -32,4 +31,16 @@ export function buildPredecessorCheckPlan(policy: unknown, predecessorIds: reado
   const refs = checks.map(check => check.checkKey);
   return { ...plans[0], selectedChecks: checks, selectedCheckKeys: refs,
     unselectedCheckKeys: confirmed.checkDefinitions!.filter(check => !refs.includes(check.checkKey)).map(check => check.checkKey) };
+}
+
+/** A merge must exercise explicitly confirmed cross-module wiring, without a project-wide fallback. */
+export function buildPhaseIntegrationCheckPlan(policy: unknown, phaseId: string, leafIds: readonly string[]): VerificationPlan {
+  const confirmed=validateConfirmedTaskVerificationPolicy(policy ?? {},{operation:'PhaseIntegration.checkPlan'});
+  const base=buildPredecessorCheckPlan(confirmed,leafIds);
+  const refs=confirmed.phaseChecksByPhase?.[phaseId];
+  if(base.status!=='ready')return base;
+  if(!refs?.length)return {...base,status:'inconclusive',selectedChecks:[],selectedCheckKeys:[],reasonCode:'phase_integration_checks_missing',reason:'Explicit cross-module integration checks are required'};
+  const checks=[...new Map([...base.selectedChecks,...refs.map(ref=>confirmed.checkDefinitions!.find(check=>check.checkKey===ref)!)].map(check=>[check.checkKey,check])).values()];
+  const keys=checks.map(check=>check.checkKey);
+  return {...base,selectedChecks:checks,selectedCheckKeys:keys,unselectedCheckKeys:confirmed.checkDefinitions!.filter(check=>!keys.includes(check.checkKey)).map(check=>check.checkKey)};
 }

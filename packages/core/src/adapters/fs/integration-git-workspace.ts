@@ -109,7 +109,7 @@ export function createIntegrationGitWorkspace(options: {
     let lease;
     try {
       lease = await metadataLock.acquire({ repoIdentity: input.plan.target.repoIdentity, workspacePath,
-        gitCommonDir: input.plan.target.gitCommonDir, operationId: randomUUID() });
+        gitCommonDir: input.plan.target.gitCommonDir, operationId: randomUUID(), signal: input.signal });
     } catch {
       throw new IntegrationGitError('git_lock_present');
     }
@@ -188,8 +188,10 @@ export function createIntegrationGitWorkspace(options: {
     const commonDir = await safeRealpath(text((await run(source,
       ['rev-parse', '--path-format=absolute', '--git-common-dir'], input)).output).trim());
     const head = oid(text((await run(source, ['rev-parse', '--verify', 'HEAD^{commit}'], input)).output));
-    const refs = text((await run(source, ['for-each-ref', '--format=%(refname) %(objectname)'], input)).output);
-    const remoteRefs = text((await run(source, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes'], input)).output);
+    const targetRef = await run(source, ['symbolic-ref', '--quiet', 'HEAD'], input, [0, 1]);
+    if (targetRef.exitCode !== 0 && targetRef.exitCode !== 1) throw new IntegrationGitError('git_failed');
+    const refs = targetRef.exitCode === 0 ? text(targetRef.output).trim() : 'HEAD';
+    const remoteRefs = '';
     const indexPath = text((await run(source, ['rev-parse', '--path-format=absolute', '--git-path', 'index'], input)).output).trim();
     let indexDigest: string;
     try { indexDigest = sha(await readFile(indexPath)); } catch { throw new IntegrationGitError('source_changed'); }

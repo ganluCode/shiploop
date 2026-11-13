@@ -50,21 +50,23 @@ const WORKER_SCRIPT = [
   "setInterval(()=>fs.appendFileSync('heartbeat.txt','x'),20)",
 ].join(';');
 
-const GIT_HOOK = [
+function gitHook(markerPath: string, holdPath: string): string {
+  const shellPath = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  return [
   '#!/bin/sh',
   '# P07-1 / F-001 test fault point: after the real task commit is durable,',
   '# block the driver return (and therefore the receipt transaction) while the',
   '# hold file exists. Bounded by a finite wait; exits 0 either way.',
-  'common_dir=$(git rev-parse --git-common-dir)',
-  'marker="$common_dir/p07-1-git-barrier.json"',
-  'hold="$common_dir/p07-1-git-hold"',
+  `marker=${shellPath(markerPath)}`,
+  `hold=${shellPath(holdPath)}`,
   'if [ -f "$hold" ]; then',
   '  printf \'{"pid":%s,"head":"%s","startedAt":"%s"}\\n\' "$$" "$(git rev-parse HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$marker"',
   '  i=0',
   '  while [ -f "$hold" ] && [ "$i" -lt 480 ]; do sleep 0.5 2>/dev/null || sleep 1; i=$((i+1)); done',
   'fi',
   'exit 0',
-].join('\n');
+  ].join('\n');
+}
 
 export interface ControlledProcessEntry {
   readonly pid: number;
@@ -142,6 +144,14 @@ export async function openFaultBarrierFixture(
   const env = createIsolatedHostEnvironment({ prefix: options.prefix ?? 'shiploop-p07f001-' });
   const fixture = await openBindingFixture({
     secondTask: options.dependentTask, secondTaskDependsOnFirst: options.dependentTask,
+    verificationPolicy: {
+      checkDefinitions: [{
+        checkKey: 'tests', scope: 'task', kind: 'command',
+        argv: [process.execPath, '-e', 'console.log("SHIPLOOP_NODE_CHECK_RESULT="+JSON.stringify({schemaVersion:1,protocol:"shiploop.node-check",collected:true,testCount:1,targets:["p07-1-f001"]}))'],
+        cwdRef: null, environmentRef: null, timeout: 60_000, required: true, requirementRefs: [],
+      }],
+      fullFallback: { checkRefs: ['tests'] },
+    },
     deliveryPolicy: {
       commitMode: 'task_and_feature',
       gitIdentity: { name: 'P07 F001 Owner', email: 'p07-f001@example.test', confirmed: true },
@@ -196,8 +206,9 @@ export async function openFaultBarrierFixture(
   const gitMarkerPath = join(gitDir, 'p07-1-git-barrier.json');
   if (options.gitBarrier === true) {
     mkdirSync(hooksDir, { recursive: true });
-    writeFileSync(join(hooksDir, 'post-commit'), GIT_HOOK, { mode: 0o755 });
+    writeFileSync(join(hooksDir, 'post-commit'), gitHook(gitMarkerPath, gitHoldPath), { mode: 0o755 });
     chmodSync(join(hooksDir, 'post-commit'), 0o755);
+    git(['config', '--local', 'core.hooksPath', hooksDir], fixture.box.repoDirA);
     writeFileSync(gitHoldPath, 'hold\n');
   }
   fixture.session.close();

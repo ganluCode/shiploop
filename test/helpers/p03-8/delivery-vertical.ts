@@ -78,6 +78,8 @@ export interface DeliveryVertical {
 }
 
 export async function openDeliveryVertical(options: { brokenDownstream?: boolean; noChange?: boolean; taskCommits?: boolean; finalChanges?: boolean; confirmProjectProfile?: boolean;
+  parallelLeafFiles?: boolean | 'conflict';
+  gitAgentRuntimeFactory?: import('../../../packages/core/src/ports/git-agent-production.ts').ProductionGitAgentRuntimeFactory;
   nowUtcMs?: () => number;
   repairReadme?: string;
   reserveFinalResources?: boolean;
@@ -122,6 +124,14 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
     return { ...first, entries: first.entries.map(entry => ({ ...entry, adapter: {
       async start(request: RuntimeExecutionRequest) {
         runtimeCalls += 1;
+        if (options.parallelLeafFiles && request.identity.purpose==='work' && request.identity.taskId.startsWith('leaf-')) {
+          return createFakeWorkRuntimeFactory({providers:[{providerId:'test-provider',models:['fake-model']}],commandProcess:processes,
+            toolCommands:{probe:{argv:['/usr/bin/true'],timeoutMs:5000}},
+            script:{schemaVersion:1,steps:[{op:'write_file',path:options.parallelLeafFiles==='conflict'?'leaf.txt':`${request.featureId}.txt`,
+              content:options.parallelLeafFiles==='conflict'?`${request.featureId}\n`:'leaf\n'},
+              {op:'tool_command',name:'probe'},
+              {op:'message',role:'assistant',text:'leaf complete'}]} })(context).entries[0]!.adapter.start(request);
+        }
         const selected = request.prompt.kind === 'feature-repair-prompt' ? repair
           : request.identity.purpose === 'work' && request.identity.taskId === 't-2' ? second : first;
         return selected.entries[0]!.adapter.start(request);
@@ -134,8 +144,10 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
     dataRoot: fixture.box.dataRoot, nowUtcMs,
     capabilityCatalog: createStaticRuntimeCapabilityCatalog([
       { runtimeId: 'fake', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] },
+      { runtimeId: 'pi', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] },
     ]),
     workRuntimeFactory,
+    gitAgentRuntimeFactory: options.gitAgentRuntimeFactory,
     featureDeliveryFactory: (): FeatureDeliveryDependencies => ({
       verify: input => dependencies.verify(input), readIntent: input => dependencies.readIntent(input),
       commit: { commit: input => dependencies.commit.commit(input) },

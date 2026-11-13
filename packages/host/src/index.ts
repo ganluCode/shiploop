@@ -50,6 +50,8 @@
  * - 三个面加载本模块仍不监听端口、不读用户目录、不启动进程、不写文件；
  */
 export * from './contract/index.js';
+export {validateBatchRepairAuthorizationPayload,validateBatchRepairAuthorizationResult} from 'shiploop-core/protocol';
+export type {BatchRepairAuthorizationPayload,BatchRepairAuthorizationResult} from 'shiploop-core/protocol';
 export * from './storage/index.js';
 export * from './locking/index.js';
 export * from './runtime/index.js';

@@ -1,5 +1,5 @@
 import { readCurrentWorkspaceWriter, isUnstartedClaimBeforeWorkspacePreparation } from './workspace-writer.js';
-import { canRecoverFailedVerification } from './failed-verification-recovery.js';
+import { canRecoverFailedVerification, canRecoverFailedRuntime } from './failed-verification-recovery.js';
 import { createSqliteAttemptAccess } from './attempt-store.js';
 import { readVerificationProcesses } from './verification-processes.js';
 import { randomUUID } from 'node:crypto';
@@ -178,7 +178,8 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
               revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND execution_version = ?
                 AND execution_version < ${Number.MAX_SAFE_INTEGER}`)
               .run(timestamp, row.project_id, row.task_id, row.execution_version);
-            if (terminal && !canRecoverFailedVerification(session, attempts.getAttempt(row.project_id, row.id))) {
+            const historical = attempts.getAttempt(row.project_id, row.id);
+            if (terminal && !canRecoverFailedVerification(session, historical) && !canRecoverFailedRuntime(session, historical)) {
               gaps.push('terminal_attempt_reconciliation_required');
             }
             else if (!terminal && changed.changes === 0) gaps.push('task_version_mismatch');
@@ -228,7 +229,10 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             AND (a.status = 'interrupted' OR (a.status = 'failed' AND a.error_kind = 'non_code_failure'
               AND a.execution_stage = 'verification' AND r.status = 'paused' AND r.reason = 'infrastructure_error'
               AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = a.task_id AND t.project_id = a.project_id
-                AND t.status = 'pending' AND t.execution_version = a.execution_version)))
+                AND t.status = 'pending' AND t.execution_version = a.execution_version))
+              OR (a.status='failed' AND a.execution_stage='runtime' AND r.status='paused' AND r.reason='runtime_failed'
+                AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.project_id=a.project_id
+                  AND t.status='failed' AND t.execution_version=a.execution_version)))
             AND NOT (r.status = 'cancelled' AND NOT EXISTS
               (SELECT 1 FROM workspace_leases cancelled_l WHERE cancelled_l.owner_id = a.id
                AND cancelled_l.state IN ('held', 'quarantined')))
@@ -332,12 +336,13 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             AND e.sequence = (SELECT MAX(latest.sequence) FROM state_events latest
               WHERE latest.event_type = 'work.recovery.updated' AND latest.attempt_id = e.attempt_id
                 AND json_extract(latest.payload, '$.phase') IN ('recorded', 'reprobed'))
-            AND a.project_id = ? AND a.status = 'interrupted'
+            AND a.project_id = ?
             AND r.status IN ('interrupted', 'paused')
             ${targetFilter}
-            AND EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id = a.project_id
+            AND ((a.status = 'failed' AND a.execution_stage = 'runtime' AND r.status = 'paused' AND r.reason = 'runtime_failed')
+              OR (a.status = 'interrupted' AND EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id = a.project_id
               AND g.attempt_id = a.id AND g.run_id = a.run_id AND g.status = 'pending'
-              AND g.operation_type = 'task_commit')
+              AND g.operation_type = 'task_commit')))
           ORDER BY e.sequence LIMIT ${LIMIT + 1}`).all(projectId, targetId) as { payload: string }[];
         if (rows.length > LIMIT) throw new StorageError('conflict', 'WorkStartupRecovery.backlog', 'recovery_history_limit');
         return rows.map(row => JSON.parse(row.payload) as WorkStartupRecoveryEvidence);

@@ -23,6 +23,7 @@ import { validatePhaseMutationInput } from '../../ports/phase-lifecycle.js';
 import { validateFeaturePhaseMoveInput } from '../../ports/feature-phase.js';
 import { entityLabelCondition } from './entity-label-condition.js';
 import { randomUUID } from 'node:crypto';
+import { countHeldBatchDeliveryLeases, countUnconfirmedBatchDeliveryWriters } from './batch-delivery-closeout.js';
 import { createFeatureBranchName } from '../../ports/git-naming.js';
 import type Database from 'better-sqlite3';
 import { StorageError } from '../../ports/errors.js';
@@ -835,7 +836,9 @@ export function createSqlitePlanAccess(
           JOIN execution_batches b ON b.id = s.batch_id
           WHERE b.project_id = ? AND b.phase_id = ?
             AND (s.status <> 'stopped' OR s.stop_confirmed IS NOT 1) LIMIT 1`).get(valid.projectId, current.id);
-        if (batch !== undefined || execution !== undefined || stop !== undefined) {
+        if (batch !== undefined || execution !== undefined || stop !== undefined
+          || countHeldBatchDeliveryLeases(db,valid.projectId,current.id)>0
+          || countUnconfirmedBatchDeliveryWriters(db,valid.projectId,current.id)>0) {
           throw conflict(operation, 'Phase 仍有活动执行或未核验停止的占用', entity, { reason: 'phase_execution_active' });
         }
       }

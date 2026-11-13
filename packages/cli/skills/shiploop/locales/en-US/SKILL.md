@@ -27,7 +27,7 @@ export FEATURE_ID="<feature-id>"
 
 Prefer --data-root "$DATA_ROOT" --json for automation.
 
-Before writing requirements/designs or planning, read [documentation conventions](references/documentation.md). Documents live in the repository; init neither writes PRDs nor automatically scans docs to start planning.
+Before writing requirements/designs or planning, read [documentation conventions](references/documentation.md) and query `project documents`. PRDs/designs default to the managed project data directory, independent of source branches; repository docs remain a compatibility source. Init neither writes PRDs nor automatically scans docs to start planning.
 
 1. Start/check Host with shiploop host start/status.
 2. Preview project init, then confirm explicitly.
@@ -51,6 +51,8 @@ Use receipt get, then Run/Batch queries after timeouts. Inspect execution recove
 - GitAgent repair is authorized by Core and consumed by the default Host consumer. A Runtime result of `modified` means a candidate was produced; it does not mean candidate verification, Git commit, or successor unlock succeeded.
 - Candidates must pass independent verification, controlled Git commit, `integrationResult` publication, and successor-baseline binding. Unknown stop state, owner/version drift, or unsettled resources remain blocked; never delete locks, edit the database, or release leases manually.
 - Models must not commit, merge, push, edit official metadata, or operate SQLite directly. Formal Git delivery still follows `auto_push` and Core approval/acceptance boundaries.
+- See [execution](references/execution.md) for concurrency, Batch finalization and conflict authorization. Batch repair requires `execution repair-authorize`, then explicit `execution finalize --repair-authorization`; authorization is not execution, and Feature auto-fix authority cannot authorize Batch repair.
+- Feature delivery or successful push does not prove worktree cleanup. Query `workspace get/operations` and follow [cleanup diagnostics](references/diagnostics.md) to verify policy, retention reasons and final operations. A remaining directory never authorizes forced deletion.
 
 ```bash
 shiploop project overview "$PROJECT_ID" --data-root "$DATA_ROOT" --json

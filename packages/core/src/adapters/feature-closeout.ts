@@ -162,7 +162,7 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
             if (evidence.status !== 'passed' || evidence.codeDigest !== code || !approval(code).valid) throw new Error('closeout_delivery_invalidated');
             await verifyEvidence(projectId, row.evidenceRef);
             const git = createFinalizationGitDelivery({ operations, inspector, driver: options.driverFor(projectId, signal),
-              lock: options.lock, publisher: options.publisher, artifacts, nowMs: now,
+              lock: options.lock, signal, publisher: options.publisher, artifacts, nowMs: now,
               transact: callback => atomic.transact('FeatureCloseout.git', tx => {
                 transaction = tx; try { return callback(); } finally { transaction = undefined; }
               }),

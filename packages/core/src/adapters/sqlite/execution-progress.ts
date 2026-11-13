@@ -5,13 +5,15 @@ import { createProgressLogWriter } from '../fs/execution-progress-log.js';
 type EventRow = { sequence: number; project_id: string | null; event_type: string; aggregate_type: string;
   aggregate_id: string; run_id: string | null; attempt_id: string | null; execution_stage: string | null;
   payload: string; occurred_at: number };
-type RunRow = { id: string; project_id: string; feature_id: string; status: string; reason: string | null };
+type RunRow = { id: string; project_id: string; feature_id: string; batch_id: string; status: string; reason: string | null };
 type ActiveRow = { id: string; project_id: string; run_id: string; task_id: string; execution_stage: string;
   session_status: string | null; started_at: number | null; recording_watermark: number | null;
   activity_kind: string | null; activity_at: number | null; held: number; done: number; total: number };
 
 const safe = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : 'unknown';
 const NODE_LABELS: Readonly<Record<string, string>> = {
+  'workspace.cleanup_evaluated': 'Workspace cleanup',
+  'workspace.operation_updated': 'Workspace operation',
   'execution.run.dispatched': 'Run queued', 'execution.run.resumed': 'Run resumed',
   'execution.run.paused': 'Pause requested', 'execution.run.cancelling': 'Cancellation requested',
   'execution.run.cancelled': 'Run cancelled', 'execution.run.ended': 'Run ended',
@@ -42,7 +44,8 @@ export function createExecutionProgressLog(options: {
     return safe(taskId ? value?.taskCode ?? taskId : value?.featureCode ?? run.feature_id);
   }
   function emit(run: RunRow, at: number, node: string, detail: string, taskId?: string) {
-    writer.append(run.id, `${new Date(at).toISOString()} ${identity(run.project_id, run, taskId)} | ${node} | ${detail}`);
+    const line = `${new Date(at).toISOString()} ${identity(run.project_id, run, taskId)} | ${node} | ${detail}`;
+    writer.appendBatch(run.batch_id, `${line} runId=${run.id}`);
   }
   function runFor(event: EventRow, payload: Record<string, unknown>): { run: RunRow; taskId?: string } | undefined {
     let runId = event.run_id ?? (event.aggregate_type === 'run' ? event.aggregate_id : typeof payload.runId === 'string' ? payload.runId : null);
@@ -70,7 +73,7 @@ export function createExecutionProgressLog(options: {
         .get(event.project_id, event.aggregate_id) as { id: string } | undefined;
       runId = r?.id ?? null;
     }
-    const run = runId ? db.prepare('SELECT id,project_id,feature_id,status,reason FROM runs WHERE id=? AND project_id=?')
+    const run = runId ? db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE id=? AND project_id=?')
       .get(runId, event.project_id) as RunRow | undefined : undefined;
     return run ? { run, taskId } : undefined;
   }
@@ -114,7 +117,7 @@ export function createExecutionProgressLog(options: {
         if (owner.taskId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) verification(owner.run,owner.taskId);
         emit(owner.run, event.occurred_at, node!, `event=${event.sequence}`
           + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
-          + ['status','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
+          + ['status','reason','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
             .map(key => ` ${key}=${safe(payload[key])}`).join(''), owner.taskId);
         if (event.event_type === 'task.attempt.updated' && payload.fallback && typeof payload.fallback === 'object') {
           const fallback = payload.fallback as Record<string, unknown>;
@@ -124,7 +127,7 @@ export function createExecutionProgressLog(options: {
       }
       if (events.length) { const next = events.at(-1)!.sequence; writer.saveCursor(next); cursor = next; }
       const at = now();
-      const waitingRuns = db.prepare(`SELECT r.id,r.project_id,r.feature_id,r.status,r.reason FROM runs r
+      const waitingRuns = db.prepare(`SELECT r.id,r.project_id,r.feature_id,r.batch_id,r.status,r.reason FROM runs r
         WHERE r.status IN ('queued','running','pausing','paused','cancelling') AND NOT EXISTS (
           SELECT 1 FROM attempts a WHERE a.run_id=r.id AND a.status IN ('preparing','executing','verifying'))
         ORDER BY r.created_at,r.id LIMIT 256`).all() as RunRow[];
@@ -148,7 +151,7 @@ export function createExecutionProgressLog(options: {
         ORDER BY a.created_at,a.id LIMIT 256`).all() as ActiveRow[];
       const seen = new Set<string>(waitingRuns.map(run => `run:${run.id}`));
       for (const a of active) {
-        const run = db.prepare('SELECT id,project_id,feature_id,status,reason FROM runs WHERE id=? AND project_id=?')
+        const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE id=? AND project_id=?')
           .get(a.run_id, a.project_id) as RunRow;
         seen.add(a.id);
         if (a.execution_stage === 'verification' || a.execution_stage === 'commit') verification(run,a.task_id);

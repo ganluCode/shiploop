@@ -12,7 +12,7 @@ import type { GitPublicMetadataLock } from '../ports/git-public-metadata-lock.js
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import type { IntegrationExecutionObservation } from '../ports/git-integration-journal.js';
 import type { IntegrationVerificationExecutionInput } from '../ports/integration-verification.js';
-import { createSqliteDagIntegrationContext, integrationFailure, integrationHash } from './sqlite/dag-integration-context.js';
+import { createSqliteDagIntegrationContext, integrationFailure, integrationHash, integrationContextDigest } from './sqlite/dag-integration-context.js';
 import { createSqliteGitIntegrationJournal } from './sqlite/git-integration-journal.js';
 import { createIntegrationPlan } from '../ports/integration-plan.js';
 import { createIntegrationExecutionPlan, computeCoveredInputDigest } from '../ports/integration-execution-plan.js';
@@ -66,6 +66,7 @@ export function assembleDagIntegration(options: {
   const repairAuthorizations = createSqliteIntegrationRepairAuthorizations(session, { nowUtcMs: now });
   const hostOwner = randomUUID();
   const pending = new Map<string,Promise<void>>();
+  const projectTails = new Map<string, Promise<void>>();
   const pendingRepairContexts = new Map<string,Promise<IntegrationRepairContextReceipt>>();
   const pendingRepairConsumers = new Map<string,Promise<IntegrationRepairConsumeResult>>();
   let accepting = true, scanPromise: Promise<void> | undefined;
@@ -200,7 +201,7 @@ export function assembleDagIntegration(options: {
     const current=context.snapshot(projectId,runId);
     await verifyDeliveries(current);
     const frozen=context.snapshot(projectId,runId);
-    if(integrationHash(current)!==integrationHash(frozen)) integrationFailure('authorization_changed');
+    if(integrationContextDigest(current)!==integrationContextDigest(frozen)) integrationFailure('authorization_changed');
     if(frozen.predecessors.length===1) {
       const parent=frozen.predecessors[0]!;
       const proof={projectId,runId,authorizationDigest:frozen.auth.authorizationDigest,featureId:parent.feature.id,
@@ -211,7 +212,7 @@ export function assembleDagIntegration(options: {
         locator:`integrations/reuse/${runId}/${randomUUID()}.json`,expectedHash:createHash('sha256').update(content).digest('hex'),content:[content]});
       atomic.transact('DagIntegration.reuseSingle',tx=>{
         const live=context.read(tx,projectId,runId);
-        if(integrationHash(live)!==integrationHash(frozen))integrationFailure('authorization_changed');
+        if(integrationContextDigest(live)!==integrationContextDigest(frozen))integrationFailure('authorization_changed');
         const source=tx.createIntegrationPlan({projectId,phaseId:live.batch.phaseId,batchId:live.batch.id,successorFeatureId:live.feature.id,
           targetBaseline:live.auth.targetBaseline,predecessors:[{projectId,phaseId:live.batch.phaseId,featureId:parent.feature.id,
             dependencyPassed:true,coveredInputIds:[parent.feature.id],ancestorVerified:true,delivery:{commitSha:parent.operation.actualCommit,
@@ -231,7 +232,7 @@ export function assembleDagIntegration(options: {
     }
     const admission=atomic.transact('DagIntegration.admit',tx=>{
       const live=context.read(tx,projectId,runId);
-      if(integrationHash(live)!==integrationHash(frozen)) integrationFailure('authorization_changed');
+      if(integrationContextDigest(live)!==integrationContextDigest(frozen)) integrationFailure('authorization_changed');
       const previous=db.prepare('SELECT operation_id FROM integration_execution_claims WHERE project_id=? AND run_id=?').get(projectId,runId) as {operation_id:string}|undefined;
       if(previous)return { ...context.claim(projectId,previous.operation_id), fresh:false };
       const inputs=live.predecessors.map(parent=>({inputId:parent.feature.id,digest:integrationHash({planDigest:parent.feature.planDigest,commit:parent.operation.actualCommit,evidence:parent.evidenceDigest})}));
@@ -345,14 +346,23 @@ export function assembleDagIntegration(options: {
     if(run.inputSnapshot.integrationAuthorization===undefined||readRunExecutionBaseline(db,run))return;
     const key=`${projectId}:${runId}`;
     const prior=pending.get(key);if(prior)return prior;
-    if(pending.size>0) integrationFailure('resource_busy');
-    const work=execute(projectId,runId);pending.set(key,work);
+    const predecessor = projectTails.get(projectId) ?? Promise.resolve();
+    let release!: () => void;
+    const turn = new Promise<void>(resolve => { release = resolve; });
+    const queued = predecessor.then(() => turn);
+    projectTails.set(projectId, queued);
+    const work=predecessor.then(() => execute(projectId,runId));
+    pending.set(key,work);
     try{await work;}catch(error){
       const reason=error && typeof error==='object' && 'details' in error ? (error as {details?:{reason?:unknown}}).details?.reason : undefined;
       const recorded=typeof reason==='string' && /^[a-z][a-z0-9_]{0,63}$/.test(reason) ? reason : 'integration_pending';
       session.transactWrite('DagIntegration.reason',()=>db.prepare(`UPDATE runs SET reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND status='queued' AND reason IS NOT ?`)
         .run(recorded,now(),projectId,runId,recorded));throw error;
-    }finally{if(pending.get(key)===work)pending.delete(key);}
+    }finally{
+      release();
+      if(pending.get(key)===work)pending.delete(key);
+      void queued.finally(() => { if(projectTails.get(projectId)===queued) projectTails.delete(projectId); });
+    }
     const fresh=atomic.transact('DagIntegration.run',tx=>tx.getExecutionRun(projectId,runId));
     if(!readRunExecutionBaseline(db,fresh))integrationFailure('integration_pending');
   }

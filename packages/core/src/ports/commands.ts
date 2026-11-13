@@ -43,6 +43,7 @@ import { validateSettingsPayload } from './settings-schema.js';
 import { validateManagedDocumentSources, type ManagedDocumentSource } from './managed-documents.js';
 import type { SettingsPayload } from './settings-schema.js';
 import type { BatchDeliveryCommandPayload, PhaseDeliveryApprovePayload } from './batch-delivery-commands.js';
+import { BATCH_REPAIR_AUTHORIZE, validateBatchRepairAuthorizationPayload, type BatchRepairAuthorizationPayload } from './batch-repair-authorization.js';
 import { validatePlanningRequest } from './planning-candidates.js';
 import type { ValidatedPlanningRequest } from './planning-candidates.js';
 import { validateCreateProjectInput, validateUpdateProjectInput } from './state-store.js';
@@ -190,6 +191,7 @@ export const COMMAND_OPERATIONS = [
   // P03-1 / F-004：Phase 创建（project scope + phase.write；创建类命令，
   // 不携带 expectedRevision；P05-2 的生命周期更新命令使用 Phase 自身 revision CAS）。
   'execution.batch.finalize',
+  BATCH_REPAIR_AUTHORIZE,
   'phase.delivery.approve',
   'phase.create',
   'phase.metadata.update',
@@ -350,6 +352,7 @@ export const COMMAND_OPERATION_SPECS: Readonly<Record<AppOperation, CommandOpera
     'phase.create': { scopeKind: 'project', mutation: 'create', capability: 'phase.write' },
     'phase.metadata.update': { scopeKind: 'project', mutation: 'update', capability: 'phase.write' },
     'execution.batch.finalize': { scopeKind: 'project', mutation: 'update', capability: 'execution.start' },
+    [BATCH_REPAIR_AUTHORIZE]: { scopeKind: 'project', mutation: 'update', capability: 'execution.start' },
     'phase.delivery.approve': { scopeKind: 'project', mutation: 'update', capability: 'feature.plan.decide' },
     'phase.close': { scopeKind: 'project', mutation: 'update', capability: 'phase.write' },
     'phase.reopen': { scopeKind: 'project', mutation: 'update', capability: 'phase.write' },
@@ -1035,6 +1038,12 @@ interface EnvelopeCommon {
 }
 
 export type ValidatedCommandEnvelope =
+  | (EnvelopeCommon & {
+      readonly operation: typeof BATCH_REPAIR_AUTHORIZE;
+      readonly scope: { readonly kind: 'project'; readonly projectId: string };
+      readonly expectedRevision: number;
+      readonly payload: BatchRepairAuthorizationPayload;
+    })
   | (EnvelopeCommon & {
       readonly operation: 'execution.batch.finalize';
       readonly scope: { readonly kind: 'project'; readonly projectId: string };
@@ -2352,16 +2361,21 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
       payload: validateMetadataPayload(operation, object.payload, expectedRevision as number),
     };
   }
+  if (operation === BATCH_REPAIR_AUTHORIZE) {
+    if(scope.kind!=='project')fail(operation,'invalid_input','scope.kind','Project scope required');
+    return {...base,operation,scope,expectedRevision:expectedRevision as number,payload:validateBatchRepairAuthorizationPayload(object.payload)};
+  }
   if (operation === 'execution.batch.finalize' || operation === 'phase.delivery.approve') {
     if (scope.kind !== 'project') fail(operation, 'invalid_input', 'scope.kind', 'scope 种类与操作不匹配');
     if (!isPlainObject(object.payload)) fail(operation, 'invalid_input', 'payload', '必须是对象');
     const payload = object.payload as Record<string, unknown>;
-    exactKeys(operation, payload, operation === 'execution.batch.finalize' ? ['phaseId', 'batchId'] : ['phaseId', 'batchId', 'candidateId', 'expectedCandidateRevision'], 'payload.');
+    exactKeys(operation, payload, operation === 'execution.batch.finalize' ? ['phaseId', 'batchId', 'repairAuthorizationId'] : ['phaseId', 'batchId', 'candidateId', 'expectedCandidateRevision'], 'payload.');
     const target = {
       phaseId: validateStableId(payload.phaseId, { operation }, 'payload.phaseId'),
       batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'),
     };
-    if (operation === 'execution.batch.finalize') return { ...base, operation, scope, expectedRevision: expectedRevision as number, payload: target };
+    if (operation === 'execution.batch.finalize') return { ...base, operation, scope, expectedRevision: expectedRevision as number, payload: {...target,
+      ...(payload.repairAuthorizationId===undefined?{}:{repairAuthorizationId:validateStableId(payload.repairAuthorizationId,{operation},'payload.repairAuthorizationId')})} };
     if (!Number.isSafeInteger(payload.expectedCandidateRevision) || (payload.expectedCandidateRevision as number) < 1) fail(operation, 'invalid_input', 'payload.expectedCandidateRevision', '必须是正整数');
     return { ...base, operation, scope, expectedRevision: expectedRevision as number, payload: { ...target,
       candidateId: validateStableId(payload.candidateId, { operation }, 'payload.candidateId'), expectedCandidateRevision: payload.expectedCandidateRevision as number } };

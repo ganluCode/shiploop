@@ -107,6 +107,7 @@ export interface ExportedStrategies {
 }
 
 export interface ExportedPolicies {
+  readonly workspaceCleanup?: SettingsPoliciesV2['workspaceCleanup'];
   readonly feishu?: SettingsPoliciesV2['feishu'];
   readonly piAgent?: SettingsPoliciesV2['piAgent'];
   readonly piExecution?: SettingsPoliciesV2['piExecution'];
@@ -207,6 +208,7 @@ function exportPolicies(policies: SettingsPoliciesV2 | undefined): ExportedPolic
     return undefined;
   }
   const result: {
+    workspaceCleanup?: SettingsPoliciesV2['workspaceCleanup'];
     feishu?: SettingsPoliciesV2['feishu'];
     piAgent?: SettingsPoliciesV2['piAgent'];
     piExecution?: SettingsPoliciesV2['piExecution'];
@@ -217,6 +219,7 @@ function exportPolicies(policies: SettingsPoliciesV2 | undefined): ExportedPolic
     securityPolicy?: SecurityPolicyV2;
     retentionPolicy?: RetentionPolicyV2;
   } = {};
+  if (policies.workspaceCleanup !== undefined) result.workspaceCleanup = { ...policies.workspaceCleanup };
   if (policies.piAgent !== undefined) result.piAgent = { ...policies.piAgent };
   if (policies.feishu !== undefined) result.feishu = { ...policies.feishu };
   if (policies.piExecution !== undefined) result.piExecution = { ...policies.piExecution };

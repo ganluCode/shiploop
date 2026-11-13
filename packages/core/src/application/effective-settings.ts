@@ -97,6 +97,7 @@ export interface EffectivePolicySection<T> {
 
 /** 有效政策集合：未提供的段缺省。 */
 export interface EffectivePolicies {
+  readonly workspaceCleanup?: EffectivePolicySection<import('../ports/settings-schema.js').SettingsPoliciesV2['workspaceCleanup']>;
   readonly feishu?: EffectivePolicySection<import('../ports/settings-schema.js').SettingsPoliciesV2['feishu']>;
   readonly piAgent?: EffectivePolicySection<import('../ports/settings-schema.js').SettingsPoliciesV2['piAgent']>;
   readonly piExecution?: EffectivePolicySection<import('../ports/settings-schema.js').SettingsPoliciesV2['piExecution']>;
@@ -304,6 +305,7 @@ export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
   const globalPolicies = globalScope?.payload.policies;
   const projectPolicies = projectScope?.payload.policies;
   const policies: {
+    workspaceCleanup?: EffectivePolicies['workspaceCleanup'];
     feishu?: EffectivePolicies['feishu'];
     piAgent?: EffectivePolicies['piAgent'];
     piExecution?: EffectivePolicies['piExecution'];
@@ -314,6 +316,9 @@ export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
     deliveryPolicy?: EffectivePolicySection<DeliveryPolicyV2>;
     retentionPolicy?: EffectivePolicySection<RetentionPolicyV2>;
   } = {};
+  const workspaceCleanup = pickPolicySection('policies.workspaceCleanup', projectPolicies?.workspaceCleanup, projectScope,
+    globalPolicies?.workspaceCleanup, globalScope);
+  if (workspaceCleanup !== undefined) policies.workspaceCleanup = workspaceCleanup;
   const featureAutoFix = pickPolicySection('policies.featureAutoFix', projectPolicies?.featureAutoFix, projectScope,
     globalPolicies?.featureAutoFix, globalScope);
   if (featureAutoFix !== undefined) policies.featureAutoFix = featureAutoFix;

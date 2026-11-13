@@ -222,6 +222,7 @@ export const PUBLIC_STATE_EVENT_TYPES = [
   FEATURE_FINALIZED_EVENT_TYPE,
   FEATURE_FINALIZATION_BLOCKED_EVENT_TYPE,
   WORKSPACE_EVENT_TYPE,
+  'workspace.cleanup_evaluated',
   // P03-8 / F-002：受控 Git 操作意图与终态回执（payload 仅 operationId/status）。
   GIT_OPERATION_REGISTERED_EVENT_TYPE,
   GIT_OPERATION_SETTLED_EVENT_TYPE,
@@ -274,6 +275,7 @@ type EventPayloadKind =
   | 'featureFinalized'
   | 'featureFinalizationBlocked'
   | 'workspaceOperationUpdated'
+  | 'workspaceCleanupEvaluated'
   | 'gitOperationRegistered'
   | 'gitOperationSettled'
   | 'workRecovery'
@@ -517,6 +519,7 @@ export const STATE_EVENT_TYPE_SPECS: Readonly<
     aggregateType: 'task', scopeKind: 'project', payloadKind: 'taskClaimed',
   }),
   [WORKSPACE_EVENT_TYPE]: Object.freeze({ aggregateType: 'feature', scopeKind: 'project', payloadKind: 'workspaceOperationUpdated' }),
+  'workspace.cleanup_evaluated': Object.freeze({ aggregateType: 'feature', scopeKind: 'project', payloadKind: 'workspaceCleanupEvaluated' }),
   [ATTEMPT_UPDATED_EVENT_TYPE]: Object.freeze({ aggregateType: 'task', scopeKind: 'project', payloadKind: 'attemptUpdated' }),
   [TASK_APPROVAL_BLOCKED_EVENT_TYPE]: Object.freeze({ aggregateType: 'task', scopeKind: 'project', payloadKind: 'taskApprovalBlocked' }),
   [TASK_APPROVAL_DECIDED_EVENT_TYPE]: Object.freeze({ aggregateType: 'task', scopeKind: 'project', payloadKind: 'taskApprovalDecided' }),
@@ -1330,6 +1333,11 @@ export function mapStateEvent(row: unknown, operation: string = EVENT_READ_OPERA
     } catch { corrupt(operation, 'event_payload_violation'); }
     payload = { schemaVersion: 1, status: row.payload.status, resultCategory: row.payload.resultCategory,
       resultRef: row.payload.resultRef, batchId: row.payload.batchId, featureId: row.payload.featureId };
+  } else if (spec.payloadKind === 'workspaceCleanupEvaluated') {
+    exactPayloadKeys(operation, row.payload, ['schemaVersion', 'status', 'reason']);
+    if (row.payload.schemaVersion !== 1 || !['retained','cleaned'].includes(String(row.payload.status))
+      || typeof row.payload.reason !== 'string' || !/^[a-z_]{1,128}$/.test(row.payload.reason)) corrupt(operation, 'event_payload_violation');
+    payload = { schemaVersion: 1, status: row.payload.status, reason: row.payload.reason };
   } else if (spec.payloadKind === 'workspaceOperationUpdated') {
     exactPayloadKeys(operation, row.payload, ['schemaVersion', 'operationId', 'status', 'executionStage']);
     if (row.payload.schemaVersion !== 1 || !requireEventEnum(row.payload.status, WORKSPACE_OPERATION_STATUSES)

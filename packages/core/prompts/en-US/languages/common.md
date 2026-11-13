@@ -1,5 +1,7 @@
 ## Common Development Standards
 
+- Deliver the real entry-point wiring within the Task scope: IPC/Client registration, migration registration, dependencies and build entry points must work outside mocks. Do not defer them to an unspecified integrator. Follow frozen public contracts, export module-owned registration items and keep shared composition edits minimal. Report migration-number, unique-key or contract conflicts between branches; never guess other branches or omit registration to avoid conflicts. Local unit tests must exercise real registration items; explicit Phase integration checks verify the merged startup, migration and Client paths.
+
 - Inspect the existing implementation, completed work, project AGENTS.md and selected Skills first. Reuse established repository patterns and avoid rebuilding existing capabilities.
 - Implement only the current Task. Keep changes local; avoid unrelated refactoring, dependency upgrades or generated files. Follow project conventions when language-specific rules are unknown.
 - Validate inputs and handle errors, cancellation, resource cleanup and secret redaction according to actual risk. Design locking, transactions, idempotency and recovery only where shared resources or side effects require them.

@@ -80,7 +80,7 @@ import type { WorkToolBridge } from '../application/work-tool-channel.js';
 import type { WorkAccessBinding } from '../ports/work-access.js';
 import { mergeEffectiveSettings, type EffectiveSettings } from '../application/effective-settings.js';
 import { publishRuntimeDocumentContext } from './runtime-document-context.js';
-import { selectFrozenTaskChecks } from './work-task-verification.js';
+import { selectFrozenTaskChecks, taskVerificationFailureReason } from './work-task-verification.js';
 
 export interface WorkRuntimeContext {
   readonly capabilityCatalog: import('../ports/runtime-capabilities.js').RuntimeCapabilityCatalog;
@@ -148,6 +148,8 @@ export function assembleWorkExecution(options: {
   readonly recordingMode?: RecordingMode;
   /** P07-4：业务终态事件提交后唤醒独立通知补扫；通知失败不得影响执行结算。 */
   readonly notificationWake?: () => void;
+  /** Wake Batch integration only after Feature closeout and dispatch settlement. */
+  readonly deliveryWake?: () => void;
   readonly taskVerificationFactory?: (identity: { ownerId: string; hostInstanceId: string }) => {
     execute(projectId: string, attemptId: string): Promise<void>;
     close(): Promise<void>;
@@ -824,7 +826,7 @@ export function assembleWorkExecution(options: {
       }
       if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
       void started.context.completion!.then(result => {
-        if (result.stopConfirmed && result.persisted && result.error === null) active.delete(attempt.id);
+        if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
         readers.delete(started.context.request.invocationId);
         dispatches.delete(attempt.id);
         // 完成/失败/取消共用同一结算入口：释放与否由持久事实决定。
@@ -853,6 +855,7 @@ export function assembleWorkExecution(options: {
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
       const result = await featureCloseout.execute(handoff);
       settleRun(handoff.projectId, handoff.runId);
+      try { options.deliveryWake?.(); } catch { /* Durable Batch scan compensates a lost wakeup. */ }
       try { options.notificationWake?.(); } catch { /* notification is not business settlement */ }
       return result;
     } }),
@@ -874,7 +877,10 @@ export function assembleWorkExecution(options: {
     ...(finalizationCompletion === undefined ? {} : {
       finalizationCompletion: {
         async execute(handoff: { readonly projectId: string; readonly runId: string }) {
-          return finalizationCompletion!.execute({ projectId: handoff.projectId, runId: handoff.runId });
+          const result = await finalizationCompletion!.execute({ projectId: handoff.projectId, runId: handoff.runId });
+          settleRun(handoff.projectId, handoff.runId);
+          try { options.deliveryWake?.(); } catch { /* Durable Batch scan compensates a lost wakeup. */ }
+          return result;
         },
       },
     }),
@@ -1062,7 +1068,7 @@ export function assembleWorkExecution(options: {
           recovery: attempt.inputSnapshot.recovery?.selection ?? { mode: 'new' }, cwdRoot: 'managed-work' });
         if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
         void started.context.completion!.then(async result => {
-          if (result.stopConfirmed && result.persisted && result.error === null) active.delete(attempt.id);
+          if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
           readers.delete(started.context.request.invocationId);
           routes.delete(attempt.id);
           if (result.stopConfirmed && result.persisted && result.error === null
@@ -1070,8 +1076,7 @@ export function assembleWorkExecution(options: {
             try { await taskVerification?.execute(attempt.projectId, attempt.id); }
             catch (error) {
               store.recordRunReason(attempt.projectId, attempt.runId,
-                error instanceof StorageError && typeof error.details?.reason === 'string'
-                  ? error.details.reason : 'task_verification_failed');
+                taskVerificationFailureReason(error));
             }
           }
           // Verification and code rework still own the Run after Runtime completion.

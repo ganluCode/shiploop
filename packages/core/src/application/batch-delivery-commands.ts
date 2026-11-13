@@ -5,6 +5,7 @@ import { createCompletedReceipt, createRejectedReceipt, evaluateCommandTiming, m
 import { createResultRef, decideCommandReplay } from '../ports/command-receipts.js';
 import { validateBatchDeliveryCommandResult } from '../ports/batch-delivery-commands.js';
 import type { BatchDeliveryCommandResult } from '../ports/batch-delivery-commands.js';
+import { validateBatchRepairAuthorizationResult, type BatchRepairAuthorizationResult, type BatchRepairAuthorizationPayload } from '../ports/batch-repair-authorization.js';
 import type { BatchFinalizationCandidate, BatchLeafFinalizationService } from './batch-leaf-finalization.js';
 import type { PhaseDeliveryApprovalService } from './phase-delivery-approval.js';
 import type { MaintenanceWriteGate } from '../ports/data-maintenance.js';
@@ -14,9 +15,12 @@ export interface BatchDeliveryDependencies {
   /** Services retain their durable candidate/CAS, Git journal and evidence gates. */
   readonly finalization: BatchLeafFinalizationService;
   readonly approval: PhaseDeliveryApprovalService;
+  readonly repairAuthorization?: { authorize(request: BatchRepairAuthorizationPayload & {
+    projectId: string; commandId: string; expectedBatchRevision: number; actorId: string;
+  }): Promise<BatchRepairAuthorizationResult> };
 }
 export type BatchDeliveryFactory = (context: { readonly atomicStore: AtomicCommandStore }) => BatchDeliveryDependencies;
-export type BatchDeliveryEnvelope = Extract<ValidatedCommandEnvelope, { operation: 'execution.batch.finalize' | 'phase.delivery.approve' }>;
+export type BatchDeliveryEnvelope = Extract<ValidatedCommandEnvelope, { operation: 'execution.batch.finalize' | 'phase.delivery.approve' | 'execution.batch.repair.authorize' }>;
 
 function conflict(envelope: BatchDeliveryEnvelope, reason: string): never {
   throw new PublicError('conflict', envelope.operation, undefined, { details: { reason } });
@@ -85,12 +89,19 @@ export function createBatchDeliveryCommandHandler(options: {
       return undefined;
     });
     if (previous) return previous;
-    let result: BatchDeliveryCommandResult;
+    let result: BatchDeliveryCommandResult | BatchRepairAuthorizationResult;
     try {
       store.transact(envelope.operation, tx => assertTarget(tx, envelope));
-      if (envelope.operation === 'execution.batch.finalize') {
+      if(envelope.operation==='execution.batch.repair.authorize') {
+        if(!deps.repairAuthorization)throw new PublicError('unsupported',envelope.operation);
+        result=validateBatchRepairAuthorizationResult(await deps.repairAuthorization.authorize({projectId:envelope.scope.projectId,
+          ...envelope.payload,commandId:envelope.commandId,expectedBatchRevision:envelope.expectedRevision,actorId:principal.principalId}));
+        if(result.projectId!==envelope.scope.projectId || result.batchId!==envelope.payload.batchId
+          || result.candidateId!==envelope.payload.candidateId || result.candidateRevision!==envelope.payload.expectedCandidateRevision)conflict(envelope,'candidate_identity_mismatch');
+      } else if (envelope.operation === 'execution.batch.finalize') {
         const finalized = await deps.finalization.run({ projectId: envelope.scope.projectId, batchId: envelope.payload.batchId,
-          commandId: envelope.commandId, expectedBatchRevision: envelope.expectedRevision, phaseId: envelope.payload.phaseId });
+          commandId: envelope.commandId, expectedBatchRevision: envelope.expectedRevision, phaseId: envelope.payload.phaseId,
+          ...(envelope.payload.repairAuthorizationId===undefined?{}:{repairAuthorizationId:envelope.payload.repairAuthorizationId}) });
         if (finalized.status !== 'ready_for_phase_approval' || !finalized.candidate) {
           const reasons = finalized.blockReasons;
           const reason = reasons.some(r => r.includes('conflict')) ? 'integration_conflict'
@@ -118,7 +129,7 @@ export function createBatchDeliveryCommandHandler(options: {
           verificationEvidenceId: approval.verificationEvidenceId, verificationEvidenceDigest: approval.verificationEvidenceDigest,
           approvalId: approval.approvalId, summaryDigest: approval.summaryDigest };
       }
-      validateBatchDeliveryCommandResult(result);
+      if(envelope.operation!=='execution.batch.repair.authorize')validateBatchDeliveryCommandResult(result);
     } catch (error) { return rejection(principal, envelope, digest, error); }
     return store.transact(envelope.operation, tx => {
       const previous = replay(principal, envelope, digest, tx); if (previous) return { ...previous, replayed: false };

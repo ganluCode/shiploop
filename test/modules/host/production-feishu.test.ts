@@ -2,6 +2,21 @@ import { createHmac } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createFeishuResultsChannel } from '../../../packages/host/src/runtime/production-feishu.js';
 
+it('does not turn successful integrations or unknown informational events into execution failures', async () => {
+  const bodies: string[] = [];
+  const channel = createFeishuResultsChannel({ webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    fetch: async (_url, init) => { bodies.push(String(init?.body)); return new Response('{"code":0}'); } });
+  for (const summary of [{ kind: 'integration_status', status: 'integration_passed' },
+    { kind: 'integration_status', status: 'dependency_passed' }, { kind: 'future_information' }]) {
+    expect(await channel.send({ deliveryId: 'info', attempt: 1, summary, signal: new AbortController().signal }))
+      .toMatchObject({ skipped: true });
+  }
+  expect(bodies).toEqual([]);
+  await channel.send({ deliveryId: 'blocked', attempt: 1, signal: new AbortController().signal,
+    summary: { kind: 'integration_status', status: 'blocked', featureCode: 'P01-F06', blockReasons: ['merge_conflict'] } });
+  expect(bodies[0]).toContain('merge_conflict');
+});
+
 it('notifies abnormal pauses without claiming a Task terminal failure',async()=>{
   const bodies:string[]=[];
   const channel=createFeishuResultsChannel({locale:'zh-CN',webhookUrl:'https://open.feishu.cn/open-apis/bot/v2/hook/test',

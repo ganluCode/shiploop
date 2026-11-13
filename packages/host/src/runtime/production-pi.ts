@@ -146,7 +146,7 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
           const projectSkills = gitAgent ? undefined : await context.loadSelectedSkills?.(request.projectId);
           const projectPolicies = context.effectiveSettings?.(request.projectId).policies;
           const execution = { ...config.execution, ...projectPolicies?.piExecution?.value };
-          for (const key of ['maxRequests', 'maxInputBytes', 'maxOutputTokens', 'commandTimeoutMs'] as const) {
+          for (const key of ['maxRequests', 'commandTimeoutMs'] as const) {
             if (config.execution?.[key] !== undefined && execution[key] !== undefined) execution[key] = Math.min(config.execution[key]!, execution[key]!);
           }
           const invocationConfig = parseProductionPiConfig({ ...config,

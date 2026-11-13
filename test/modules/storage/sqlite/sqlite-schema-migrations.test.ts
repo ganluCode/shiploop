@@ -143,6 +143,9 @@ const SCHEMA_TABLES = [
   ['run_execution_baselines', schema.runExecutionBaselines],
   ['integration_execution_claims', schema.integrationExecutionClaims],
   ['integration_processes', schema.integrationProcesses],
+  ['batch_delivery_processes',schema.batchDeliveryProcesses],
+  ['batch_delivery_repair_authorizations',schema.batchDeliveryRepairAuthorizations],
+  ['batch_repair_events',schema.batchRepairEvents],
   ['integration_repair_authorizations', schema.integrationRepairAuthorizations],
   ['integration_repair_attempts', schema.integrationRepairAttempts],
   ['integration_repair_contexts', schema.integrationRepairContexts],
@@ -157,6 +160,7 @@ const EXPECTED_TABLE_NAMES = [
   'git_agent_repairs',
   'git_agent_repair_commands',
   'git_agent_repair_attempts',
+  'verification_policy_snapshots',
 ].sort();
 
 /** 迁移与未来功能明确不在本 Feature 建立的后续表（设计 11 §4-§7、§9）。
@@ -594,6 +598,8 @@ describe('F-003 migrated DDL matches the Drizzle schema', () => {
         'integration_execution_claims:(project_id,run_id)->runs.(project_id,id)',
         'integration_execution_claims:(project_id,source_plan_id)->integration_plans.(project_id,id)',
         'integration_processes:(project_id,operation_id)->integration_execution_claims.(project_id,operation_id)',
+        'batch_delivery_processes:(project_id,operation_id)->git_operations.(project_id,id)',
+        'batch_repair_events:(project_id,authorization_id)->batch_delivery_repair_authorizations.(project_id,authorization_id)',
         'integration_repair_authorizations:(project_id,operation_id)->integration_execution_claims.(project_id,operation_id)',
         'integration_repair_authorizations:(project_id,run_id)->runs.(project_id,id)',
         'integration_repair_attempts:(project_id,repair_id)->integration_repair_authorizations.(project_id,repair_id)',
@@ -812,6 +818,8 @@ describe('F-003 migrated DDL matches the Drizzle schema', () => {
         'integration_predecessor_snapshots:(project_id,plan_id)->integration_plans.(project_id,id)',
         'integration_predecessor_snapshots:(project_id,phase_id,feature_id)->features.(project_id,phase_id,id)',
         'phase_delivery_candidates:(project_id)->projects.(id)',
+        'batch_delivery_repair_authorizations:(project_id,candidate_id)->phase_delivery_candidates.(project_id,id)',
+        'batch_delivery_repair_authorizations:(project_id,operation_id)->git_operations.(project_id,id)',
         'phase_delivery_approvals:(project_id)->projects.(id)',
         'phase_delivery_approvals:(project_id,phase_id)->phases.(project_id,id)',
         'phase_delivery_approvals:(project_id,candidate_id)->phase_delivery_candidates.(project_id,id)',

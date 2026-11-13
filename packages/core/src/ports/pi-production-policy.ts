@@ -9,7 +9,9 @@ export interface PiAgentPolicy {
 }
 export interface PiExecutionPolicy {
   readonly maxRequests?: number;
+  /** Legacy compatibility only; model input/output limits belong to Pi provider configuration. */
   readonly maxInputBytes?: number;
+  /** Legacy compatibility only; ignored by model execution. */
   readonly maxOutputTokens?: number;
   readonly thinkingLevel?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   readonly commandTimeoutMs?: number;
@@ -49,7 +51,7 @@ export function validatePiAgentPolicy(value: unknown, context: ValidationContext
 export function validatePiExecutionPolicy(value: unknown, context: ValidationContext, field: string): PiExecutionPolicy {
   const raw = requirePlainObject(value, context, field);
   rejectUnknownKeys(raw, ['maxRequests', 'maxInputBytes', 'maxOutputTokens', 'thinkingLevel', 'commandTimeoutMs', 'codemode'], context, field);
-  for (const [key, maximum] of [['maxRequests', 10000], ['maxInputBytes', 8388608], ['maxOutputTokens', 1000000], ['commandTimeoutMs', 3600000]] as const) {
+  for (const [key, maximum] of [['maxRequests', 10000], ['maxInputBytes', Number.MAX_SAFE_INTEGER], ['maxOutputTokens', Number.MAX_SAFE_INTEGER], ['commandTimeoutMs', 3600000]] as const) {
     const value = raw[key];
     if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) < 1 || Number(value) > maximum)) throw validationError(context, `${field}.${key}`, `必须是 1..${maximum} 的整数`);
   }

@@ -18,6 +18,16 @@ import { createSqliteDeliveredPredecessorReader } from './delivered-predecessor.
 import { createSqliteFeatureResourceAccess } from './feature-resources.js';
 
 export const integrationHash = (value: unknown) => createHash('sha256').update(stableStringify(value)).digest('hex');
+/** Budget counters/reasons change when siblings run; read() checks their live limits separately. */
+export function integrationContextDigest(value: ReturnType<ReturnType<typeof createSqliteDagIntegrationContext>['snapshot']>) {
+  return integrationHash({ projectId:value.projectId,feature:value.feature,authorization:value.auth,binding:value.binding,
+    run:{id:value.run.id,batchId:value.run.batchId,inputSnapshot:value.run.inputSnapshot},
+    scope:value.batch.scopeSnapshot,config:value.batch.configSnapshot,budget:value.batch.budgetSnapshot,
+    approval:{planDigest:value.approval.planDigest,checkPolicyDigest:value.approval.checkPolicyDigest,decision:value.approval.currentDecision},
+    policy:value.policy,deliveryPolicyDigest:value.deliveryPolicyDigest,
+    predecessors:value.predecessors.map(parent=>({feature:parent.feature,operationDigest:parent.operation.intentDigest,
+      commit:parent.operation.actualCommit,tree:parent.operation.actualTree,evidenceDigest:parent.evidenceDigest})) });
+}
 export function integrationFailure(reason: string): never {
   throw new StorageError('conflict', 'DagIntegration', 'Integration is blocked', { details: { reason } });
 }

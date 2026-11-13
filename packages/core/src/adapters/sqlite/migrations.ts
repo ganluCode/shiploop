@@ -15,6 +15,7 @@
  *   本模块只声明内容与身份，不在 import 时打开数据库或产生任何副作用。
  */
 import { createHash } from 'node:crypto';
+import { BATCH_DELIVERY_MIGRATION_SQL } from './batch-delivery-migration.js';
 import { DAG_EXECUTION_ASSEMBLY_MIGRATION_SQL } from './dag-execution-assembly-migration.js';
 import { INTEGRATION_REPAIR_AUTHORIZATION_MIGRATION_SQL } from './integration-repair-authorization-migration.js';
 import { INTEGRATION_REPAIR_ATTEMPTS_MIGRATION_SQL } from './integration-repair-attempts-migration.js';
@@ -4599,4 +4600,5 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 76, sql: INTEGRATION_REPAIR_CANDIDATES_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_CANDIDATES_MIGRATION_SQL) },
   { version: 77, sql: INTEGRATION_REPAIR_VERIFICATIONS_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_VERIFICATIONS_MIGRATION_SQL) },
   { version: 78, sql: VERIFICATION_POLICY_SNAPSHOTS_SQL, checksum: sha256Hex(VERIFICATION_POLICY_SNAPSHOTS_SQL) },
+  { version: 79, sql: BATCH_DELIVERY_MIGRATION_SQL, checksum: sha256Hex(BATCH_DELIVERY_MIGRATION_SQL) },
 ];

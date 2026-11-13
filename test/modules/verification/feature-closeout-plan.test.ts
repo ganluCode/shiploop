@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
-import { buildFeatureCloseoutPlan, buildPredecessorCheckPlan } from '../../../packages/core/src/application/feature-closeout-plan.ts';
-import { validateConfirmedTaskVerificationPolicy } from '../../../packages/core/src/ports/task-verification-policy.ts';
+import { buildFeatureCloseoutPlan, buildPredecessorCheckPlan, buildPhaseIntegrationCheckPlan } from '../../../packages/core/src/application/feature-closeout-plan.ts';
+import { localTaskChecks, validateConfirmedTaskVerificationPolicy } from '../../../packages/core/src/ports/task-verification-policy.ts';
 import { validateSettingsPayload } from '../../../packages/core/src/ports/settings-schema.ts';
 import { computeFeatureCheckPolicyDigest } from '../../../packages/core/src/ports/plan-approval-verification.ts';
 
@@ -9,6 +9,24 @@ const check = (checkKey: string, scope: 'module' | 'project') => ({ checkKey, sc
   required: true, requirementRefs: [] });
 const policy = { checkDefinitions: [check('unit-a', 'module'), check('unit-b', 'module'), check('all', 'project')],
   fullFallback: { checkRefs: ['all'] }, featureChecks: ['unit-b', 'unit-a'] };
+
+it('requires explicit Phase integration checks and never substitutes the full project fallback', () => {
+  expect(buildPhaseIntegrationCheckPlan(policy,'p01',['f1']).status).not.toBe('ready');
+  const scoped={...policy,phaseChecksByPhase:{p01:['unit-a']}};
+  expect(buildPhaseIntegrationCheckPlan(scoped,'p01',['f1'])).toMatchObject({status:'ready',selectedCheckKeys:['unit-b','unit-a']});
+  expect(buildPhaseIntegrationCheckPlan(scoped,'p02',['f1']).status).not.toBe('ready');
+  expect(validateSettingsPayload({schemaVersion:2,policies:{verification:scoped}},{operation:'test'}))
+    .toMatchObject({policies:{verification:{phaseChecksByPhase:{p01:['unit-a']}}}});
+});
+
+it('keeps Phase-only checks out of Task execution and existing scoped Feature approval identity',()=>{
+  const scoped={...policy,featureChecksByFeature:{f1:['unit-a']}};
+  const extended={...scoped,checkDefinitions:[...scoped.checkDefinitions,check('composition','module')],phaseChecksByPhase:{p01:['composition']}};
+  expect(localTaskChecks(extended,'t1').map(item=>item.checkKey)).not.toContain('composition');
+  expect(computeFeatureCheckPolicyDigest(extended,{featureId:'f1',taskIds:['t1']}))
+    .toBe(computeFeatureCheckPolicyDigest(scoped,{featureId:'f1',taskIds:['t1']}));
+  expect(buildPhaseIntegrationCheckPlan(extended,'p01',['f1']).selectedCheckKeys).toEqual(['unit-a','composition']);
+});
 
 it('uses only the explicitly approved Feature checks, in their approved order', () => {
   const plan = buildFeatureCloseoutPlan(policy, ['unit-a', 'unit-b']);

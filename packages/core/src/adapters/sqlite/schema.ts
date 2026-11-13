@@ -3219,7 +3219,38 @@ export const integrationProcesses = sqliteTable('integration_processes', {
   foreignKey({ columns: [table.projectId, table.operationId], foreignColumns: [integrationExecutionClaims.projectId, integrationExecutionClaims.operationId] }).onDelete('restrict'),
 ]);
 
+export const batchDeliveryProcesses = sqliteTable('batch_delivery_processes', {
+  projectId:text('project_id').notNull(), operationId:text('operation_id').notNull(),launchId:text('launch_id').notNull(),
+  processIdentity:text('process_identity').notNull(),stopped:integer('stopped').notNull().default(0),createdAt:integer('created_at').notNull(),
+}, table=>[primaryKey({columns:[table.projectId,table.operationId,table.launchId]}),
+  foreignKey({columns:[table.projectId,table.operationId],foreignColumns:[gitOperations.projectId,gitOperations.id]}).onDelete('restrict'),
+  check('batch_delivery_processes_identity_json_check',sql`json_valid(${table.processIdentity}) AND json_type(${table.processIdentity})='object'`),
+  check('batch_delivery_processes_stopped_check',sql`${table.stopped} IN (0,1)`),
+]);
+
+export const batchDeliveryRepairAuthorizations = sqliteTable('batch_delivery_repair_authorizations', {
+  projectId:text('project_id').notNull(),authorizationId:text('authorization_id').notNull(),candidateId:text('candidate_id').notNull(),
+  commandId:text('command_id').notNull(),operationId:text('operation_id').notNull(),material:text('material').notNull(),
+  result:text('result').notNull(),createdAt:integer('created_at').notNull(),
+},table=>[primaryKey({columns:[table.projectId,table.authorizationId]}),
+  foreignKey({columns:[table.projectId,table.candidateId],foreignColumns:[phaseDeliveryCandidates.projectId,phaseDeliveryCandidates.id]}).onDelete('restrict'),
+  foreignKey({columns:[table.projectId,table.operationId],foreignColumns:[gitOperations.projectId,gitOperations.id]}).onDelete('restrict'),
+  uniqueIndex('batch_repair_candidate_unique').on(table.projectId,table.candidateId),
+  uniqueIndex('batch_repair_command_unique').on(table.projectId,table.commandId),
+  check('batch_delivery_repair_authorizations_material_check',sql`json_valid(${table.material}) AND json_type(${table.material})='object'`),
+  check('batch_delivery_repair_authorizations_result_check',sql`json_valid(${table.result}) AND json_type(${table.result})='object'`),
+]);
+
 /** v73: immutable repair authorization bound to an existing pending member. */
+export const batchRepairEvents = sqliteTable('batch_repair_events', {
+  id:text('id').notNull().unique(),
+  projectId:text('project_id').notNull(),authorizationId:text('authorization_id').notNull(),eventKey:text('event_key').notNull(),
+  payload:text('payload').notNull(),createdAt:integer('created_at').notNull(),
+}, table=>[primaryKey({columns:[table.projectId,table.authorizationId,table.eventKey]}),
+  foreignKey({columns:[table.projectId,table.authorizationId],foreignColumns:[batchDeliveryRepairAuthorizations.projectId,batchDeliveryRepairAuthorizations.authorizationId]}).onDelete('restrict'),
+  check('batch_repair_events_payload_check',sql`json_valid(${table.payload}) AND json_type(${table.payload})='object'`),
+]);
+
 export const integrationRepairAuthorizations = sqliteTable('integration_repair_authorizations', {
   projectId: text('project_id').notNull(), repairId: text('repair_id').notNull(), operationId: text('operation_id').notNull(),
   runId: text('run_id').notNull(), commandId: text('command_id').notNull(), commandDigest: text('command_digest').notNull(),

@@ -197,7 +197,7 @@ export function createSqliteTaskCommitter(deps: {
       batchId: run.batch_id, attemptId: identity.attemptId, executionVersion: identity.executionVersion, operation: 'task.commit' });
     try {
     const serviceDeps = { operations, inspector, resources: deps.resources, stopVerifier: deps.stopVerifier,
-      lock: deps.lock, driver: deps.driverFor(identity.projectId, registration.signal, value => registration.record({
+      lock: deps.lock, signal: registration.signal, driver: deps.driverFor(identity.projectId, registration.signal, value => registration.record({
         checkKey: 'task.commit', launched: true, ...value, forced: value.signal === 'SIGKILL' ? true : null,
         gaps: value.stopConfirmed ? [] : ['git_stop_unconfirmed'],
       })), readAuthorization,

@@ -126,6 +126,60 @@ function recoveryStack(f: BindingFixture, options: {
 }
 
 describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconciliation', () => {
+  it.each(['stopped', 'historical', 'unknown', 'cleanup_unknown', 'bad_evidence'] as const)('explicitly recovers a failed Runtime without reusing incomplete recordings: %s', async mode => {
+    const f = await openBindingFixture({ secondTask: true });
+    try {
+      const claim = f.claimAndLaunch('t-1');
+      seedWorkspace(f, claim.receipt);
+      markRunning(f, claim.receipt);
+      seedStoppedSession(f, claim.receipt);
+      const sessionId = `session-${claim.receipt.attempt.id}`;
+      f.session.database.prepare("UPDATE attempts SET status='failed',error_kind='provider',execution_stage='runtime',ended_at=?,session_id=? WHERE id=?")
+        .run(NOW, sessionId, claim.receipt.attempt.id);
+      f.session.database.prepare("UPDATE tasks SET status='failed' WHERE id='t-1'").run();
+      f.session.database.prepare("UPDATE tasks SET status='passed' WHERE id='t-2'").run();
+      f.session.database.prepare("UPDATE runs SET status='paused',reason='runtime_failed' WHERE id=?").run(f.runId);
+      const attempt = createSqliteAttemptAccess(f.session).getAttempt(f.projectId, claim.receipt.attempt.id);
+      const ref = await publishJson(f, { schemaVersion: 1, kind: 'runtime-settlement',
+        identity: { projectId: f.projectId, featureId: f.featureId, runId: f.runId, taskId: attempt.taskId,
+          attemptId: mode === 'bad_evidence' ? randomUUID() : attempt.id, sessionId,
+          invocationId: attempt.invocationId, executionVersion: attempt.executionVersion,
+          owner: attempt.owner, hostInstanceId: attempt.hostInstanceId },
+        execution: { result: { terminal: 'failed' }, failure: { kind: 'provider', reason: 'stream_interrupted' } },
+        stop: { evidence: { confirmed: true } }, recording: { complete: false,
+          cleanupStatus: mode === 'cleanup_unknown' ? 'cleanup_unconfirmed' : 'confirmed',
+          gaps: ['usage_scope_unknown', 'recording_failed:recording_scope_incomplete'] } });
+      const gaps = JSON.stringify(['recording_required', 'usage_scope_unknown', 'recording_failed:recording_scope_incomplete']);
+      f.session.database.prepare('UPDATE attempts SET diagnostic_ref=? WHERE id=?').run(ref, attempt.id);
+      f.session.database.prepare('UPDATE sessions SET result_ref=?,recording_gaps=? WHERE id=?').run(ref, gaps, sessionId);
+      const beforeAttempt = f.query('SELECT * FROM attempts WHERE id=?', attempt.id);
+      const beforeBudget = f.query('SELECT attempts_created,runtime_starts FROM execution_batches');
+      let stack = recoveryStack(f, { stopConfirmed: mode !== 'unknown' && mode !== 'historical' });
+      await stack.startup.recover();
+      if (mode === 'historical') {
+        stack = recoveryStack(f, { stopConfirmed: true });
+        await stack.startup.recover();
+      }
+      const sources = createSqliteWorkStartupRecoveryStore(f.session, { nowUtcMs: () => NOW })
+        .loadRunReceiptBacklogSources?.(f.projectId, 'run', f.runId);
+      expect(sources).toHaveLength(1);
+      const source = sources![0]!;
+      const result = await stack.reconciler.resolve(source);
+      const recovered = mode === 'stopped' || mode === 'historical';
+      expect(result.status, JSON.stringify(result)).toBe(recovered ? 'reconciled' : 'quarantined');
+      expect(f.query('SELECT * FROM attempts WHERE id=?', attempt.id)).toEqual(beforeAttempt);
+      expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toEqual(beforeBudget);
+      expect(f.query("SELECT status FROM tasks WHERE id='t-2'")).toEqual({ status: 'passed' });
+      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: recovered ? 0 : 3 });
+      expect(f.query('SELECT recording_gaps FROM sessions WHERE id=?', sessionId)).toEqual({ recording_gaps: gaps });
+      if (recovered) {
+        expect(f.query("SELECT status FROM tasks WHERE id='t-1'")).toEqual({ status: 'pending' });
+        const evidence = JSON.parse(Buffer.from((await f.verifier.readVerifiedContent(f.projectId, result.evidenceRef!)).content).toString());
+        expect(evidence.recording).toMatchObject({ continuation: 'none', gaps: expect.arrayContaining(['usage_scope_unknown']) });
+        expect(await stack.reconciler.resolve(source)).toMatchObject({ alreadyReconciled: true });
+      }
+    } finally { f.close(); }
+  });
   it.each(['stopped', 'unknown', 'stale-task'] as const)('reconciles a non-code verification failure only with current ownership and stopped processes: %s', async mode => {
     const f = await openBindingFixture({ secondTask: true });
     try {

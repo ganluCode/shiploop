@@ -8,6 +8,8 @@ export interface GitPublicMetadataLockInput {
   readonly gitCommonDir: string;
   /** Durable operation owner, normally a UUID v4. */
   readonly operationId: string;
+  readonly signal?: AbortSignal;
+  readonly waitTimeoutMs?: number;
 }
 
 export interface GitPublicMetadataLease {

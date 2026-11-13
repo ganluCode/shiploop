@@ -46,6 +46,11 @@ export interface BatchDeliveryCliView {
 }
 
 function batchDeliveryState(result: PublicBatchDeliveryResult): BatchDeliveryCliView['state'] {
+  if(result.finalization) {
+    if(['blocked','reconciliation_required'].includes(result.finalization.status))return 'blocked';
+    if(result.finalization.status==='ready_for_phase_approval')return 'awaiting_approval';
+    return 'in_progress';
+  }
   const summary = result.summary;
   if (summary.budget_exhausted > 0 || result.batch.budget.status === 'exhausted') return 'budget_exhausted';
   if (summary.failed > 0) return 'failed';
@@ -78,6 +83,7 @@ export function formatBatchDeliveryView(view: BatchDeliveryCliView): string {
   }
   if (result.stopOperations.length > 0) lines.push(`  stops=${result.stopOperations.map(stop => `${stop.operationId}:${stop.status}`).join(',')}`);
   if (result.integrations.length > 0) lines.push(`  integrations=${result.integrations.map(integration => `${integration.integrationId}:${integration.status}`).join(',')}`);
+  if(result.finalization)lines.push(`  finalization=${result.finalization.status} candidate=${result.finalization.candidateId} revision=${result.finalization.candidateRevision} reason=${result.finalization.reason ?? 'none'} repairAuthorization=${result.finalization.repairAuthorizationId ?? 'none'}`);
   lines.push(`  evidenceRefs=${view.evidenceRefs.join(',') || 'none'} nextCursor=${result.nextCursor ?? 'none'}`);
   lines.push('  阶段交付仍需显式收尾、候选核对和 Phase 批准；队列为空或 Task 全通过不等于阶段完成。', '');
   return lines.join('\n');

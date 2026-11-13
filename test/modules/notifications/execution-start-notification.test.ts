@@ -34,7 +34,10 @@ it('projects a real Session start once through the durable outbox, with ready-Ho
     const detail=createSqliteNotificationQueryStore(f.session).readNotificationDelivery(f.projectId,batch.createdDeliveries[0]!.deliveryId)!;
     expect(toPublicNotificationDeliveryRecord(detail,'notifications.get')).toMatchObject({entity:{kind:'task',id:'t-1'}});
     log.tick();
-    expect(readFileSync(join(f.box.dataRoot,'logs','runs',`${f.runId}.log`),'utf8')).toContain('Session started');
+    const run=f.session.database.prepare('SELECT batch_id FROM runs WHERE id=?').get(f.runId) as {batch_id:string};
+    const progress=readFileSync(join(f.box.dataRoot,'logs','batches',`${run.batch_id}.log`),'utf8');
+    expect(progress).toContain('Session started');
+    expect(progress).toContain(`runId=${f.runId}`);
     outbox.projectNotificationBatch({channelId:'local-results',batchSize:500});
     expect(count().n).toBe(1);
   }finally{log.close();f.close();}

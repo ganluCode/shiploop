@@ -21,5 +21,6 @@
 // Managed documents v68; persistent notification display aliases v69.
 // P08 / F-012：Phase 交付批准追加 phase_revision/dag_digest（v71）；当时未同步本常量，F-013 补齐。
 // DAG integration lifecycle and planning retirement extend the current contract through v77.
-export const currentSchemaVersion = 78;
+// Batch delivery repair reservations and process ownership extend the schema to v79.
+export const currentSchemaVersion = 79;
 export const currentMigrationVersions = Array.from({ length: currentSchemaVersion }, (_, index) => index + 1);

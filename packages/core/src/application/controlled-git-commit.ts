@@ -51,6 +51,7 @@ export function createControlledGitCommitService(deps: {
   /** Trusted original evidence for a Task whose staging survived a failed commit. */
   readonly originalVerificationInspection?: () => WorkspaceInspection;
   readonly nowMs?: () => number;
+  readonly signal?: AbortSignal;
 }): ControlledGitCommitService {
   const now = deps.nowMs ?? Date.now;
   const exclusions = ['.shiploop', ...deps.excludedPaths];
@@ -142,7 +143,7 @@ export function createControlledGitCommitService(deps: {
     current();
     await stopped();
     const lease = await deps.lock.acquire({ repoIdentity: intent.repoIdentity, workspacePath: intent.worktreePath,
-      gitCommonDir: baseline.gitCommonDir, operationId: controlledGitCommitLockId(intent.operationId) });
+      gitCommonDir: baseline.gitCommonDir, operationId: controlledGitCommitLockId(intent.operationId), signal: deps.signal });
     let retainClaim = false;
     let registered: GitOperationRecord | null = null;
     try {

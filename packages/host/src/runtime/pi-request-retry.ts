@@ -72,7 +72,7 @@ export function wrapPiRequestStream(
           }
           if (ended === undefined) thrown = { code: 'protocol', message: 'missing_request_terminal' };
         } catch (error) { thrown = error; }
-        if (ended?.type === 'done' && ['stop', 'length', 'toolUse'].includes(ended.reason)
+        if (ended?.type === 'done' && ['stop', 'toolUse'].includes(ended.reason)
           && ended.message.stopReason === ended.reason) {
           if (pendingStart !== undefined) output.push(pendingStart);
           onFailure?.(null);
@@ -85,13 +85,14 @@ export function wrapPiRequestStream(
         const sdkTerminal = ended?.type === 'error' ? ended.error.stopReason
           : ended?.type === 'done' ? ended.message.stopReason : message.stopReason;
         const raw = thrown !== null && typeof thrown === 'object' ? thrown as Record<string, unknown> : {};
-        const sdkMessage = ended?.type === 'error' ? ended.error.errorMessage : typeof thrown === 'string' ? thrown : raw.message;
+        const sdkMessage = ended?.type === 'done' && ended.reason === 'length' ? 'Response incomplete: length'
+          : ended?.type === 'error' ? ended.error.errorMessage : typeof thrown === 'string' ? thrown : raw.message;
         const statusText = typeof sdkMessage === 'string' ? /^(?:HTTP\s+)?([45]\d{2})\b/.exec(sdkMessage) : null;
         const facts = transportFacts(thrown);
         const status = facts.status ?? (statusText ? Number(statusText[1]) : null);
         const classification = classifyRuntimeFailure({ sdkTerminal: sdkTerminal === 'aborted' ? 'cancelled'
-          : sdkTerminal === 'error' ? 'failed' : ['stop', 'length', 'toolUse'].includes(sdkTerminal) ? 'completed' : sdkTerminal,
-          ...(ended?.type === 'done' ? { protocolIssue: 'invalid_request_terminal' } : {}),
+          : sdkTerminal === 'error' || sdkTerminal === 'length' ? 'failed' : ['stop', 'toolUse'].includes(sdkTerminal) ? 'completed' : sdkTerminal,
+          ...(ended?.type === 'done' && ended.reason !== 'length' ? { protocolIssue: 'invalid_request_terminal' } : {}),
           terminalObserved: true, cancelRequested: options?.signal?.aborted,
           http: status === null ? undefined : { status },
           errorChain: [{ source: 'sdk', message: typeof sdkMessage === 'string' ? sdkMessage : 'unknown_request_failure' }, ...facts.chain],

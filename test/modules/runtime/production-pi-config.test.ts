@@ -9,7 +9,7 @@ it('保留各模型独立的上下文、输出、图片输入、兼容开关和 
     api: 'openai-responses', baseUrl: 'https://example.com/v1', contextWindow: 128000, maxTokens: 16384, reasoning: false,
     compat: { supportsDeveloperRole: false }, modelOverrides: {
       small: { name: 'Small', contextWindow: 256000, maxTokens: 16384, reasoning: true, input: ['text'], thinkingLevelMap: { off: null } },
-      large: { name: 'Large', contextWindow: 1050000, maxTokens: 128000, reasoning: true, input: ['text', 'image'] },
+      large: { name: 'Large', contextWindow: 4000000, maxTokens: 256000, reasoning: true, input: ['text', 'image'] },
     },
   } }] };
   expect(parseProductionPiConfig(config)).toEqual(config);

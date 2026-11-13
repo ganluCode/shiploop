@@ -94,6 +94,9 @@ export function validateNotificationListSelector(
 
 /** 摘要 kind → 实体类别（与 deriveNotificationSummary 的冻结输出同源）。 */
 const NOTIFICATION_SUMMARY_ENTITY_KINDS = {
+  integration_status: 'feature',
+  git_repair_status: 'feature',
+  model_fallback: 'task',
   task_started: 'task',
   run_paused: 'run',
   task_terminal: 'task',
@@ -121,7 +124,7 @@ export function deriveNotificationEntity(
   }
   const entityKind = NOTIFICATION_SUMMARY_ENTITY_KINDS[kind as keyof typeof NOTIFICATION_SUMMARY_ENTITY_KINDS];
   const idKey = NOTIFICATION_ENTITY_ID_KEYS[entityKind];
-  const id = summary[idKey];
+  const id = kind === 'integration_status' ? summary.successorFeatureId : summary[idKey];
   if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
     throw new StorageError('corrupt', operation, `通知摘要 ${idKey} 缺失或形态损坏`, {
       details: { reason: 'invalid_summary_entity_id' },

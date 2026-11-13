@@ -6,10 +6,11 @@ export const BATCH_DELIVERY_COMMAND_OPERATIONS = ['execution.batch.finalize', 'p
 export type BatchDeliveryCommandOperation = (typeof BATCH_DELIVERY_COMMAND_OPERATIONS)[number];
 
 export interface BatchDeliveryCommandPayload {
+  readonly repairAuthorizationId?: string;
   readonly phaseId: string;
   readonly batchId: string;
 }
-export interface PhaseDeliveryApprovePayload extends BatchDeliveryCommandPayload {
+export interface PhaseDeliveryApprovePayload extends Omit<BatchDeliveryCommandPayload,'repairAuthorizationId'> {
   readonly candidateId: string;
   readonly expectedCandidateRevision: number;
 }

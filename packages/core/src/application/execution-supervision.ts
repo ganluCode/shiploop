@@ -9,6 +9,8 @@ import { WorkEvidenceRecordingError, isWorkEvidenceRecordingError, recordingRequ
 import type { WorkspaceRetentionReason } from '../ports/workspace-retention.js';
 
 export interface ExecutionCompletion {
+  /** Stopped writers, drained collectors and durable failure evidence permit Host shutdown without granting recovery. */
+  readonly shutdownSafe?: boolean;
   readonly stopConfirmed: boolean;
   readonly persisted: boolean;
   readonly retained: boolean;
@@ -153,6 +155,7 @@ export function superviseExecution(input: {
   const completion = (async (): Promise<ExecutionCompletion> => {
     let confirmed = false;
     let persisted = false;
+    let drainedAndClean = false;
     try {
       await Promise.race([Promise.all([input.result, input.recording]), stopRequested]);
       let stopped = await observeWithin(input.stopped, input.options.stopWaitMs);
@@ -168,6 +171,9 @@ export function superviseExecution(input: {
       const recording = observations?.[1] ?? await observeWithin(input.recording, 1) ?? null;
       const cleanupConfirmed = confirmed && !(recording?.status === 'rejected'
         && recording.reason instanceof WorkEvidenceRecordingError && recording.reason.cleanupStatus === 'cleanup_unconfirmed');
+      drainedAndClean = cleanupConfirmed && observations !== undefined && (recording?.status === 'fulfilled'
+        || (recording?.status === 'rejected' && recording.reason instanceof WorkEvidenceRecordingError
+          && recording.reason.cleanupStatus === 'confirmed'));
       if (!cleanupConfirmed) input.quarantine();
       const recordingFlushed = recording?.status === 'fulfilled';
       // The controller's reason augments raw observations, preserving known usage and unknown fields.
@@ -208,12 +214,12 @@ export function superviseExecution(input: {
           featureId: input.request.featureId, reason: retentionReason, evidenceRef });
         retained = true;
       }
-      return { stopConfirmed: confirmed, persisted: true, retained, error: cleanupConfirmed ? null : 'cleanup_unconfirmed',
+      return { stopConfirmed: confirmed, persisted: true, retained, error: cleanupConfirmed ? null : 'cleanup_unconfirmed', shutdownSafe: drainedAndClean,
         recordingFlushed: recordingFlushed || persisted,
         exitCode: observedExit, signal: observedSignal, forced: observedForced };
     } catch {
       input.quarantine();
-      return { stopConfirmed: confirmed, persisted, retained: false, error: 'execution_finalization_failed',
+      return { stopConfirmed: confirmed, persisted, retained: false, error: 'execution_finalization_failed', shutdownSafe: persisted && drainedAndClean,
         recordingFlushed: false,
         exitCode: null, signal: null, forced: null };
     } finally { finished = true; clearTimeout(timer); }

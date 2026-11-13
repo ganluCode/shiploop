@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { canRecoverFailedVerification } from './failed-verification-recovery.js';
+import { canRecoverFailedVerification, canRecoverFailedRuntime } from './failed-verification-recovery.js';
 import { readVerificationProcesses } from './verification-processes.js';
 import { isDeepStrictEqual } from 'node:util';
 import { StorageError } from '../../ports/errors.js';
@@ -112,7 +112,7 @@ export function createSqliteWorkResourceAccess(session: SqliteStorageSession, op
     releaseRecoveredStoppedInTransaction(input, evidence) {
       write();
       const identity = validateWorkResourceIdentity(input), result = recoverySnapshot(identity), attempt = attempts.getAttempt(identity.projectId, identity.attemptId);
-      if ((attempt.status !== 'interrupted' && !canRecoverFailedVerification(session, attempt))
+      if ((attempt.status !== 'interrupted' && !canRecoverFailedVerification(session, attempt) && !canRecoverFailedRuntime(session, attempt))
         || result.leases.length !== 3) return fail('conflict', 'not_recoverable_occupancy');
       if (!options.stopVerifier) return fail('validation', 'stop_verifier_not_assembled');
       if (!isDeepStrictEqual(options.stopVerifier.inspect(evidence), result)) return fail('conflict', 'stale_stop_evidence');

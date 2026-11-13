@@ -146,7 +146,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
   const launching = new Set<Promise<ExecutionServiceResult>>();
   const unstarted = new Map<string, { identity: WorkResourceIdentity; invocationId: string; safe: boolean }>();
   const stopTokens = new WeakMap<object, WorkResourceSnapshot>();
-  const contexts = new Map<string, { context: ExecutionContext; settled: boolean; safe: boolean; stop?: (reason: ExecutionStopReason) => void }>();
+  const contexts = new Map<string, { context: ExecutionContext; settled: boolean; safe: boolean; shutdownSafe: boolean; stop?: (reason: ExecutionStopReason) => void }>();
   const key = (projectId: string, attemptId: string) => JSON.stringify([projectId, attemptId]);
   const stopVerifier: WorkResourceStopVerifier = {
     async verify(snapshot) {
@@ -199,7 +199,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
         for (const entry of contexts.values()) entry.stop?.('service_close');
         await Promise.all([...contexts.values()].map(entry => entry.context.completion ?? Promise.all([entry.context.result, entry.context.stopped, entry.context.recording])));
       }), waitMs);
-      const pendingAttemptIds = [...contexts.values()].filter(entry => !entry.safe).map(entry => entry.context.request.identity.purpose === 'work' ? entry.context.request.identity.attemptId : 'unknown');
+      const pendingAttemptIds = [...contexts.values()].filter(entry => !entry.safe && !entry.shutdownSafe).map(entry => entry.context.request.identity.purpose === 'work' ? entry.context.request.identity.attemptId : 'unknown');
       pendingAttemptIds.push(...[...unstarted.values()].filter(entry => !entry.safe).map(entry => entry.identity.attemptId));
       pendingAttemptIds.push(...uncertainStarts);
       return { closed: launching.size === 0 && pendingAttemptIds.length === 0, pendingAttemptIds };
@@ -386,7 +386,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
 
     function retain(): ExecutionContext {
       const context: ExecutionContext = { request: bound.request, runtime, controller, result, stopped, recording };
-      const entry: { context: ExecutionContext; settled: boolean; safe: boolean; stop?: (reason: ExecutionStopReason) => void } = { context, settled: false, safe: false };
+      const entry: { context: ExecutionContext; settled: boolean; safe: boolean; shutdownSafe: boolean; stop?: (reason: ExecutionStopReason) => void } = { context, settled: false, safe: false, shutdownSafe: false };
       contexts.set(key(workIdentity.projectId, workIdentity.attemptId), entry);
       if (deps.supervision && deps.settlement) {
         const now = (deps.nowUtcMs ?? Date.now)();
@@ -408,6 +408,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
         if (recordingFailureRequested) recordingStop();
         void supervision.completion.then(outcome => {
           entry.safe = entry.settled && outcome.stopConfirmed && outcome.persisted && outcome.error === null;
+          entry.shutdownSafe = outcome.shutdownSafe === true;
         });
         if (closing) supervision.stop('service_close');
       }

@@ -6,6 +6,9 @@ import { notificationIdentity } from './notification-identity.js';
 export function enrichTaskNotification(db: Database.Database, projectId: string | null,
   summary: Readonly<Record<string, unknown>>, occurredAt: number): Readonly<Record<string, unknown>> {
   if (projectId === null) return summary;
+  if (summary.kind === 'integration_status' && typeof summary.successorFeatureId === 'string') {
+    summary = { ...summary, featureId: summary.successorFeatureId };
+  }
   if(summary.kind==='run_paused'){
     const run=db.prepare('SELECT feature_id,reason FROM runs WHERE id=? AND project_id=?').get(summary.runId,projectId) as {feature_id:string;reason:string|null}|undefined;
     if(!run)return summary;

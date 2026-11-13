@@ -45,6 +45,8 @@ export function createDeterministicIntegrationService(deps: {
   /** External process verification; must confirm this exact writer identity stopped. */
   readonly verifyWriterStopped: (authorization: IntegrationStartAuthorization) => Promise<boolean>;
   readonly nowUtcMs?: () => number;
+  /** Trusted terminal-Batch candidate binding; never accepted from a model or command payload. */
+  readonly batchFinalization?: { readonly candidateId: string; readonly batchRevision: number };
 }): DeterministicIntegrationService {
   const now = deps.nowUtcMs ?? Date.now;
   function current(tx: CommandTransaction, request: IntegrationStartRequest, original?: IntegrationStartAuthorization) {
@@ -96,9 +98,14 @@ export function createDeterministicIntegrationService(deps: {
     const batch = tx.getExecutionBatch(request.projectId, plan.batchId);
     if (run.batchId !== batch.id || run.featureId !== intent.featureId
       || !tx.listExecutionBatchMemberFeatureIds(request.projectId, batch.id).includes(intent.featureId)
-      || batch.phaseId !== plan.phaseId || !['queued', 'running'].includes(batch.status)
-      || !['queued', 'running'].includes(run.status)) fail('execution_not_current');
-    if (!existingRunBudgetAllowsIntegration(batch, run, now())) fail('budget_exhausted');
+      || batch.phaseId !== plan.phaseId) fail('execution_not_current');
+    if (deps.batchFinalization !== undefined) {
+      if (batch.status !== 'succeeded' || run.status !== 'succeeded'
+        || batch.revision !== deps.batchFinalization.batchRevision
+        || intent.budgetSnapshot?.batchCandidateId !== deps.batchFinalization.candidateId
+        || intent.budgetSnapshot?.batchRevision !== batch.revision) fail('batch_finalization_not_current');
+    } else if (!['queued','running'].includes(batch.status) || !['queued','running'].includes(run.status)) fail('execution_not_current');
+    if (!existingRunBudgetAllowsIntegration(batch, deps.batchFinalization === undefined ? run : { startedAtUtcMs: null, runTimeLimitMs: run.runTimeLimitMs }, now())) fail('budget_exhausted');
     assertIntegrationResourceFence({ projectId: request.projectId, integrationId: plan.integrationId,
       ownerId: intent.ownerId, ownerVersion: auth.ownerVersion, resourceSet: auth.resourceSet, leases: auth.leases }, now());
     if (original && !isDeepStrictEqual(auth, original)) fail('authorization_changed');

@@ -77,6 +77,7 @@ export const APPLICATION_COMMAND_CAPABILITIES = [
   // P03-1 / F-004：Phase 创建经既有 POST /v1/commands 通用路由接线
   //（信封/回执/幂等同一命令面；CLI 计划入口仍由后续任务接入）。
   'execution.batch.finalize',
+  'execution.batch.repair.authorize',
   'phase.delivery.approve',
   'phase.create',
   // P05-2 / F-007：生命周期、归属和 DAG 命令均已接通 HostClient/CLI。
@@ -317,7 +318,7 @@ function deepFreeze<T>(value: T): T {
 export const FEATURE_DELIVERY_COMMAND_CAPABILITIES = ['feature.verification.continue', 'git.operation.reconcile'] as const;
 
 /** Additive v5 capability pair: production defaults stay honest without adapters. */
-export const BATCH_DELIVERY_COMMAND_CAPABILITIES = ['execution.batch.finalize', 'phase.delivery.approve'] as const;
+export const BATCH_DELIVERY_COMMAND_CAPABILITIES = ['execution.batch.finalize', 'execution.batch.repair.authorize', 'phase.delivery.approve'] as const;
 /** Host capability names stay local to the independent lifecycle contract. */
 export const KNOWLEDGE_QUERY_CAPABILITIES = ['knowledge.search', 'knowledge.read', 'memory.search'] as const;
 type KnowledgeQueryCapability = typeof KNOWLEDGE_QUERY_CAPABILITIES[number];

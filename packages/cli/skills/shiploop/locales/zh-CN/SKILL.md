@@ -34,7 +34,7 @@ export FEATURE_ID="<feature-id>"
 
 ## 常用流程
 
-编写需求、设计或开始规划前，先读取 [文档规范](references/documentation.md)，遵循已有目录约定或建立项目文档索引。文档放在项目仓库，业务状态只通过 CLI 管理；init 不自动生成 PRD 或扫描 docs 开始规划。
+编写需求、设计或开始规划前，先读取 [文档规范](references/documentation.md)，通过 `project documents` 查询统一项目文档目录。PRD/设计默认存放于受管数据目录，独立于源码分支；仓库 docs 仅为兼容来源。业务状态只通过 CLI 管理；init 不自动生成 PRD 或扫描 docs 开始规划。
 
 1. 启动或检查 Host：`shiploop host start/status`。
 2. 初始化项目：先运行 `shiploop project init "$REPO"` 预览，再显式添加 `--confirm`。
@@ -60,6 +60,8 @@ export FEATURE_ID="<feature-id>"
 - GitAgent repair 只能由 Core 创建授权并由默认 Host consumer 消费。Runtime 返回 `modified` 只表示候选产生，不表示候选验证、Git 提交或后继解锁成功。
 - 候选必须经过独立验证、受控 Git 提交、`integrationResult` 发布和 successor baseline 绑定；未知停止、owner/version 漂移或资源未结算时保持阻塞，不手动删锁、改库或释放租约。
 - 模型不能自行 commit、merge、push、修改官方元数据或直接操作 SQLite；正式 Git 交付继续遵循 `auto_push` 与 Core 的审批/验收边界。
+- Phase 并发、Batch 末尾汇总和冲突修复授权分别见 [执行参考](references/execution.md)。Batch 修复须先 `execution repair-authorize` 再显式 `execution finalize --repair-authorization`；授权回执不表示已执行，Feature 自动修复权限不能代替 Batch 修复授权。
+- Feature 交付或 push 成功不代表 worktree 已清理。先查 `workspace get/operations`，按 [清理诊断](references/diagnostics.md) 核对政策、保留原因和最终 operation；不能以目录还在就强制删除。
 
 ## 查询入口
 

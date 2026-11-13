@@ -230,7 +230,7 @@ it('[case:archive-task-claim-gate] archiving 拒绝新 Attempt 认领，既有�
   const pending = await svc.commands.submit(box.owner, archiveEnvelope(box));
   expect(pending).toMatchObject({
     status: 'completed',
-    result: { status: 'archiving', settled: false, blockers: { activeAttempts: 1, heldWorkspaceLeases: 3 } },
+    result: { status: 'archiving', settled: false, blockers: { activeAttempts: 1, heldWorkspaceLeases: 5 } },
   });
   expect(projectRow(box)).toMatchObject({ status: 'archiving' });
   // 新 Attempt（另一 Task）被同事务项目状态门控拒绝。

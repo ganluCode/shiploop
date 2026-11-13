@@ -21,6 +21,26 @@ async function settlementEvidence(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('F-010 uncertainty, persistence and shutdown', () => {
+  it('allows shutdown after a stopped, durably failed recording even when workspace retention fails', async () => {
+    const f = await fixture({}, {}, (_f, deps) => {
+      Object.assign(deps, { recorder: { record: async () => {
+        throw new WorkEvidenceRecordingError('recording_scope_incomplete', 'usage scope unknown', {
+          watermark: 0, gaps: ['usage_scope_unknown'], safeStopRequired: true, cleanupStatus: 'confirmed' });
+      } } });
+    });
+    try {
+      f.retain.mockRejectedValue(new Error('required recording incomplete'));
+      const { context } = await f.start();
+      expect(await context.completion).toMatchObject({ persisted: true, stopConfirmed: true,
+        error: 'execution_finalization_failed', shutdownSafe: true });
+      const evidence = await settlementEvidence(f);
+      expect(evidence.recording.complete).toBe(false);
+      expect(f.resources.read(f.identity).leases.every(lease => lease.state === 'quarantined')).toBe(true);
+      expect(f.service.forget(f.projectId, f.identity.attemptId)).toBe(false);
+      expect(await f.service.close()).toEqual({ closed: true, pendingAttemptIds: [] });
+      expect(f.resources.read(f.identity).leases).toHaveLength(3);
+    } finally { await f.dispose(); }
+  });
   it('acceptance alone persists interrupted/quarantined; late stop never releases or reruns retention', async () => {
     const f = await fixture({ script: script([{ op: 'await_gate', name: 'hang' }], { cancel: { acceptOnly: true } }) }, {}, fastStop);
     try {

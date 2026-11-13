@@ -30,6 +30,8 @@ export interface WorkRecoveryReconciliationSnapshot {
   /** Original interrupted Attempt; recovery never creates another one. */
   readonly attempt: AttemptRecord;
   readonly runStatus: string;
+  /** Only permits an explicit retry with a new Session after independent failed-settlement verification. */
+  readonly failedRuntimeRetryEligible?: boolean;
   /** Adapter snapshot seal across asynchronous inspection/publication. */
   readonly recoveryFingerprint?: string;
   readonly verificationGaps?: readonly string[];

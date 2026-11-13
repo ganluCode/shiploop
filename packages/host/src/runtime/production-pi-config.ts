@@ -37,7 +37,9 @@ export interface ProductionPiConfig {
   };
   readonly execution?: {
     readonly maxRequests?: number;
+    /** Legacy compatibility only; ignored by model execution. */
     readonly maxInputBytes?: number;
+    /** Legacy compatibility only; use the Pi model's maxTokens instead. */
     readonly maxOutputTokens?: number;
     readonly thinkingLevel?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
     readonly commandTimeoutMs?: number;
@@ -70,7 +72,7 @@ function modelOptions(value: unknown): ProductionPiModelOptions {
   if (typeof m.name !== 'string' || !m.name || m.name.length > 256 || /[\r\n\0]/.test(m.name)
     || typeof m.reasoning !== 'boolean' || !Array.isArray(m.input) || !m.input.length || m.input.length > 2
     || new Set(m.input).size !== m.input.length || m.input.some(v => v !== 'text' && v !== 'image')) reject();
-  const contextWindow = positive(m.contextWindow, 2_000_000), maxTokens = positive(m.maxTokens, contextWindow);
+  const contextWindow = positive(m.contextWindow, Number.MAX_SAFE_INTEGER), maxTokens = positive(m.maxTokens, contextWindow);
   let thinkingLevelMap: ProductionPiModelOptions['thinkingLevelMap'];
   if (m.thinkingLevelMap !== undefined) {
     const map = record(m.thinkingLevelMap, ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
@@ -100,7 +102,7 @@ export function parseProductionPiConfig(value: unknown): ProductionPiConfig {
     try { endpoint = new URL(c.baseUrl); } catch { return reject(); }
     if (endpoint.username || endpoint.password || endpoint.search || endpoint.hash
       || (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1'))) reject();
-    const contextWindow = positive(c.contextWindow, 2_000_000), maxTokens = positive(c.maxTokens, contextWindow);
+    const contextWindow = positive(c.contextWindow, Number.MAX_SAFE_INTEGER), maxTokens = positive(c.maxTokens, contextWindow);
     let modelOverrides: Record<string, ProductionPiModelOptions> | undefined;
     if (c.modelOverrides !== undefined) {
       const overrides = record(c.modelOverrides, models);
@@ -127,8 +129,8 @@ export function parseProductionPiConfig(value: unknown): ProductionPiConfig {
   let execution: ProductionPiConfig['execution'];
   if (raw.execution !== undefined) {
     const p = record(raw.execution, ['maxRequests', 'maxInputBytes', 'maxOutputTokens', 'thinkingLevel', 'commandTimeoutMs', 'codemode']);
-    for (const [key, maximum] of [['maxRequests', 10000], ['maxInputBytes', 8388608],
-      ['maxOutputTokens', 1000000], ['commandTimeoutMs', 3600000]] as const) {
+    for (const [key, maximum] of [['maxRequests', 10000], ['maxInputBytes', Number.MAX_SAFE_INTEGER],
+      ['maxOutputTokens', Number.MAX_SAFE_INTEGER], ['commandTimeoutMs', 3600000]] as const) {
       if (p[key] !== undefined) positive(p[key], maximum);
     }
     if (p.thinkingLevel !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(p.thinkingLevel))) reject();

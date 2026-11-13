@@ -15,7 +15,7 @@
  * - 人工丢弃授权不复用于 F-008/F-009 自动清理，反之亦然；本服务不变更
  *   Task/Attempt/Feature 业务结论。
  */
-import { PublicError } from '../ports/commands.js';
+import { PublicError, RECEIPT_RESULT_MAX_BYTES } from '../ports/commands.js';
 import { requireCapability, requireProjectVisible } from '../ports/authorization.js';
 import type { GitPublicMetadataLock } from '../ports/git-public-metadata-lock.js';
 import type { CommandProcessIdentity } from '../ports/command-process.js';
@@ -36,6 +36,25 @@ const PREVIEWABLE_STATUSES = ['ready', 'retained', 'quarantined'] as const;
 
 function toEntry(entry: WorkspaceContentEntry): WorkspaceDiscardPreviewEntry {
   return { path: entry.path, state: entry.state, sizeBytes: entry.sizeBytes, protection: entry.protection };
+}
+
+/** Keep full counts and immutable evidence; only the inline display may be shortened. */
+function boundPreview(preview: WorkspaceDiscardPreview): WorkspaceDiscardPreview {
+  const excludedDependencyPaths = [...(preview.contents.excludedDependencyPaths ?? [])];
+  const contents = { ...preview.contents, tracked: [...preview.contents.tracked],
+    untracked: [...preview.contents.untracked], ignored: [...preview.contents.ignored],
+    ...(preview.contents.excludedDependencyPaths ? { excludedDependencyPaths } : {}) };
+  const result = { ...preview, contents };
+  const lists = [contents.tracked, contents.ignored, contents.untracked, excludedDependencyPaths];
+  while (Buffer.byteLength(JSON.stringify(result), 'utf8') > RECEIPT_RESULT_MAX_BYTES) {
+    const list = lists.find(entries => entries.length > 0);
+    if (!list) throw new PublicError('conflict', 'workspace.discard.preview', undefined, {
+      details: { reason: 'preview_metadata_too_large' },
+    });
+    list.pop();
+    contents.truncated = true;
+  }
+  return result;
 }
 
 /** P03-5 / F-011：丢弃服务窄端口（命令层消费面；preview 只读，confirm 走专属幂等通道）。 */
@@ -93,7 +112,8 @@ export function createWorkspaceDiscardService(options: {
       const cap = (entries: readonly WorkspaceContentEntry[]) => entries.slice(0, maxPreviewEntries).map(toEntry);
       const truncated = inspection.contents.tracked.length > maxPreviewEntries
         || inspection.contents.untracked.length > maxPreviewEntries
-        || inspection.contents.ignored.length > maxPreviewEntries;
+        || inspection.contents.ignored.length > maxPreviewEntries
+        || (inspection.excludedDependencyPaths?.length ?? 0) > maxPreviewEntries;
       const observedAtUtcMs = now();
       const expiresAtUtcMs = observedAtUtcMs + previewTtlMs;
       const previewDigest = computeWorkspaceDiscardPreviewDigest({
@@ -121,6 +141,9 @@ export function createWorkspaceDiscardService(options: {
           tracked: cap(inspection.contents.tracked),
           untracked: cap(inspection.contents.untracked),
           ignored: cap(inspection.contents.ignored),
+          ...(inspection.excludedDependencyPaths?.length ? {
+            excludedDependencyPaths: inspection.excludedDependencyPaths.slice(0, maxPreviewEntries),
+          } : {}),
           counts: {
             tracked: inspection.contents.tracked.length,
             untracked: inspection.contents.untracked.length,
@@ -137,13 +160,14 @@ export function createWorkspaceDiscardService(options: {
           discardsBytes: inspection.observedBytes,
           preserves: ['source_repository', 'feature_branch', 'committed_work', 'audit_records'],
         },
-        blockers: target.blockers,
+        blockers: inspection.excludedDependencyPaths?.length
+          ? [...target.blockers, 'dependency_content_protected'] : target.blockers,
         observedAtUtcMs,
         evidenceRef: '',
       };
       const evidenceRef = await options.publishEvidence(input.projectId, `discard-preview-${previewDigest.slice(0, 24)}`,
         preview as unknown as Readonly<Record<string, unknown>>);
-      return { ...preview, evidenceRef };
+      return boundPreview({ ...preview, evidenceRef });
     },
 
     /** 人工确认丢弃：commandId 幂等 + 预览绑定 + 门禁复核后的限定范围删除。 */

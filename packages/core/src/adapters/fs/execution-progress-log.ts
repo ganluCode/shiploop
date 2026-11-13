@@ -5,7 +5,7 @@ import { join } from 'node:path';
 export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: number } = {}) {
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024;
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new TypeError('Invalid progress log size');
-  const directory = join(dataRoot, 'logs', 'runs');
+  const directory = join(dataRoot, 'logs', 'batches');
   function ensureDirectory() {
     for (const path of [join(dataRoot, 'logs'), directory]) {
       if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
@@ -26,26 +26,35 @@ export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: 
       while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
     } finally { closeSync(fd); }
   }
+  function appendBatch(id: string, line: string) {
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) throw new Error('progress_batch_invalid');
+    ensureDirectory();
+    const path = join(directory, `${id}.log`);
+    regular(path);
+    const text = line.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').slice(0, 2000) + '\n';
+    if (existsSync(path) && lstatSync(path).size + Buffer.byteLength(text) > maxBytes) {
+      for (const file of [path + '.1', path + '.2']) regular(file);
+      if (existsSync(path + '.2')) unlinkSync(path + '.2');
+      if (existsSync(path + '.1')) renameSync(path + '.1', path + '.2');
+      renameSync(path, path + '.1');
+    }
+    write(path, text, true);
+  }
   return {
-    append(runId: string, line: string) {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(runId)) throw new Error('progress_run_invalid');
-      ensureDirectory();
-      const path = join(directory, `${runId}.log`);
-      regular(path);
-      const text = line.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').slice(0, 2000) + '\n';
-      if (existsSync(path) && lstatSync(path).size + Buffer.byteLength(text) > maxBytes) {
-        for (const file of [path + '.1', path + '.2']) regular(file);
-        if (existsSync(path + '.2')) unlinkSync(path + '.2');
-        if (existsSync(path + '.1')) renameSync(path + '.1', path + '.2');
-        renameSync(path, path + '.1');
-      }
-      write(path, text, true);
-    },
+    appendBatch,
     readCursor(): number | null {
       ensureDirectory();
-      const path = join(directory, '.cursor');
+      let path = join(directory, '.cursor');
       regular(path);
-      if (!existsSync(path)) return null;
+      if (!existsSync(path)) {
+        // Continue the old scan position without creating or updating Run log files.
+        const legacyDirectory = join(dataRoot, 'logs', 'runs');
+        if (!existsSync(legacyDirectory)) return null;
+        if (!lstatSync(legacyDirectory).isDirectory() || lstatSync(legacyDirectory).isSymbolicLink()) throw new Error('progress_directory_invalid');
+        path = join(legacyDirectory, '.cursor');
+        regular(path);
+        if (!existsSync(path)) return null;
+      }
       const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
         if (fstatSync(fd).size > 32) throw new Error('progress_cursor_invalid');

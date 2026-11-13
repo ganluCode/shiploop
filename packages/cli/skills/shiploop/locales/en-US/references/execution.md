@@ -55,3 +55,51 @@ A configured map never falls back to another Feature or global scope. Task check
 through requirementRefs; module checks reserved for Features are excluded from Task execution.
 After policy changes, refresh affected unexecuted plan approvals and preview again.
 Resolve verification_policy blockers before starting a model.
+
+## Feature Concurrency and Leaf Finalization
+
+Set policies.executionLimits.maxConcurrentWorks (1–16) in project shiploop.yaml.
+Preserve the other executionLimits fields, sync through config update/watch, then preview again.
+An optional budget concurrency.maxConcurrentWorks declaration checks the effective policy; it never changes it.
+Replaying an issued command preserves its receipt despite later settings changes.
+Features use separate worktrees; Tasks remain serial within each Feature. DAG readiness and resource ownership bound actual concurrency.
+Predecessor baselines use fixed delivery SHAs. Repository metadata writers queue without stealing retained claims.
+
+Each succeeded Batch merges its scoped leaves, including a single leaf, using its authorized members and delivered ancestors.
+Adding a draft successor does not prevent old Batch closeout or authorize that successor. Final Phase approval still requires the candidate to cover all leaves of the current Phase DAG.
+Feature closeout wakes Host scans; background compensation remains. Integration creates no coding Run, Phase approval, main merge or main push.
+Phase leaves delivered in separate Batches remain outside this final Phase summary entry point. Shared upstream Features may be delivered in earlier Batches; their fixed SHAs and ancestry remain verified.
+The candidate status ready_for_phase_approval proves that candidate's merge and checks passed, not that a Phase with added Features is approvable.
+Queued successors still receive automatic DAG integration before coding; manually created repair branches are never adopted implicitly.
+execution batch-delivery --json exposes finalization identity, revision, status, reason and repair authorization.
+execution finalize explicitly requests closeout; replaying its commandId never replays Git writes.
+
+Bind required non-project check keys in policies.verification.phaseChecksByPhase.<phaseId>.
+Combined verification unions those checks with leaf-local Feature checks, never the full project fallback.
+Cover actual Main/Client/IPC composition, migration registration and cross-module contracts.
+Conflicts, uncertain stop and interrupted candidates preserve the workspace. reconciliation_required does not authorize another merge.
+
+## Batch Conflict Authorization
+
+execution repair-authorize <batchId> --project <id> --revision <int> --input <json> --confirm
+records a grant for a persisted merge_conflict/integration_conflict candidate.
+The JSON supplies phaseId, batchId, candidateId, expectedCandidateRevision, exact writablePaths,
+and budget: remainingAttempts (at most 3), remainingTokens, remainingRuntimeMs and deadlineUtcMs (integers).
+Optional strategy supplies runtime/provider/model; otherwise the current high strategy is frozen.
+Never supply secrets, directory patterns, Git metadata or SQLite paths.
+The command checks candidate CAS, fixed deliveries, real conflict paths, stopped processes, scope and policy.
+It retains the original failure and accounting. authorized/runtimeExecuted=false proves only that the grant was recorded.
+The grant itself does not start GitAgent. To execute, use a new commandId:
+
+```bash
+shiploop execution finalize "$BATCH_ID" --project "$PROJECT_ID" --phase "$PHASE_ID" \
+  --revision "$BATCH_REVISION" --repair-authorization "$AUTHORIZATION_ID" --confirm \
+  --command-id "$REPAIR_COMMAND_ID" --data-root "$DATA_ROOT" --json
+```
+
+Each grant admits one supervised GitAgent invocation with the frozen strategy (default high), without automatic retry or fallback.
+Child reservations remain bounded by parent Batch capacity. Coding Run counters and old failure evidence are retained.
+Core checks exact modified paths and protected bytes/refs/index, confirms stop, runs checks, commits through the controlled service,
+continues the frozen merge order and verifies the final composition. A new candidate preserves the original blocked candidate.
+Phase owner approval remains explicit; no automatic main merge/push. Further conflict, failed checks, uncertain stop or Host interruption preserves the workspace.
+There is no general Batch reconciliation command yet. Query the original receipt; never blindly retry writes, delete locks/worktrees or edit SQLite.

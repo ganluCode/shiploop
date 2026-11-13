@@ -156,6 +156,7 @@ export interface ExecutionLimitsPolicyV2 {
 }
 
 export interface VerificationPolicyV2 {
+  readonly phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
   readonly featureChecks?: readonly string[];
   readonly featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
   /** 完成前是否必须通过检查（布尔；不含执行编排语义）。 */
@@ -259,6 +260,8 @@ export interface FeatureAutoFixPolicyV2 {
 }
 
 export interface SettingsPoliciesV2 {
+  /** Explicit opt-in; successful push alone never grants deletion authority. */
+  readonly workspaceCleanup?: { readonly enabled?: boolean };
   readonly feishu?: import('./pi-production-policy.js').FeishuNotificationPolicy;
   readonly piAgent?: import('./pi-production-policy.js').PiAgentPolicy;
   readonly piExecution?: import('./pi-production-policy.js').PiExecutionPolicy;
@@ -298,7 +301,7 @@ const STRATEGIES_KEYS = ['defaultStrategy', 'modelMap', 'purposeStrategies', 'ag
 const STRATEGY_ENTRY_KEYS = ['runtime', 'provider', 'model', 'credentialRef', 'endpointRef'] as const;
 const MODEL_MAP_KEYS = ['low', 'medium', 'high'] as const;
 const PURPOSE_KEYS = ['planner', 'judge', 'review'] as const;
-const POLICIES_KEYS = ['executionLimits', 'verification', 'securityPolicy', 'deliveryPolicy', 'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu'] as const;
+const POLICIES_KEYS = ['executionLimits', 'verification', 'securityPolicy', 'deliveryPolicy', 'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu', 'workspaceCleanup'] as const;
 const EXECUTION_LIMITS_KEYS = ['maxConcurrentWorks', 'workTimeoutMs', 'toolTimeoutMs', 'maxAttemptsPerTask', 'maxCodeAttempts', 'envAllowlist'] as const;
 const SECURITY_POLICY_KEYS = ['isolation'] as const;
 const RETENTION_POLICY_KEYS = ['evidenceRetentionDays', 'backupRetentionDays', 'maxBackupCount', 'diskMinFreeBytes', 'diskMinFreePercent'] as const;
@@ -756,6 +759,7 @@ function validateSettingsPolicies(
   const object = requirePlainObject(value, context, field);
   rejectUnknownKeys(object, POLICIES_KEYS, context, field);
   const result: {
+    workspaceCleanup?: SettingsPoliciesV2['workspaceCleanup'];
     feishu?: SettingsPoliciesV2['feishu'];
     piAgent?: SettingsPoliciesV2['piAgent'];
     piExecution?: SettingsPoliciesV2['piExecution'];
@@ -766,6 +770,12 @@ function validateSettingsPolicies(
     deliveryPolicy?: DeliveryPolicyV2;
     retentionPolicy?: RetentionPolicyV2;
   } = {};
+  if (object.workspaceCleanup !== undefined) {
+    const cleanup = requirePlainObject(object.workspaceCleanup, context, `${field}.workspaceCleanup`);
+    rejectUnknownKeys(cleanup, ['enabled'], context, `${field}.workspaceCleanup`);
+    if (cleanup.enabled !== undefined && typeof cleanup.enabled !== 'boolean') throw validationError(context, `${field}.workspaceCleanup.enabled`, 'Expected boolean');
+    result.workspaceCleanup = cleanup.enabled === undefined ? {} : { enabled: cleanup.enabled as boolean };
+  }
   if (object.piAgent !== undefined) result.piAgent = validatePiAgentPolicy(object.piAgent, context, `${field}.piAgent`);
   if (object.feishu !== undefined) result.feishu = validateFeishuNotificationPolicy(object.feishu, context, `${field}.feishu`);
   if (object.piExecution !== undefined) result.piExecution = validatePiExecutionPolicy(object.piExecution, context, `${field}.piExecution`);

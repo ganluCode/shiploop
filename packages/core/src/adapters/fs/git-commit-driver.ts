@@ -101,6 +101,15 @@ export function createGitCommitDriver(options: {
       return urls[0];
     }
     return {
+      async branchHead(branch) {
+        const ref = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
+        await run(['check-ref-format', ref]);
+        const result = await run(['rev-parse', '--verify', `${ref}^{commit}`], undefined, undefined, true);
+        if (result.exitCode !== 0) return null;
+        const head = decode(result.output).trim();
+        if (!oid(head)) invalid();
+        return head;
+      },
       tree,
       async remoteIdentity(remote) { return createHash('sha256').update(await remoteTarget(remote)).digest('hex'); },
       async remoteHead(remote, branch) {

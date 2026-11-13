@@ -188,7 +188,7 @@ SDK 在 429/错误响应上初始化的无范围零用量不是可信计费事�
 - 自动加载根 AGENTS.md；修改子目录前用 read_project_instructions 读取适用祖先规则。只加载 Core 已选定并核验修订/摘要的 Skills，单项 32 KiB、总 128 KiB；init 注入文件不代表已选定。必需资源失效拒绝，允许省略的资源记录原因。不发现全局 Skills、插件或 MCP。
 - 规划只提供读取/搜索/规范查询和 planning_candidate_submit；没有写文件和 Shell。每次 Invocation 使用私有环回最小权限通道，Core 核对当前身份/租约并验证候选。相同正文复用 commandId 和 issuedAt，结果未知时可安全重放；完成仅保存候选，不自动批准或启动编码。
 - 不自动批准人工门禁、增额或删除工作区；模型不得自行操作正式 Git 和 SQLite。仅显式配置 auto_push 的已验收边界由 Core 推送；不把 Runtime completed 当 Task/Feature passed。
-- 每次 Invocation 默认最多 256 次推理、512000 输入 UTF-8 字节、单次最多 16384 输出 Token；可配置并受模型及 Core 时限/事件/输出/预算限制。输入字节与估计 Token 窗口分开检查，超限诊断只记录类别及数值。不自动压缩或预热。
+- 每次 Invocation 默认最多 256 次推理；模型输入输出沿用 Pi Provider/Model 配置，不增加输入字节、固定输出 Token 或估算剩余上下文的限制。旧 maxInputBytes/maxOutputTokens 仅兼容读取、不再生效。不自动压缩或预热。显式修复总预算不足时拒绝新请求，不缩短模型输出；长度截断准确报告 model_output_truncated，不误报网络中断或通过验收。
 - 同 Invocation 保留防重语义；Codex OAuth 已接通，跨模型原生 Session resume 未接通，不自动创建新会话绕过恢复失败。
 - 原生 Session 留在私有数据根；受控进程停止确认后清理临时输入文件，停止不确定时保留现场。
 
@@ -206,8 +206,6 @@ policies:
     fallback_on_authentication: true
   piExecution:
     maxRequests: 256
-    maxInputBytes: 512000
-    maxOutputTokens: 16384
     thinkingLevel: medium
     commandTimeoutMs: 600000
     codemode: true
@@ -253,7 +251,7 @@ policies:
 
 Batch 预算在 execution start 的预览/授权中提交：整批截止时间、Run/Attempt/Runtime 启动计数必需；maxTokenTotal/maxCostTotal 可选，未配置不设 Token/费用总额限制。Run 另有自己的总时间和尝试次数，恢复或重试不重置绝对截止时间。
 
-Core 当前未配置时的默认 Work Session 上限为 60 秒、单工具为 30 秒；它们可能比生产 Shell 默认 600 秒更小，实际取最小值。生产 Host 单次默认还有 256 请求、512000 输入字节、16384 输出 Token（每次响应，非整个任务总 Token）的保护。底层 CommandProcess 目前仅接受最多 1 小时时限，而 Runtime 配置校验接受至 24 小时，尚存在上限不一致；不能仅配置 Session 2 小时就宣称已支持。上限调整需同步端口/监督/测试，不是自动修复次数配置的一部分。
+Core 当前未配置时的默认 Work Session 上限为 60 秒、单工具为 30 秒；它们可能比生产 Shell 默认 600 秒更小，实际取最小值。生产 Host 默认每 Session 256 请求；模型上下文与输出能力由 Pi Provider/Model 配置决定，ShipLoop 不再添加输入输出限制。进程、事件记录、工具输出与获批总预算是各自独立的运行机制，不改变模型单次输入输出能力。
 
 飞书凭据只加入私有 pi/auth.json，不写进项目 YAML：
 

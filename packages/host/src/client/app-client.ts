@@ -866,13 +866,14 @@ export interface HostEventSubscription {
 
 /** Explicit human Batch delivery actions; authority is bound by Host. */
 export interface FinalizeBatchInput {
+  readonly repairAuthorizationId?: string;
   readonly projectId: string;
   readonly phaseId: string;
   readonly batchId: string;
   readonly expectedRevision: number;
   readonly commandId?: string;
 }
-export interface ApprovePhaseDeliveryInput extends FinalizeBatchInput {
+export interface ApprovePhaseDeliveryInput extends Omit<FinalizeBatchInput,'repairAuthorizationId'> {
   readonly candidateId: string;
   readonly expectedCandidateRevision: number;
 }
@@ -4769,13 +4770,14 @@ export function createHostClientApplication(context: AppClientContext): HostClie
 
     async finalizeBatch(input: FinalizeBatchInput, options?: SubmitCommandOptions): Promise<CommandReceipt> {
       const op = 'commands.submit';
-      const object = rejectUnknownInputKeys(op, input, ['projectId', 'phaseId', 'batchId', 'expectedRevision', 'commandId']);
+      const object = rejectUnknownInputKeys(op, input, ['projectId', 'phaseId', 'batchId', 'expectedRevision', 'commandId', 'repairAuthorizationId']);
       const projectId = requireProjectId(op, object.projectId as string);
       const phaseId = requireStableIdInput(op, object.phaseId, 'phaseId');
       const batchId = requireStableIdInput(op, object.batchId, 'batchId');
       const expectedRevision = requireExpectedRevisionInput(op, object.expectedRevision);
       const receipt = await submitCommand({ ...optionalCommandIdInput(op, object.commandId), operation: 'execution.batch.finalize',
-        scope: { kind: 'project', projectId }, expectedRevision, payload: { phaseId, batchId } }, options);
+        scope: { kind: 'project', projectId }, expectedRevision, payload: { phaseId, batchId,
+          ...(object.repairAuthorizationId===undefined?{}:{repairAuthorizationId:requireStableIdInput(op,object.repairAuthorizationId,'repairAuthorizationId')}) } }, options);
       if (receipt.status === 'completed') {
         const result = validateBatchDeliveryCommandResult(receipt.result);
         if (result.phaseId !== phaseId || result.batchId !== batchId || result.batchRevision !== expectedRevision) {

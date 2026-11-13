@@ -51,6 +51,8 @@ const PROJECT_STATUSES: readonly ProjectStatus[] = ['active', 'archiving', 'arch
 const KNOWN_PROJECT_TABLES: Readonly<Record<string, { readonly cursorColumn: string; readonly disposition: 'delete' | 'retain-minimal' }>> = Object.freeze({
   approvals: { cursorColumn: 'id', disposition: 'delete' },
   artifacts: { cursorColumn: 'id', disposition: 'delete' },
+  batch_repair_events: { cursorColumn: 'id', disposition: 'delete' },
+  batch_delivery_repair_authorizations: { cursorColumn: 'authorization_id', disposition: 'delete' },
   attempt_notification_diagnostics: { cursorColumn: 'id', disposition: 'delete' },
   attempt_notifications: { cursorColumn: 'id', disposition: 'delete' },
   attempts: { cursorColumn: 'id', disposition: 'delete' },
@@ -58,6 +60,7 @@ const KNOWN_PROJECT_TABLES: Readonly<Record<string, { readonly cursorColumn: str
   baseline_check_results: { cursorColumn: 'id', disposition: 'delete' },
   baseline_operations: { cursorColumn: 'id', disposition: 'delete' },
   batch_budget_revisions: { cursorColumn: 'id', disposition: 'delete' },
+  batch_delivery_processes: { cursorColumn: 'launch_id', disposition: 'delete' },
   capability_modules: { cursorColumn: 'id', disposition: 'delete' },
   check_results: { cursorColumn: 'id', disposition: 'delete' },
   command_receipts: { cursorColumn: 'id', disposition: 'retain-minimal' },

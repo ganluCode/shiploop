@@ -27,7 +27,7 @@ it('文件工具拒绝路径穿越、Git 元数据和符号链接', async () => 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inputs'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
+it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inputs', 'model_limits', 'length'] as const)('生产工厂真实 SDK 和本机假 HTTP：%s及停止证明（无外网模型）', async mode => {
   const built = await import(new URL('../../../packages/host/dist/runtime/production-pi.js', import.meta.url).href);
   const productionPiOptions = built.productionPiOptions as typeof import('../../../packages/host/src/runtime/production-pi.js').productionPiOptions;
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-production-')));
@@ -40,6 +40,11 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
       const body = JSON.parse(Buffer.concat(chunks).toString()) as { model: string; messages?: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
       expect(req.headers.authorization).toBe('Bearer offline-key');
       expect(body.model).toBe('test-model');
+      if (mode === 'model_limits') {
+        const raw = body as Record<string, unknown>;
+        expect(raw.max_tokens ?? raw.max_completion_tokens).toBe(65536);
+        expect(JSON.stringify(body.messages).length).toBeGreaterThan(512000);
+      }
       const system = JSON.stringify(body.messages?.filter(message => message.role === 'system'));
       expect(system).toContain('Core owns official Git commit/push');
       expect(system).toContain('When codemode is available');
@@ -67,7 +72,10 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
         res.write(`data: ${JSON.stringify({ id: 'chatcmpl-test', object: 'chat.completion.chunk', created: 1,
           model: 'test-model', choices: [{ index: 0, delta, finish_reason }], ...(usage ? { usage } : {}) })}\n\n`);
       };
-      if (mode === 'documents' && requests === 1) {
+      if (mode === 'length') {
+        chunk({ role: 'assistant', content: 'partial response' }, null);
+        chunk({}, 'length', { prompt_tokens: 100, completion_tokens: 4096, total_tokens: 4196 });
+      } else if (mode === 'documents' && requests === 1) {
         writeFileSync(join(root, 'work/docs/README.md'), 'CHANGED_DOCUMENT_BODY');
         chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call-document', type: 'function',
           function: { name: 'read_project_document', arguments: JSON.stringify({ path: 'docs/README.md' }) } }] }, null);
@@ -94,12 +102,13 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
     mkdirSync(join(root, 'work'));
     mkdirSync(join(root, 'work/docs'));
     writeFileSync(join(root, 'work/docs/README.md'), 'PRIVATE_DOCUMENT_BODY');
-    writeFileSync(join(root, 'pi/runtime.json'), JSON.stringify({ schemaVersion: 1, execution: { commandTimeoutMs: 1000 }, providers: [{ id: 'offline', models: ['test-model'],
+    writeFileSync(join(root, 'pi/runtime.json'), JSON.stringify({ schemaVersion: 1, execution: { commandTimeoutMs: 1000,
+      ...(mode === 'model_limits' ? { maxInputBytes: 1, maxOutputTokens: 1 } : {}) }, providers: [{ id: 'offline', models: ['test-model'],
       custom: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, contextWindow: 128000, maxTokens: 16384, reasoning: false,
-        compat: { supportsDeveloperRole: false }, modelOverrides: { 'test-model': { name: 'Offline', contextWindow: 32000,
-          maxTokens: 4096, reasoning: true, input: ['text'], thinkingLevelMap: { off: null } } } } }] }), { mode: 0o600 });
+        compat: { supportsDeveloperRole: false }, modelOverrides: { 'test-model': { name: 'Offline', contextWindow: mode === 'model_limits' ? 1048576 : 32000,
+          maxTokens: mode === 'model_limits' ? 65536 : 4096, reasoning: true, input: ['text'], thinkingLevelMap: { off: null } } } } }] }), { mode: 0o600 });
     writeFileSync(join(root, 'pi/auth.json'), JSON.stringify({ offline: { type: 'api_key', key: 'offline-key' } }), { mode: 0o600 });
-    const bytes = Buffer.from('Write probe.txt using write_file, then finish.');
+    const bytes = Buffer.from('Write probe.txt using write_file, then finish.' + (mode === 'model_limits' ? 'x'.repeat(520000) : ''));
     const requiredBody = Buffer.from('APPROVED_REQUIRED_BODY');
     const requiredRef = { projectId: 'project-1', artifactId: 'artifact-requirements', purpose: 'requirements',
       kind: 'input', version: 1, contentHash: createHash('sha256').update(requiredBody).digest('hex'), sizeBytes: requiredBody.length,
@@ -140,6 +149,11 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
     const result = validateRuntimeExecutionResult(await handle.result);
     await drain;
     expect(await handle.stopped).toMatchObject({ confirmed: true });
+    if (mode === 'length') {
+      expect(result).toMatchObject({ terminal: 'failed', reason: 'model_output_truncated' });
+      expect(requests).toBe(1);
+      return;
+    }
     if (mode === 'command_timeout') {
       expect(result.terminal).not.toBe('completed');
       expect(requests).toBe(1);

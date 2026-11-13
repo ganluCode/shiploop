@@ -74,3 +74,56 @@ Phase 最终验收和放行仍单独进行。预算和截止时间会实际阻�
 Task 检查用 requirementRefs 绑定正式 Task ID；module 级 Feature 专用检查不在 Task 执行。
 配置变更后，对未执行且检查政策已过期的计划重新批准，再预览整个 Phase。
 预览报告 verification_policy 时先补齐检查，不要启动模型碰运气。
+
+## Feature 并发与末尾汇总
+
+并发上限在项目 `shiploop.yaml` 的 `policies.executionLimits.maxConcurrentWorks`，支持 1～16。
+修改时保留 `executionLimits` 中已有超时等字段，经 config update/watch 同步后重新 preview。
+预算文件可写 `concurrency: {maxConcurrentWorks: 3}` 作为核对值；它必须匹配项目有效配置，不能代替配置更新。
+相同 commandId 重放使用原回执，不因后续配置变化重新执行。
+
+每个 Feature 使用独立 worktree，Task 在所属 Feature 内串行；实际并发取决于 DAG 和资源互斥。
+基线准备使用前置交付的固定 SHA；仓库公共 Git 元数据写入排队，不能通过删除锁或超时抢占来提速。
+
+成功 Batch 自动汇总其获准成员及已交付上游，合并该范围内的叶子；支持单叶子收尾。
+后加的草稿 Feature 不阻止旧 Batch 汇总，也不会因此获准执行。整个 Phase 的最终审批仍要求候选覆盖当前完整 Phase DAG 的叶子。
+Host 在 Feature 收尾后唤醒扫描，并保留后台补扫，自动合并并验证候选，不创建编码 Run，不自动批准 Phase、不合并或推送 main。
+多个叶子分别属于不同 Batch 时，不适用这个最终 Phase 汇总入口；其共同上游可以在先前 Batch 交付，仍须核验全部固定 SHA 和祖先覆盖。
+候选状态 ready_for_phase_approval 只证明该候选合并及检查通过；不等于新增 Feature 后的整个 Phase 已可批准。
+已排队下游的依赖集成仍由 DAG 服务在编码前自动处理；手工修复分支不会被自动采用为基线。
+`execution batch-delivery <batchId> --project <id> --json` 的 finalization 展示候选 ID、revision、状态、失败原因及修复授权 ID。
+`execution finalize <batchId> --project <id> --phase <phaseId> --revision <int> --confirm`
+是显式收尾入口；同 commandId 重放不会再次执行 Git。
+
+必须在 `policies.verification.phaseChecksByPhase.<phaseId>` 绑定组合检查 checkKey。
+检查定义须 required=true 且 scope 非 project；组合范围是叶子 Feature 局部检查与该清单的并集，绝不回退全仓。
+应核对实际 Main/Client/IPC 装配、迁移注册和跨模块契约，避免“模块已实现、应用未接入”。
+真实代码冲突、未知进程停止或中断候选保留现场；`reconciliation_required` 不等于允许重新 merge。
+
+## Batch 冲突修复授权
+
+只有持久化的真实 merge_conflict/integration_conflict 候选可授权。
+先查询 finalization，再准备 JSON：phaseId、batchId、candidateId、expectedCandidateRevision、
+writablePaths（逐个冲突文件）、budget（remainingAttempts≤3、remainingTokens、remainingRuntimeMs、deadlineUtcMs，均为整数）。
+可选 strategy 使用 runtime/provider/model，省略取当前 high；不得传密钥、目录通配符、Git 元数据路径或 SQLite 文件。
+
+```bash
+shiploop execution repair-authorize "$BATCH_ID" --project "$PROJECT_ID" \
+  --revision "$BATCH_REVISION" --input batch-repair-grant.json --confirm \
+  --command-id "$COMMAND_ID" --data-root "$DATA_ROOT" --json
+```
+
+授权绑定当前候选、固定交付输入、真实冲突路径、停止证据与策略；保留原失败和预算累计。
+回执 authorized/runtimeExecuted=false 仅表示授权已记录，绝不能报告修复、提交或组合验证已完成。
+授权本身不启动 GitAgent。确认执行时使用新的 commandId：
+
+```bash
+shiploop execution finalize "$BATCH_ID" --project "$PROJECT_ID" --phase "$PHASE_ID" \
+  --revision "$BATCH_REVISION" --repair-authorization "$AUTHORIZATION_ID" --confirm \
+  --command-id "$REPAIR_COMMAND_ID" --data-root "$DATA_ROOT" --json
+```
+
+每个授权只启动一次受控 GitAgent（缺省 high、使用冻结策略，不自动重试/切模型），授权预算还受父 Batch 余量约束；不会创建编码 Run 或重置原计数。
+Core 独立校验修改路径、保护其他源码/refs/index，确认进程停止后运行组合检查、受控提交、继续冻结合并顺序并重新验证。
+新候选保留原冲突候选与失败操作；ready_for_phase_approval 仍需阶段人工批准，不自动合并 main 或 push。
+后续再遇冲突、检查失败、停止不确定或 Host 中断时保留现场；未知执行不重发，先查询原 commandId。通用 Batch reconcile 入口尚未提供，不要清理锁/worktree 或直接修改数据库。

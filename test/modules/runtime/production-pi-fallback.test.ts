@@ -86,7 +86,12 @@ it('真实 SDK 遇本机模拟 429 后，Core 确认旧 Runner 停止再持久�
       custom: { api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, contextWindow: 32000, maxTokens: 4096, reasoning: false } }] }), { mode: 0o600 });
     const options = await factory(root);
     const frozen = { ...strategy('primary'), fallbacks: [strategy('backup')] };
-    binding = await openBindingFixture({ strategy: frozen, capabilityCatalog: options.capabilityCatalog, confirmProjectProfile: true });
+    binding = await openBindingFixture({ strategy: frozen, capabilityCatalog: options.capabilityCatalog, confirmProjectProfile: true,
+      verificationPolicy: { checkDefinitions: [{ checkKey: 'local', scope: 'task', kind: 'command',
+        argv: [process.execPath, '-e', 'console.log("SHIPLOOP_NODE_CHECK_RESULT="+JSON.stringify({schemaVersion:1,protocol:"shiploop.node-check",collected:true,testCount:1,targets:["local"]}))'],
+        cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] }],
+        fullFallback: { checkRefs: ['local'] } },
+    });
     core = await openCoreApplication({ dataRoot: binding.box.dataRoot, capabilityCatalog: options.capabilityCatalog,
       workRuntimeFactory: options.workRuntimeFactory, nowUtcMs: () => BINDING_NOW });
     await core.workExecution.scan();

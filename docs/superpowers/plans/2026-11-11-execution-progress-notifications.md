@@ -4,7 +4,7 @@
 
 默认单 Agent。采用 writing-plans / test-driven-development。保留现有修改和活动 Run，不调用模型，不中断执行，不自动提交。
 
-- [x] 增加受控流程日志：消费已提交事件，按 Run 追加到数据根 logs/runs；两秒轮询、30 秒心跳，每份 4 MiB、两个轮转副本；不读会话正文。记录身份编码、节点、计数、最近活动时间，资源占用不能冒充进程存活。
+- [x] 增加受控流程日志：消费已提交事件，仅按 Batch 追加到数据根 logs/batches，每行保留 runId 供筛选；两秒轮询、30 秒心跳，每份 4 MiB、两个轮转副本；不读会话正文。记录身份编码、节点、计数、最近活动时间，资源占用不能冒充进程存活。旧 Run 日志保留但不再写入，兼容旧扫描游标。
 - [x] 复用 work.session.updated 的 started 持久事实和现有通知 outbox，每 Attempt 一张开始卡片；本 Run 首次 Session 启动同时标明 Feature 开始。排队不发、重放不重复建通知。支持 run_started / task_started 开关。
 - [x] 接通 Core / Host 生命周期、配置校验、双语模板和 Skills；提供 tail 命令。
 - [x] 定向回归、类型、边界与构建；只读确认活动现场，Host 忙时不重启。

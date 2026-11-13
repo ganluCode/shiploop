@@ -56,6 +56,7 @@ export interface GitCommitCommandResult {
   readonly reason: string | null;
 }
 export interface GitCommitDriverSession {
+  branchHead?(branch: string): Promise<string | null>;
   remoteIdentity?(remote: string): Promise<string>;
   remoteHead?(remote: string, branch: string): Promise<string | null>;
   pushCommit?(remote: string, branch: string, commit: string): Promise<void>;

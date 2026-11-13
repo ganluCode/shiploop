@@ -2,19 +2,24 @@
 
 所有项目政策放在 schemaVersion: 2 的 policies 下；JSON/YAML 等价，需用 config create/update 或显式 config watch 提交。不要直接修改 SQLite。
 
+Host 停机与业务恢复分别核验：进程停止、记录收尾及失败证据落盘都确认后，历史记录不完整不应阻止 Host 退出，隔离租约仍保留。对 runtime_failed 且已停止、仅用量范围不完整的现场，execution resume 会核验精确结算制品、进程组停止、工作区归属与 CAS，再解除匹配隔离并重试未通过 Task；原 Attempt、缺口和预算累计保留，不允许续接不完整原生会话，不重跑已通过 Task。
+
 | 段 | 主要字段 | 默认与边界 |
 | --- | --- | --- |
 | piAgent | transient_retry_attempts、transient_retry_backoff_base_seconds | 10 次连续重试，基数 1 秒，等待 2/3/4…秒最多 60 秒；完整响应成功重置连续计数，累计故障保留 |
 | piAgent | fallback_on_connection_exhausted、fallback_on_server_exhausted、fallback_on_authentication | 默认 true，仍要求已批准 fallbacks、停止与录制完整、预算充足；Task 显式 fallbackPolicy 优先 |
-| piExecution | maxRequests、maxInputBytes、maxOutputTokens | 默认 256 请求、512000 输入字节、16384 输出 Token；还受模型上下文和 Core 预算约束 |
+| piExecution | maxRequests | 默认 256 请求；模型输入输出完全沿用 Pi Provider/Model 配置，ShipLoop 不额外截断；旧 maxInputBytes/maxOutputTokens 字段兼容读取但忽略 |
 | piExecution | thinkingLevel、commandTimeoutMs、codemode | 默认 off、600000 毫秒、true；high 模型档与思考档独立 |
 | featureAutoFix | enabled、strategy、maxRepairs、maxTokenTotal、timeoutMs、maxTurns | 默认关闭；strategy 缺省选 high、次数缺省 3；三个预算字段可省略，省略表示不增加 Feature 专属限制，仍受父 Batch/Host/模型约束 |
 | deliveryPolicy | auto_push、push_remote | 默认 false、origin；正式 commit 还需 commitMode: task_and_feature 及 confirmed gitIdentity |
+| workspaceCleanup | enabled | 默认关闭；开启后成功验收、交付且 Feature push 已确认才尝试安全清理，保留本地和远端分支 |
 | feishu | enabled、notify | 默认关闭；开启后未指定事件默认全开 |
 
 Feature 所有 Task 通过才执行已声明的 Feature 检查。失败时开启 autoFix 才调用独立修复 Runtime；每次修复停止确认后重新检查，最多三次，不重复已通过 Task、不替代人工审批、不运行全仓测试。修复轮次持久化，重启不能清零；未配置 Feature 专属预算时仍受父 Batch 剩余预算、Host 单次上限和最终截止时间约束。
 
 auto_push 在 Task/Feature 检查与审批通过且本地 commit 成功后执行，精确 SHA 到分支、不 force。回执未知先查远端；远端地址漂移或认证失败保留本地提交并停止交付。不要为重试 push 而重跑已完成代码。Git 隔离环境不默认继承用户全局 credential helper。
+
+自动清理通过 `policies.workspaceCleanup.enabled: true` 显式开启，JSON/YAML 均支持。Feature 交付唤醒与 Host ready 后每 30 秒有界补扫共用正式非强制清理器；Host 停止时等待清理收尾。该政策独立于获批编码/提交政策摘要，不需要为清理重跑 Task。缺少确认的 Feature push、HEAD 漂移、未停止或未释放的写入者、同 worktree 占用、脏文件和受保护 ignored/目录内容均保留现场。`node_modules` 等 ignored 内容不会自动视为可丢弃。保留/清理原因记录为 `workspace.cleanup_evaluated` 事件并写入 Batch 流程日志；不 force、不删除分支，不把清理失败回写成 Feature 失败。
 
 飞书 notify 字段：run_started、task_started、task_completed、feature_completed、rate_limited、model_fallback、error_stopped、human_blocked。未指定的事件默认开启。启动只认 Session started，不把排队、命令 accepted 或预占当成模型启动；首个 Session 合并展示 Feature 与当前 Task 开始，其后按 Task/Attempt 通知。使用持久通知队列，失败不会回滚业务；网络结果未知可能重复消息，以 delivery ID 识别。普通成功 Run 不重复发送错误通知。
 
@@ -24,11 +29,21 @@ Runtime 提供 `read_required_input`，按本次已绑定 purpose 读取必读�
 
 基础设施验收失败的暂停分支与用户暂停均接入持久通知，显示任务编码、Run 原因和执行阶段；由现有 `error_stopped` 开关控制。暂停不等于 Task 永久失败，也不自动授权恢复。
 
-Host 在 ready 后按已提交状态和索引持续生成 `<数据根>/logs/runs/<runId>.log`，可执行：
+Host 在 ready 后按已提交状态和索引持续生成 Batch 流程日志，只保存一份，位于 `<数据根>/logs/batches/<batchId>.log`：
 
 ```bash
-tail -F "$HOME/Library/Application Support/shiploop/logs/runs/<runId>.log"
+tail -F "$HOME/Library/Application Support/shiploop/logs/batches/<batchId>.log"
 ```
+
+同一 Batch 内跨 Feature、Run 或重试无需更换文件；新 Batch 需要更换 batchId。汇总行保留 Feature/Task 编码并附带 runId，并发执行的节点按观察顺序交错记录。升级后须重启 Host 才开始生成汇总日志，不自动回填已处理的历史节点；仅构建不会让正在运行的 Host 启用此功能。
+
+筛选单个 Run：
+
+```bash
+tail -F "$HOME/Library/Application Support/shiploop/logs/batches/<batchId>.log" | grep --line-buffered -F 'runId=<runId>'
+```
+
+不再单独写入 Run 流程日志；已有旧文件保留，升级时沿用旧扫描游标，不重复回放历史节点。
 
 日志记录启动/暂停/结果、检查摘要、Git 节点和活动阶段，默认两秒观察、30 秒心跳；包含 Task 编码、完成数/总数、耗时、最近活动间隔与记录水位。不复制模型回复、工具参数、命令输出或凭据；详细排查按 execution recordings/session 的正式接口定向读取。
 
@@ -36,7 +51,7 @@ tail -F "$HOME/Library/Application Support/shiploop/logs/runs/<runId>.log"
 
 卡片与 Nezha 使用相同的宽屏分组布局和颜色：项目与任务、状态详情、Task 用量；成功绿色、失败红色、降级/人工确认橙色。Task 累计当前 Run 内该 Task 的各次尝试，显示难度、执行模型、会话耗时、普通输入＋输出 Token（不含缓存、单位 k）和连接故障次数。缺失值未知，部分数据标注已记录部分；不扫描 transcript 或把缺失指标当零。
 
-注意实际时限取所有层最小值。Core 未配置时 Work 为60秒、工具30秒，不会因为生产 Shell 默认600秒就自动延长。Host 单次还默认限制256请求、512000输入字节、单次输出16384 Token；输入/输出上限不是整批 Token 总额。Batch 有获批截止时间/启动计数，Token/费用上限可省略；配置两小时 Session 之前需处理底层进程一小时上限的不一致，不宣称当前已支持任意长执行。
+注意实际时限取所有层最小值。Core 未配置时 Work 为60秒、工具30秒，不会因为生产 Shell 默认600秒就自动延长。Host 默认每 Session 最多256请求；模型上下文和输出能力由 Pi Provider/Model 配置决定，不施加额外输入字节、输出 Token 或估算剩余上下文的限制。Batch 有获批截止时间/启动计数，Token/费用总预算可省略；显式修复总预算不足时拒绝新请求，不通过缩短模型输出凑预算。长度截断报告 model_output_truncated，不当连接中断重试或判成功。
 
 私有凭据只加入当前 data-root 的 pi/auth.json（0600，目录0700），保留现有厂商字段：
 

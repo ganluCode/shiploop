@@ -17,6 +17,7 @@
  *   HostProtocolError，details 只含受控 reason，不回显响应原文或秘密。
  */
 import { validateBatchDeliveryCommandResult, validateKnowledgeQueryResponse } from 'shiploop-core/protocol';
+import { validateBatchRepairAuthorizationResult } from 'shiploop-core/protocol';
 import type { KnowledgeSearchResultSet, KnowledgeReadResult, MemorySearchResultSet } from 'shiploop-core/protocol';
 import { validateTaskStrategyReapplicationPreview, validateTaskStrategyReapplicationResult } from 'shiploop-core/protocol';
 import type { TaskStrategyReapplicationPreviewWire, TaskStrategyReapplicationResult } from 'shiploop-core/protocol';
@@ -592,6 +593,12 @@ export function validateCommandReceiptWire(
     catch { malformed(operation, 'project_resource_receipt_invalid'); }
     if (receipt.scope.kind !== 'project' || configuration.projectId !== receipt.scope.projectId) malformed(operation, 'project_resource_receipt_scope_invalid');
   }
+  if(receipt.status==='completed' && receipt.operation==='execution.batch.repair.authorize') {
+    try {
+      const result=validateBatchRepairAuthorizationResult(receipt.result);
+      if(receipt.scope.kind!=='project' || result.projectId!==receipt.scope.projectId)malformed(operation,'batch_repair_scope_invalid');
+    } catch { malformed(operation,'batch_repair_result_invalid'); }
+  }
   if (receipt.status === 'completed' && (receipt.operation === 'execution.batch.finalize' || receipt.operation === 'phase.delivery.approve')) {
     let result;
     try { result = validateBatchDeliveryCommandResult(receipt.result); } catch { malformed(operation, 'batch_delivery_command_result_invalid'); }
@@ -759,6 +766,12 @@ function validateEventPayload(
     exactKeys(operation, object, [key]);
     if (object[key] !== true) malformed(operation, 'event_payload_violation');
     return { [key]: true };
+  }
+  if (kind === 'workspaceCleanupEvaluated') {
+    exactKeys(operation, object, ['schemaVersion','status','reason']);
+    if (object.schemaVersion !== 1 || !['retained','cleaned'].includes(String(object.status))
+      || typeof object.reason !== 'string' || !/^[a-z_]{1,128}$/.test(object.reason)) malformed(operation, 'event_payload_violation');
+    return { schemaVersion: 1, status: object.status, reason: object.reason } as never;
   }
   if (kind === 'workspaceOperationUpdated') {
     exactKeys(operation, object, ['schemaVersion', 'operationId', 'status', 'executionStage']);
@@ -1200,7 +1213,7 @@ function validateEffectiveSettings(operation: HostOperation, value: unknown): Ef
   ]);
   const policies = requirePlain(operation, object.policies);
   exactKeys(operation, policies, ['executionLimits', 'verification', 'securityPolicy', 'deliveryPolicy',
-    'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu']);
+    'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu', 'workspaceCleanup']);
   return value as EffectiveSettings;
 }
 
@@ -6114,7 +6127,17 @@ function validateIntegrationPlanQueryResultWire(
 /** Batch delivery uses the existing v5 envelope and a frozen, bounded projection. */
 export function validateBatchDeliveryResultWire(value: unknown, operation: HostOperation = 'execution.batch.delivery.get'): PublicBatchDeliveryResult {
   const object = requirePlain(operation, value);
-  exactKeys(operation, object, ['schemaVersion', 'scope', 'batch', 'records', 'summary', 'currentRunningCount', 'readyCount', 'resourceWaitingCount', 'stopOperations', 'integrations', 'nextCursor', 'limit']);
+  exactKeys(operation, object, ['schemaVersion', 'scope', 'batch', 'records', 'summary', 'currentRunningCount', 'readyCount', 'resourceWaitingCount', 'stopOperations', 'integrations', 'nextCursor', 'limit',
+    ...(object.finalization===undefined?[]:['finalization'])]);
+  if(object.finalization!==undefined) {
+    const finalization=requirePlain(operation,object.finalization);
+    exactKeys(operation,finalization,['candidateId','candidateRevision','status','reason','integrationOperationId','repairAuthorizationId']);
+    requireStableId(operation,finalization.candidateId);
+    requirePositiveInteger(operation,finalization.candidateRevision);
+    if(!['pending_integration','awaiting_verification','reconciliation_required','blocked','ready_for_phase_approval'].includes(String(finalization.status)))malformed(operation,'batch_candidate_status_invalid');
+    for(const key of ['integrationOperationId','repairAuthorizationId'])if(finalization[key]!==null)requireStableId(operation,finalization[key]);
+    if(finalization.reason!==null&&(typeof finalization.reason!=='string'||!/^[a-z][a-z0-9_]{0,127}$/.test(finalization.reason)))malformed(operation,'batch_candidate_reason_invalid');
+  }
   if (object.schemaVersion !== WIRE_MESSAGE_SCHEMA_VERSION) unsupportedVersion(operation, 'schemaVersion');
   if (object.scope !== 'batch-delivery') malformed(operation, 'batch_delivery_scope_invalid');
   if (!isBatchDeliveryPublicSummary(object)) malformed(operation, 'batch_delivery_private_content');
@@ -7034,7 +7057,19 @@ export function validateWorkspaceDiscardPreviewWire(
   requirePositiveInteger(operation, object.expiresAtUtcMs);
   requirePositiveInteger(operation, object.observedAtUtcMs);
   const contents = requirePlain(operation, object.contents);
-  exactKeys(operation, contents, ['tracked', 'untracked', 'ignored', 'counts', 'truncated']);
+  exactKeys(operation, contents, ['tracked', 'untracked', 'ignored', 'counts', 'truncated', 'excludedDependencyPaths']);
+  if (contents.excludedDependencyPaths !== undefined) {
+    if (!Array.isArray(contents.excludedDependencyPaths) || contents.excludedDependencyPaths.length > 256) {
+      malformed(operation, 'discard_preview_contents_invalid');
+    }
+    for (const path of contents.excludedDependencyPaths) {
+      requireNonEmptyString(operation, path, 'discard_preview_contents_invalid');
+      if (typeof path !== 'string' || path.startsWith('/') || path.includes('\0')
+        || path.split('/').some(part => !part || part === '.' || part === '..')) {
+        malformed(operation, 'discard_preview_contents_invalid');
+      }
+    }
+  }
   for (const key of ['tracked', 'untracked', 'ignored'] as const) {
     const entries = contents[key];
     if (!Array.isArray(entries)) {

@@ -169,6 +169,9 @@ const host: RunningHost = await startHost({
   dataRoot: config.dataRoot as string,
   capabilityCatalog,
   env: {},
+  // This harness owns the verifier boundary below; prevent the production
+  // default verifier from racing the embedded verifier on the same Attempt.
+  workTaskVerificationFactory: null,
   workRuntimeFactory(context) {
     const requests = new Map<string, RuntimeExecutionRequest>();
     const fake = createFakeRuntime({
@@ -377,6 +380,7 @@ const runVerifierLoop = async (signal: AbortSignal): Promise<void> => {
         beforeIdentity: { headCommit: identity.headCommit, codeDigest: identity.codeDigest, executionDigest: snapshot.approval.checkPolicyDigest },
         afterIdentity: { headCommit: identity.headCommit, codeDigest: identity.codeDigest, executionDigest: snapshot.approval.checkPolicyDigest },
         testCounts: { tests: result.results[0]?.testCount ?? 1 },
+        evidence: Object.fromEntries(result.results.map(item => [item.checkKey, item.evidence])),
       },
       failures: {},
     });

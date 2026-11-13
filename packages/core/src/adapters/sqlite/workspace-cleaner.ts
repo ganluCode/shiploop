@@ -43,6 +43,7 @@ export function createSqliteWorkspaceCleanerStore(session: SqliteStorageSession,
   readonly nowUtcMs?: () => number;
   /** Maximum age of the F-008 cleanable decision; older or future decisions are refused. */
   readonly maxDecisionAgeMs?: number;
+  readonly authorize?: (projectId:string)=>boolean;
 }): WorkspaceCleanerStore {
   const db = session.database, now = options.nowUtcMs ?? Date.now;
   const maxDecisionAgeMs = options.maxDecisionAgeMs ?? DEFAULT_MAX_DECISION_AGE_MS;
@@ -64,7 +65,9 @@ export function createSqliteWorkspaceCleanerStore(session: SqliteStorageSession,
     const workspace = workspaces.readWorkspace(identity.projectId, attempt.featureId);
     if (!workspace || workspace.id !== input.workspaceId) return fail('workspace_scope_mismatch');
     const managedWorkspace = workspace;
-    if (db.prepare('SELECT id FROM workspace_leases WHERE owner_id <> ? LIMIT 1').get(attempt.id)) fail('another_execution_occupies_resources');
+    if (db.prepare(`SELECT l.id FROM workspace_leases l JOIN attempts a ON a.id=l.owner_id AND a.project_id=l.project_id
+      WHERE a.project_id=? AND a.feature_id=? AND a.id<>? LIMIT 1`)
+      .get(identity.projectId,attempt.featureId,attempt.id)) fail('another_execution_occupies_resources');
     // Workspace initial identity is immutable; the latest operation, not the first owner, fences later writers.
     const writer = db.prepare(`SELECT attempt_id FROM state_events WHERE project_id = ? AND aggregate_id = ?
       AND event_type = 'workspace.operation_updated' ORDER BY sequence DESC LIMIT 1`)
@@ -83,6 +86,7 @@ export function createSqliteWorkspaceCleanerStore(session: SqliteStorageSession,
   }
 
   function gates(transaction: CommandTransaction, input: WorkspaceCleanerInput, value: ReturnType<typeof current>): string | null {
+    if (options.authorize && !options.authorize(input.identity.projectId)) return 'authorization_missing';
     const decision = input.decision;
     if (decision.outcome !== 'cleanable' || decision.gates.some(g => g.status !== 'passed')) return 'decision_not_cleanable';
     const timestamp = now();
@@ -91,6 +95,10 @@ export function createSqliteWorkspaceCleanerStore(session: SqliteStorageSession,
       || value.attempt.exitCode !== 0) return 'execution_not_succeeded';
     if (!previouslyReleased(value.attempt.id)) return 'release_evidence_missing';
     if (value.resources.leases.length !== 0) return 'occupancy_active';
+    if (db.prepare(`SELECT id FROM feature_resource_leases WHERE project_id=? AND state<>'released'
+      AND resource_key IN (?,?) LIMIT 1`).get(input.identity.projectId,
+        `project:${input.identity.projectId}:worktree:${value.attempt.featureId}`,
+        `project:${input.identity.projectId}:feature:${value.attempt.featureId}`)) return 'occupancy_active';
     const approval = verifyFeaturePlanApprovalInTransaction(transaction, input.identity.projectId, value.attempt.featureId);
     if (!approval.validity.valid) return 'approval_changed';
     const task = db.prepare<[string], { manual_block: number }>('SELECT manual_block FROM tasks WHERE id = ?').get(input.taskId);

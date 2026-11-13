@@ -41,8 +41,6 @@ policies:
     fallback_on_authentication: true
   piExecution:
     maxRequests: 256
-    maxInputBytes: 512000
-    maxOutputTokens: 16384
     thinkingLevel: off
     commandTimeoutMs: 600000
     codemode: true

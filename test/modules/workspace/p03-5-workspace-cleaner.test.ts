@@ -19,6 +19,7 @@ import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters
 import { createSqliteWorkspaceCleanerStore } from '../../../packages/core/src/adapters/sqlite/workspace-cleaner.ts';
 import { createWorkspacePreparationService } from '../../../packages/core/src/application/workspace-preparation.ts';
 import { createWorkspaceCleanerService } from '../../../packages/core/src/application/workspace-cleaner.ts';
+import { createSqliteFeatureWorkspaceCleanup } from '../../../packages/core/src/adapters/sqlite/feature-workspace-cleanup.ts';
 import { createArtifactPublisher } from '../../../packages/core/src/application/artifact-publish.ts';
 import { decideWorkspaceCleanup } from '../../../packages/core/src/application/workspace-cleanup-policy.ts';
 import type { WorkspaceCleanupDecision } from '../../../packages/core/src/ports/workspace-cleanup.ts';
@@ -90,6 +91,8 @@ async function fixture(edges: string[][] = [[]]) {
       evidenceRef: prepared.operation.result!.evidenceRefs[0]! }, stopToken ?? undefined);
     expect(done).toMatchObject({ disposition: 'applied', stopConfirmed: true, resultSaved: true });
     expect(v.resources.read(identity).leases).toEqual([]);
+    // These cleanup fixtures authorize a completed Feature, including its dispatch resource release.
+    f.box.session.database.prepare("UPDATE feature_resource_leases SET state='released',revision=revision+1,released_at=acquired_at WHERE project_id=? AND state='held'").run(f.ids.projectId);
   }
   function decision(at = NOW): WorkspaceCleanupDecision {
     const evidence = [{ ref: prepared.operation.result!.evidenceRefs[0]!, observedAtUtcMs: at - 10, expiresAtUtcMs: at + 100_000 }];
@@ -114,6 +117,31 @@ async function fixture(edges: string[][] = [[]]) {
   return { ...f, ...a, assemble, token, identity, preparationInput, prepared, baseline, succeed, decision, expected, cleanInput,
     tick: () => { clock = NOW + 2000; } };
 }
+
+it('automatically cleans a delivered and pushed Feature through the production coordinator, preserving its branch', async () => {
+  const f=await fixture();
+  try {
+    const a=f.assemble();await f.succeed();
+    const exp=await f.expected(a), db=f.box.session.database;
+    db.prepare("UPDATE attempts SET status='succeeded' WHERE id=?").run(f.identity.attemptId);
+    db.prepare("UPDATE tasks SET status='passed' WHERE id=?").run(f.ids.taskId);
+    db.prepare("UPDATE features SET status='completed',delivery_status='succeeded' WHERE id=?").run(f.box.featureId);
+    db.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(f.ids.runId);
+    db.prepare(`INSERT INTO git_pushes(operation_id,project_id,run_id,boundary,remote,remote_digest,branch,commit_sha,status,created_at,updated_at)
+      VALUES(?,?,?,'feature','origin',?,?,?,'succeeded',?,?)`).run(randomUUID(),f.ids.projectId,f.ids.runId,'d'.repeat(64),f.baseline.branch,exp.headCommit,NOW,NOW);
+    const errors:unknown[]=[];
+    const service=createSqliteFeatureWorkspaceCleanup({session:f.box.session,policy:async()=>({enabled:true}),onError:error=>errors.push(error),
+      workspace:(p,id)=>a.workspaces.readWorkspace(p,id),inspector:async()=>a.inspector,
+      publishEvidence:a.publishEvidence,clean:input=>a.cleanerService.clean(input),nowUtcMs:()=>NOW});
+    const outcome=await service.cleanFeature(f.ids.projectId,f.box.featureId);
+    expect(errors).toEqual([]);
+    expect(outcome).toEqual({status:'cleaned',reason:'cleanup_succeeded'});
+    expect(existsSync(f.token.canonicalPath)).toBe(false);
+    expect(git(['rev-parse',`refs/heads/${f.baseline.branch}`],f.box.box.repoDirA).trim()).toBe(exp.headCommit);
+    expect(a.workspaces.readWorkspace(f.ids.projectId,f.box.featureId)!.status).toBe('cleaned');
+    expect(service.list()).toEqual([]);
+  }finally{f.box.close();}
+},60_000);
 
 it('cleans a safe successful worktree non-forcibly inside the Git lock, preserving branch, source, attempts and audit', async () => {
   const f = await fixture();
@@ -179,6 +207,20 @@ it('cleans a safe successful worktree non-forcibly inside the Git lock, preservi
     }
   } finally { f.box.close(); }
 }, 60_000);
+
+it('retains dependency directories skipped by source scans, including ones created after authorization', async () => {
+  const f=await fixture();
+  try {
+    const a=f.assemble();await f.succeed();const exp=await f.expected(a);
+    mkdirSync(join(f.token.canonicalPath,'node_modules'));
+    writeFileSync(join(f.token.canonicalPath,'node_modules','local-data.txt'),'preserve');
+    expect((await a.inspector.inspect(f.baseline)).excludedDependencyPaths).toContain('node_modules');
+    const done=await a.cleanerService.clean(f.cleanInput(exp));
+    expect(done.operation.status).toBe('failed');
+    expect(resultReason(done)).toBe('dependency_content_protected');
+    expect(readFileSync(join(f.token.canonicalPath,'node_modules','local-data.txt'),'utf8')).toBe('preserve');
+  }finally{f.box.close();}
+},60_000);
 
 it('replays the identical command as the original operation without new events or repeated Git effects', async () => {
   const f = await fixture();
@@ -492,6 +534,7 @@ it('blocks a new claim while a cleanup intent is pending and fences a cleanup wh
       claimKey: claim.claimKey, operationId: randomUUID() })).rejects.toThrow(/unfinished/);
     // The peer never started; its unstarted occupancy is safely released before the cleanup retry.
     f.box.session.transactWrite('test.release-peer', () => a.resources.releaseUnstartedInTransaction(peerIdentity));
+    f.box.session.database.prepare("UPDATE feature_resource_leases SET state='released',revision=revision+1,released_at=acquired_at WHERE project_id=? AND state='held'").run(f.ids.projectId);
     // The managed intent completes instead; the deletion right stayed with the original operation.
     const done = await a.cleanerService.clean(input);
     expect(done.operation.status).toBe('succeeded');

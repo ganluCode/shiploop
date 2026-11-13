@@ -147,6 +147,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
     }
     const startedAt = new Date().toISOString();
     const deadline = performance.now() + limits.totalTimeoutMs;
+    const excludedDependencyPaths = new Set<string>();
     let gitCalls = 0, outputBytes = 0;
     const budget = () => { if (performance.now() >= deadline) fail('scan_timeout'); };
     try {
@@ -342,7 +343,10 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
               // Package managers commonly create symlinked dependency trees.
               // They are generated inputs, not project source, so exclude only
               // untracked node_modules paths from the workspace evidence scan.
-              if (isDependencyPath(path) && ![...snapshot.tracked.keys()].some(tracked => tracked === path || tracked.startsWith(`${path}/`))) continue;
+              if (isDependencyPath(path) && ![...snapshot.tracked.keys()].some(tracked => tracked === path || tracked.startsWith(`${path}/`))) {
+                excludedDependencyPaths.add(path);
+                continue;
+              }
               if (++count > limits.maxFiles) fail('file_limit');
               const absolute = join(directory, entry.name);
               const before = await lstat(absolute, { bigint: true });
@@ -427,6 +431,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
       const facts = { schemaVersion: 1 as const, complete: true as const, repository, registration: firstGit.registration,
         statusPorcelainBase64: firstGit.status, refsDigest: sha(firstGit.refs), codeDigest, ignoredDigest, contents: first.contents,
         ...(options.integrationRepair === true ? { conflictMarkerPaths: first.conflictMarkerPaths } : {}),
+        ...(excludedDependencyPaths.size ? { excludedDependencyPaths: [...excludedDependencyPaths].sort() } : {}),
         ignoredProtection: first.contents.ignored.length ? 'preserve' as const : 'none_present' as const,
         directoryProtection: first.contents.directories.length ? 'preserve' as const : 'none_present' as const,
         observedFileCount: first.count, observedBytes: first.bytes, boundary: 'trusted_project_not_os_sandbox' as const };

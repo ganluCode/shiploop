@@ -49,6 +49,7 @@ export interface FinalizationGitDeliveryDeps {
   readonly artifacts?: Pick<ArtifactVerifier, 'readVerifiedContent'>;
   readonly excludedPaths?: readonly string[];
   readonly nowMs?: () => number;
+  readonly signal?: AbortSignal;
 }
 
 export function toFinalizationGitOperationView(operation: GitOperationRecord): FinalizationGitOperationView {
@@ -192,6 +193,7 @@ export function createFinalizationGitDelivery(deps: FinalizationGitDeliveryDeps)
       resources: resources(built.snapshot),
       stopVerifier: stopVerifier(built.snapshot),
       lock: deps.lock,
+      signal: deps.signal,
       driver: deps.driver,
       readAuthorization: authorizationReader(request, authorization),
       transact: deps.transact,

@@ -313,7 +313,7 @@ describe('P05-9 F-008 Batch delivery vertical acceptance', { timeout: 120_000 },
     } finally { f.close(); }
   });
 
-  it('[case:vertical-fixed-scope-no-common-successor] keeps a running range immutable and refuses a leaf set with no two parallel leaves', async () => {
+  it('[case:vertical-fixed-scope-no-common-successor] requires complete upstream coverage even for a single convergence leaf', async () => {
     const f = await openBudgetFixture();
     try {
       const candidates = createSqliteBatchFinalizationCandidateStore(f.session, { nowUtcMs: () => 1_900_000_230_000 });
@@ -331,7 +331,7 @@ describe('P05-9 F-008 Batch delivery vertical acceptance', { timeout: 120_000 },
       });
       const result = await service.prepare({ projectId: f.projectId, batchId: 'batch-fixed', commandId: 'f008-fixed-scope' });
       expect(result.status).toBe('blocked');
-      expect(result.blockReasons).toContain('no_parallel_leaf_set');
+      expect(result.blockReasons).toContain('input_coverage_incomplete:input-b');
       expect(readIds).toEqual(['feature-c']);
       expect(f.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_candidates').get()).toEqual({ count: 0 });
     } finally { f.close(); }

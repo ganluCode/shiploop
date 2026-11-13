@@ -2,6 +2,16 @@ import Database from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { SQLITE_MIGRATIONS } from '../../../packages/core/src/adapters/sqlite/migrations.ts';
 import { enrichTaskNotification } from '../../../packages/core/src/adapters/sqlite/notification-task-summary.ts';
+import { deriveNotificationEntity } from '../../../packages/core/src/ports/notification-query.ts';
+
+it('recognizes integration, repair and fallback notification identities', () => {
+  expect(deriveNotificationEntity({ kind: 'integration_status', successorFeatureId: 'f2' }, 'test'))
+    .toEqual({ kind: 'feature', id: 'f2' });
+  expect(deriveNotificationEntity({ kind: 'git_repair_status', featureId: 'f2' }, 'test'))
+    .toEqual({ kind: 'feature', id: 'f2' });
+  expect(deriveNotificationEntity({ kind: 'model_fallback', taskId: 't1' }, 'test'))
+    .toEqual({ kind: 'task', id: 't1' });
+});
 
 function fixture() {
   const db = new Database(':memory:');

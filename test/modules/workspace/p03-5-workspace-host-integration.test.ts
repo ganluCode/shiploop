@@ -17,7 +17,7 @@
  * 不读真实凭据、不调用模型、不修改开发仓库或用户 HOME。
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLocalOwnerPrincipal, createRestrictedPrincipal, scopeAllowlist } from '../../helpers/p02-2/principals.ts';
@@ -26,6 +26,7 @@ import { BUDGET, openBudgetFixture } from '../../helpers/p03-3/budget-fixture.ts
 import { git } from '../../helpers/git-repo.ts';
 import { loopbackRequest } from '../../helpers/host/index.ts';
 import { connectToHost, startHost, type RunningHost } from '../../../packages/host/src/index.ts';
+import { validateWorkspaceDiscardPreviewWire } from '../../../packages/host/src/client/app-wire.ts';
 import { openCoreApplication } from 'shiploop-core/assembly';
 import type { CoreApplication } from 'shiploop-core/assembly';
 import type { WorkspaceDiscardPreview } from '../../../packages/core/src/ports/workspace-discard.ts';
@@ -163,6 +164,35 @@ describe('F-011 生产组合根纵向：认领→准备→保留→预览→确�
     v?.close();
     v = undefined;
   });
+
+  it('bounds long UTF-8 preview lists by receipt bytes and replays the persisted preview', async () => {
+    v = await vertical();
+    for (let i = 0; i < 100; i++) writeFileSync(join(v.worktreePath, `${i}-${'界'.repeat(55)}.txt`), 'preserve');
+    const request = envelope('workspace.discard.preview', v.projectId, { featureId: v.featureId });
+    const receipt = await v.app.commandService.submit(OWNER, request);
+    expect(receipt.status).toBe('completed');
+    const preview = (receipt as { result: WorkspaceDiscardPreview }).result;
+    expect(Buffer.byteLength(JSON.stringify(preview))).toBeLessThanOrEqual(16_384);
+    expect(preview.contents.counts.untracked).toBe(100);
+    expect(preview.contents.truncated).toBe(true);
+    expect((await v.app.commandService.submit(OWNER, request))).toMatchObject({ status: 'completed', result: preview });
+    expect(existsSync(v.worktreePath)).toBe(true);
+  }, 120_000);
+
+  it('exposes excluded dependencies and refuses discard even with a confirmed preview', async () => {
+    v = await vertical();
+    const dependency = join(v.worktreePath, 'node_modules/local');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, 'keep.txt'), 'unscanned dependency bytes');
+    const { preview } = await previewViaCommand(v);
+    expect(preview.contents).toMatchObject({ excludedDependencyPaths: ['node_modules'] });
+    expect(validateWorkspaceDiscardPreviewWire(preview)).toEqual(preview);
+    expect(preview.blockers).toContain('dependency_content_protected');
+    await v.app.commandService.submit(OWNER, envelope('workspace.discard', v.projectId,
+      confirmPayload(v, preview.workspaceId, preview)));
+    expect(readFileSync(join(dependency, 'keep.txt'), 'utf8')).toBe('unscanned dependency bytes');
+    expect((await v.app.queryService.getWorkspace(OWNER, { projectId: v.projectId, featureId: v.featureId })).workspace.status).not.toBe('cleaned');
+  }, 120_000);
 
   it('命令面预览+确认丢弃受管工作区；目录确证删除、分支/审计保留、状态可查询', async () => {
     v = await vertical();

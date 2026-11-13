@@ -90,7 +90,8 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     '原模型': summary.fromModel ?? null,
     '新模型': summary.toModel ?? (kind === 'model_fallback' ? `${summary.provider ?? ''}/${summary.model ?? ''}` : null),
     '恢复时间(Unix)': summary.retryAt ?? null,
-    '原因类别': summary.reason ?? summary.reasonCode ?? summary.resultCategory ?? null,
+    '原因类别': summary.reason ?? summary.reasonCode ?? summary.resultCategory
+      ?? (Array.isArray(summary.blockReasons) && summary.blockReasons.length ? summary.blockReasons.join('; ') : summary.status ?? null),
     '执行阶段': summary.executionStage ?? null,
   };
   const metricEvent = kind === 'task_terminal' || kind === 'task_delivered' || kind === 'run_ended';
@@ -166,6 +167,13 @@ export function createFeishuResultsChannel(options: {
     async send(input) {
       const summary = input.summary;
       const kind = summary.kind;
+      const receipt = { channelId: 'local-results', transport: 'feishu', deliveryId: input.deliveryId, attempt: input.attempt };
+      if ((kind === 'integration_status' && !['blocked', 'stale'].includes(String(summary.status)))
+        || (kind === 'git_repair_status' && !['failed', 'blocked', 'unknown'].includes(String(summary.status)))
+        || !['task_started', 'task_terminal', 'task_action_required', 'run_ended', 'run_paused',
+          'feature_finalized', 'feature_finalization_blocked', 'model_fallback', 'integration_status', 'git_repair_status'].includes(String(kind))) {
+        return { ...receipt, skipped: true };
+      }
       if (kind === 'run_ended' && summary.status === 'succeeded') return {
         channelId: 'local-results', transport: 'feishu', deliveryId: input.deliveryId, attempt: input.attempt, skipped: true,
       };
@@ -178,7 +186,6 @@ export function createFeishuResultsChannel(options: {
         : summary.status === 'failed' || summary.status === 'cancelled' || summary.outcome === 'failed'
           || kind === 'feature_finalization_blocked' ? 'error_stopped'
         : kind === 'task_terminal' ? 'task_completed' : kind === 'feature_finalized' ? 'feature_completed' : 'error_stopped';
-      const receipt = { channelId: 'local-results', transport: 'feishu', deliveryId: input.deliveryId, attempt: input.attempt };
       if (options.notify?.[event] === false) return { ...receipt, skipped: true };
       const body = cardBody(event, input, resolveWorkflowLocale(summary.locale ?? locale));
       if (options.secret) {

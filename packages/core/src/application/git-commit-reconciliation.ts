@@ -106,9 +106,11 @@ export function createGitCommitReconciliationService(deps: any): any {
       gitCommonDir: baseline.gitCommonDir, operationId: controlledGitCommitLockId(intent.operationId) };
     // Keep a retained claim throughout inspection. Read-only reconciliation readers
     // may share an exact-owner stopped claim; SQL CAS chooses the sole settlement.
-    try { await deps.lock.acquire(lockInput); }
-    catch (error) {
-      if (!(await deps.lock.inspectRecovered?.(lockInput))) throw error;
+    if (!(await deps.lock.inspectRecovered?.(lockInput))) {
+      try { await deps.lock.acquire(lockInput); }
+      catch (error) {
+        if (!(await deps.lock.inspectRecovered?.(lockInput))) throw error;
+      }
     }
     let releaseClaim = false;
     try {

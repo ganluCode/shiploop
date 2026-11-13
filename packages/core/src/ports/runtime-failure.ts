@@ -243,6 +243,7 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
     || /(?:x[-_]ratelimit[-_]remaining|ratelimit[-_]remaining)\s*:\s*0\b/.test(httpHeaderText);
   const auth = httpStatus === 401 || /\b(unauthenticated|authentication|invalid_api_key|token_expired|credential_missing|unauthorized)\b/.test(`${code} ${text}`);
   const configuration = /\b(invalid_request|invalid_config|configuration|unsupported_model|model_not_found|context_length|bad_request)\b/.test(`${code} ${text}`);
+  const outputTruncated = /\bresponse incomplete:\s*length\b|\bmodel_output_truncated\b/.test(text);
   const protocol = input.protocolIssue !== null && input.protocolIssue !== undefined
     || /\b(invalid_json|malformed|protocol|schema|runner_missing_terminal|result_watermark|unknown_event)\b/.test(`${code} ${text}`);
   const connection = /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(`${code} ${text}`);
@@ -270,6 +271,7 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
   if (hardQuota) addSignal(signals, { category: 'quota_blocked', source: httpStatus === null ? 'sdk' : 'http', confidence: 'high', reason: 'quota_blocked', code: 'quota_blocked', rank: 85 });
   if (auth) addSignal(signals, { category: 'authentication', source: httpStatus === null ? 'sdk' : 'http', confidence: 'high', reason: 'authentication_failed', code: 'authentication', rank: 80 });
   if (configuration) addSignal(signals, { category: 'configuration', source: 'sdk', confidence: 'high', reason: 'configuration_invalid', code: 'configuration', rank: 75 });
+  if (outputTruncated) addSignal(signals, { category: 'configuration', source: 'sdk', confidence: 'high', reason: 'model_output_truncated', code: 'model_output_truncated', rank: 76 });
   if (protocol) addSignal(signals, { category: 'protocol', source: 'protocol', confidence: 'high', reason: 'protocol_violation', code: 'protocol', rank: 70 });
   if (server) addSignal(signals, { category: 'transient_server', source: 'http', confidence: 'high', reason: 'temporary_server_failure', code: 'transient_server', rank: 60 });
   if (connection || (input.stream === 'interrupted' && httpStatus === 200)) {
@@ -322,6 +324,7 @@ export function toRuntimeSettlementFailure(classification: RuntimeFailureClassif
 /** Build a classification input from the existing result while preserving null semantics. */
 export function classifyRuntimeExecutionResult(result: RuntimeExecutionResult, extras: Omit<RuntimeFailureInput, 'terminal' | 'sdkTerminal' | 'usage' | 'durationMs' | 'exitCode' | 'signal'> = {}): RuntimeFailureClassification {
   return classifyRuntimeFailure({ ...extras, terminal: result.terminal, terminalObserved: true, usage: result.usage,
+    ...(result.reason === 'model_output_truncated' ? { existingRuntimeError: { kind: 'configuration' as const, reason: result.reason } } : {}),
     durationMs: result.durationMs, exitCode: result.exitCode, signal: result.signal });
 }
 

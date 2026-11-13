@@ -100,9 +100,9 @@ async function fixture() {
     },
     async cleanup() { throw new Error('must retain candidate'); },
   };
-  const makeService = (adapter = workspace) => createDeterministicIntegrationService({ atomic: box.atomic,
+  const makeService = (adapter = workspace, batchFinalization?: { candidateId: string; batchRevision: number }) => createDeterministicIntegrationService({ atomic: box.atomic,
     journal: createSqliteGitIntegrationJournal(box.session, { nowUtcMs: () => NOW + 1 }),
-    workspace: adapter, readAuthorization: () => structuredClone(authorization),
+    workspace: adapter, batchFinalization, readAuthorization: () => structuredClone(authorization),
     verifyWriterStopped: async () => { expect(box.session.database.inTransaction).toBe(false); return stopped; }, nowUtcMs: () => NOW + 1 });
   return { box, plan, intent, request, journal, operations, workspace, calls, makeService,
     get authorization() { return authorization; }, set authorization(value) { authorization = value; },
@@ -149,6 +149,31 @@ function realGit(f: Awaited<ReturnType<typeof fixture>>, conflict = false) {
 }
 
 describe('P05-7 F-004 deterministic integration application', () => {
+  it('allows an unrelated Feature ref to advance while merging frozen inputs', async () => {
+    const f = await fixture();
+    try {
+      const real = realGit(f);
+      const prepared = await real.adapter.prepare({ plan: real.plan, integrationPath: real.path,
+        owner: { ownerId: f.intent.ownerId, ownerVersion: 1 }, gitIdentity: f.intent.gitIdentity });
+      expect(prepared.status).toBe('ready');
+      git(real.repo, 'update-ref', 'refs/heads/unrelated-feature', real.shas[0]!);
+      const merged = await real.adapter.merge(prepared.workspace!);
+      expect(merged.status).toBe('succeeded');
+      expect(git(real.repo,'rev-parse','HEAD')).toBe(real.base);
+    } finally { f.box.close(); }
+  }, 60_000);
+  it('integrates an explicitly bound terminal Batch without creating or reopening a Run', async () => {
+    const f = await fixture();
+    try {
+      f.box.session.database.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(f.plan.runId);
+      f.box.session.database.prepare("UPDATE execution_batches SET status='succeeded' WHERE id=?").run(f.plan.batchId);
+      const batch = f.box.atomic.transact('test', tx => tx.getExecutionBatch(f.box.projectId, f.plan.batchId));
+      Object.assign(f.authorization.intent.budgetSnapshot, { batchCandidateId: 'candidate-1', batchRevision: batch.revision });
+      const outcome = await f.makeService(f.workspace, { candidateId: 'candidate-1', batchRevision: batch.revision }).start(f.request);
+      expect(outcome.outcome).toBe('pending_verification');
+      expect(f.box.session.database.prepare('SELECT status FROM runs WHERE id=?').get(f.plan.runId)).toEqual({ status: 'succeeded' });
+    } finally { f.box.close(); }
+  });
   it('[case:integration-pending-candidate-replay] persists intent before I/O and replays a candidate without unlocking successor', async () => {
     const f = await fixture();
     try {
@@ -236,7 +261,7 @@ describe('P05-7 F-004 deterministic integration application', () => {
     const f = await fixture();
     try {
       f.box.session.database.prepare('UPDATE execution_batches SET runtime_starts = ? WHERE id = ?')
-        .run(f.box.budget.batch.maxRuntimeStarts, f.plan.batchId);
+        .run(f.box.budget.batch.maxRuntimeStarts + 1, f.plan.batchId);
       await expect(f.makeService().start(f.request)).rejects.toMatchObject({ details: { reason: 'budget_exhausted' } });
       expect(f.calls).toEqual([]);
     } finally { f.box.close(); }
