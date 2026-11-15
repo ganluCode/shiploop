@@ -85,8 +85,13 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
       }
       const operation = deps.atomic.getExecutionStopOperation(input.projectId, input.stopOperationId);
       if (operation === undefined || operation.projectId !== input.projectId) return null;
-      // Terminal/idempotent operation: never proof-read or replay a stop.
-      if (operation.status !== 'stopping') return null;
+      // Legacy no-process cancellation omitted proof. Recheck only that narrow case;
+      // confirmed/explicitly unconfirmed terminal evidence remains immutable here.
+      const legacy = operation.status === 'stopped' && operation.stopConfirmed === null
+        && operation.evidenceRef === null && operation.checkedAtUtcMs === null;
+      if (operation.status !== 'stopping' && !legacy) return null;
+      if (legacy && (deps.attempts.listActiveAttempts(input.projectId, operation.targetKind, operation.targetId).length
+        || deps.attempts.listAttemptsWithLeases(input.projectId, operation.targetKind, operation.targetId).length)) return null;
       const key = `${input.projectId}:${input.stopOperationId}`;
       const previous = inFlight.get(key);
       if (previous !== undefined) return previous;

@@ -1510,11 +1510,11 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
               envelope,
               transaction,
             );
-            // P03-9 / F-003：仅新的 stopping operation 进入事务外停止控制；已终态
-            // 或已 uncertain 的 operation 不重放停止/不冒充停止。
+            // No-process cancellation also needs durable proof. The stop controller
+            // ignores confirmed terminal operations and retains uncertain evidence.
             if (receipt.status === 'completed' && 'result' in receipt && executionStopControl !== undefined) {
               const result = receipt.result as Record<string, unknown>;
-              if (result.stopStatus === 'stopping' && typeof result.stopOperationId === 'string') {
+              if ((result.stopStatus === 'stopping' || result.stopStatus === 'stopped') && typeof result.stopOperationId === 'string') {
                 stopRequest = { projectId: envelope.scope.projectId, stopOperationId: result.stopOperationId };
               }
             }

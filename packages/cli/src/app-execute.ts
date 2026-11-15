@@ -4699,7 +4699,7 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
   // 重发可能撞上尚未结算的 pending 提交。两类长操作均使用有限预算，注入逐字段优先。
   const commandTimeouts: HostClientTimeouts | undefined =
     command.commandId === 'execution.finalize'
-      ? { appRequestMs: 3_600_000, submitBudgetMs: 3_660_000, ...(options.timeouts ?? {}) }
+      ? { appRequestMs: 60_000, submitBudgetMs: 120_000, ...(options.timeouts ?? {}) }
       : command.commandId === 'workspace.discard' || command.commandId === 'task.continue'
       ? { appRequestMs: 60_000, submitBudgetMs: 120_000, ...(options.timeouts ?? {}) }
       : options.timeouts;

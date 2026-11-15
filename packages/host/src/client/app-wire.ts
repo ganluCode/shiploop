@@ -4246,6 +4246,7 @@ function validateExecutionControlStopOperationWire(operation: HostOperation, val
   const stop = requirePlain(operation, value);
   exactKeys(operation, stop, [
     'operationId',
+    'revision',
     'targetKind',
     'targetId',
     'batchId',
@@ -4261,6 +4262,9 @@ function validateExecutionControlStopOperationWire(operation: HostOperation, val
     'checkedAt',
   ]);
   requireStableId(operation, stop.operationId);
+  if (stop.revision !== undefined && (!Number.isSafeInteger(stop.revision) || Number(stop.revision) < 1)) {
+    malformed(operation, 'execution_control_stop_revision_invalid');
+  }
   if (stop.targetKind !== 'run' && stop.targetKind !== 'batch' && stop.targetKind !== 'feature') {
     malformed(operation, 'execution_control_stop_target_invalid');
   }

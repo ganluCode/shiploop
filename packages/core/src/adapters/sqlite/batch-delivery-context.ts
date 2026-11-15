@@ -9,6 +9,7 @@ import { mergeEffectiveSettings } from '../../application/effective-settings.js'
 import { buildPhaseIntegrationCheckPlan } from '../../application/feature-closeout-plan.js';
 import { computeDeliveryPolicyDigest, resolveDeliveryPolicyForUse } from '../../ports/delivery-policy.js';
 import { computePhaseDeliveryDagDigest, enumeratePhaseDeliveryLeaves } from '../../application/phase-delivery-approval.js';
+import { resolveBatchTargetBaseline } from '../../application/batch-target-baseline.js';
 import type { BatchFinalizationBatchSnapshot, BatchFinalizationLeafEvidence } from '../../application/batch-leaf-finalization.js';
 
 export const batchDeliveryHash = (value: unknown) => createHash('sha256').update(stableStringify(value)).digest('hex');
@@ -63,10 +64,8 @@ export function createSqliteBatchDeliveryContext(session: SqliteStorageSession) 
     const active = session.database.prepare("SELECT id FROM runs WHERE project_id=? AND feature_id IN (" + featureIds.map(() => '?').join(',') + ") AND status IN ('queued','running','pausing','paused','cancelling') LIMIT 1").get(projectId,...featureIds);
     if (active) batchDeliveryFailure('active_execution');
     const currentRuns = members.map(member => member.run).filter(run => run.batchId === batchId);
-    const baselines = currentRuns.map(run => (run.inputSnapshot.integrationAuthorization as { targetBaseline?: string } | undefined)?.targetBaseline
-      ?? (run.inputSnapshot.workspaceBaseline as { baseCommit?: string } | undefined)?.baseCommit);
-    const targetBaseline = baselines[0];
-    if (!targetBaseline || baselines.some(base => base !== targetBaseline) || !binding.gitCommonDir) batchDeliveryFailure('target_baseline_ambiguous');
+    const targetBaseline = resolveBatchTargetBaseline(currentRuns, runId => tx.getExecutionRun(projectId, runId));
+    if (!targetBaseline || !binding.gitCommonDir) batchDeliveryFailure('target_baseline_ambiguous');
     const inputs = members.map(member => ({ inputId: member.feature.id, digest: member.feature.planDigest! }));
     const strategySummary = { policyDigest: batchDeliveryHash(policy), deliveryPolicyDigest: computeDeliveryPolicyDigest(settings.policies.deliveryPolicy?.value),
       phaseRevision: phase.revision, dagDigest: computePhaseDeliveryDagDigest(featureIds, edges) };

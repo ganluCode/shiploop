@@ -2784,7 +2784,7 @@ export function createSqliteExecutionAccess(
 
   /**
    * 停止核验结果写入既有 operation（stopping → stopped/uncertain）。
-   * - 已 settled 的 operation 原样返回，不退写/不覆盖证据；
+   * - 已 settled 的 operation 原样返回；仅旧 stopped/null 且无证据记录可补新核验；
    * - 只有 stopped 且目标已无活动 Attempt/租约时才把 Run/Batch 转为 cancelled；
    * - uncertain 绝不被当作无活动，目标保持 cancelling，由调用方保留占用。
    */
@@ -2904,14 +2904,16 @@ export function createSqliteExecutionAccess(
     if (existing === undefined) {
       throw new StorageError('not_found', operation, 'Stop operation not found');
     }
-    if (existing.status !== 'stopping') return existing;
+    const legacy = existing.status === 'stopped' && existing.stopConfirmed === null
+      && existing.evidenceRef === null && existing.checkedAtUtcMs === null;
+    if (existing.status !== 'stopping' && !legacy) return existing;
     const changed = session.database.prepare(`UPDATE execution_stop_operations
       SET status = ?, evidence_ref = ?, stop_confirmed = ?, forced = ?, checked_at = ?,
         settled_at = ?, revision = revision + 1, updated_at = ?
-      WHERE project_id = ? AND id = ? AND revision = ? AND status = 'stopping'`)
+      WHERE project_id = ? AND id = ? AND revision = ? AND status = ?`)
       .run(status, evidenceRef, raw.stopConfirmed ? 1 : 0, raw.forced === null ? null : raw.forced ? 1 : 0,
         timestamp, status === 'stopped' ? timestamp : null, timestamp,
-        projectId, stopOperationId, existing.revision);
+        projectId, stopOperationId, existing.revision, existing.status);
     if (changed.changes !== 1) {
       throw new StorageError('conflict', operation, 'Stop operation CAS failed', {
         details: { reason: 'stale_stop_operation' },

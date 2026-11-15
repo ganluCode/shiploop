@@ -549,6 +549,8 @@ export interface PublicExecutionControlAttempt {
 /** 停止 operation 投影（stopConfirmed/forced 未知保持 null，不以 false 冒充）。 */
 export interface PublicExecutionControlStopOperation {
   readonly operationId: string;
+  /** Current CAS version; absent only in responses from older Hosts. */
+  readonly revision?: number;
   readonly targetKind: 'run' | 'batch' | 'feature';
   readonly targetId: string;
   readonly batchId: string;
@@ -839,6 +841,7 @@ export function toPublicExecutionControlStopOperation(
 ): PublicExecutionControlStopOperation {
   return {
     operationId: record.id,
+    revision: record.revision,
     targetKind: record.targetKind,
     targetId: record.targetId,
     batchId: record.batchId,
