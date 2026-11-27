@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "task_id": "F-001",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/modules/diagnostics/structured-log.test.ts",
+          "all": true,
+          "level": "unit"
+        },
+        {
+          "file": "test/modules/diagnostics/execution-debug.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/runtime/p04-6-usage-diagnostics-contract.test.ts",
+          "all": true,
+          "level": "unit"
+        }
+      ]
+    }
+  ]
+}

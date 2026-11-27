@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { DebugScope, DebugSink } from '../ports/execution-debug.js';
 
 const contexts = new AsyncLocalStorage<{ sink: DebugSink; scope: DebugScope; spanId?: string }>();
-const identities = ['projectId', 'batchId', 'runId', 'featureId', 'taskId', 'attemptId', 'sessionId', 'operationId', 'commandId', 'featureCode', 'taskCode'] as const;
+const identities = ['projectId', 'phaseId', 'batchId', 'runId', 'featureId', 'taskId', 'attemptId', 'sessionId', 'operationId', 'commandId', 'featureCode', 'taskCode'] as const;
 const keys = new Set<string>([...identities, 'status', 'reason', 'code', 'kind', 'name', 'operation', 'stage', 'phase',
   'allowed', 'confirmed', 'stopConfirmed', 'exitCode', 'signal', 'durationMs', 'executionVersion', 'owner', 'ownerId',
   'hostInstanceId', 'revision', 'expectedRevision', 'actualRevision', 'expected', 'actual', 'limit', 'dimension',

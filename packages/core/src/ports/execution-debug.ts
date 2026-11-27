@@ -1,13 +1,16 @@
 /** Operational diagnostics only; never execution authority or evidence. */
 import type { NotificationHealth } from './notification-health.js';
+import type { LogContext, LogLevel, LogTokenSummary } from './structured-log.js';
 export interface DebugScope {
-  readonly projectId?: string; readonly batchId?: string; readonly runId?: string;
+  readonly projectId?: string; readonly phaseId?: string; readonly batchId?: string; readonly runId?: string;
   readonly featureId?: string; readonly taskId?: string; readonly attemptId?: string;
   readonly sessionId?: string; readonly operationId?: string; readonly commandId?: string;
   readonly featureCode?: string; readonly taskCode?: string;
 }
 export interface DebugConfiguration { readonly enabled: boolean; readonly projectId?: string }
-export interface DebugRecord extends DebugScope {
+/** Version-one records remain valid; structured summary fields are optional extensions. */
+export interface DebugRecord extends LogContext {
+  readonly level?: LogLevel; readonly tokens?: LogTokenSummary;
   readonly schemaVersion: 1; readonly time: string; readonly event: string;
   readonly phase: string; readonly hostInstanceId: string; readonly sourceRevision: string;
   readonly sequence: number; readonly spanId?: string; readonly parentSpanId?: string;
