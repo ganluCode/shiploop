@@ -26,6 +26,10 @@
       "types": "./dist/adapters/testing.d.ts",
       "default": "./dist/adapters/testing.js"
     },
+    "./logging": {
+      "types": "./dist/adapters/logging/operational-logging.d.ts",
+      "default": "./dist/adapters/logging/operational-logging.js"
+    },
     "./assembly": {
       "types": "./dist/adapters/composition.d.ts",
       "default": "./dist/adapters/composition.js"

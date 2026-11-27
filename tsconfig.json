@@ -9,6 +9,8 @@
       "shiploop-core/protocol": ["./packages/core/src/protocol.ts"],
       "shiploop-core/testing": ["./packages/core/src/adapters/testing.ts"],
       "shiploop-core/assembly": ["./packages/core/src/adapters/composition.ts"],
+      "shiploop-core/logging": ["./packages/core/src/adapters/logging/operational-logging.ts"],
+      "shiploop-host/logging": ["./packages/host/src/logging.ts"],
       "shiploop-host": ["./packages/host/src/index.ts"]
     }
   },

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { RuntimeExecutionRequest } from 'shiploop-core';
 import {validateRuntimeExecutionResult} from 'shiploop-core';
+import { createOperationalLogging } from 'shiploop-core/logging';
 import { createPiRuntimeAdapter } from './pi-adapter.js';
 import type { PiSubmissionToolDefinition } from './pi-adapter.js';
 import { runPiWorkRunner } from './pi-runner.js';
@@ -45,6 +46,9 @@ async function readBootstrap(path: string): Promise<ProductionPiBootstrap> {
 }
 
 export async function runProductionPiRunner(path: string): Promise<void> {
+  const logging = createOperationalLogging();
+  const runnerLogger = logging.logger.child({ stage: 'runner' });
+  try {
   const bootstrap = await readBootstrap(path);
   if (!Number.isSafeInteger(bootstrap.supervisorGroupId) || bootstrap.supervisorGroupId! <= 1
     || bootstrap.supervisorGroupId !== process.ppid) throw new Error('supervised_runner_required');
@@ -136,8 +140,12 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         ? runnerStartedAt + gitAgent.authorization.budget.deadlineUtcMs - (bootstrap.hostTimeUtcMs ?? runnerStartedAt)
         : Infinity);
       if (deadline <= Date.now()) throw new Error('production_repair_budget_invalid');
+      const requestLogger = runnerLogger.child({ projectId: request.projectId, featureId: request.featureId,
+        sessionId: request.sessionId, ...(request.identity.purpose === 'work' ? { runId: request.identity.runId,
+          taskId: request.identity.taskId, attemptId: request.identity.attemptId } : {}),
+        invocationId: request.invocationId, provider: request.strategy.provider, model: request.strategy.model });
       const budgetFailure = (reason: string, facts: Record<string, number>): never => {
-        process.stderr.write(`shiploop: ${JSON.stringify({ kind: 'production_budget', reason, ...facts })}\n`);
+        requestLogger.log('warn', 'runner.budget_exhausted', { status: 'failed', errorCode: reason, facts });
         throw new Error(reason);
       };
       const stream = modelRuntime.streamSimple.bind(modelRuntime);
@@ -227,7 +235,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         ...(gitAgent ? [] : createProductionCommandTools({ cwd, deadline, signal, promptTemplates: templates, rgPath: bootstrap.rgPath,
           commandTimeoutMs: Math.min(bootstrap.config.execution?.commandTimeoutMs ?? 600000, request.limits.toolTimeoutMs ?? 600000),
           terminateInvocation(reason) {
-            process.stderr.write(`shiploop: ${reason}\n`);
+            requestLogger.log('warn', 'runner.termination_requested', { status: 'stopping', errorCode: reason });
             // The trusted supervisor is this Runner's parent and owns its process group.
             process.kill(-bootstrap.supervisorGroupId!, 'SIGTERM');
           } })),
@@ -256,6 +264,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
       return {...handle,result:handle.result.then(result=>requiredInputs.guardResult(validateRuntimeExecutionResult(result)))};
     } },
   });
+  } finally { await logging.close().catch(() => false); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -265,7 +274,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!path || !isAbsolute(path)) throw new Error('bootstrap_required');
     await runProductionPiRunner(path);
   } catch {
-    process.stderr.write('shiploop: production_pi_runner_failed\n');
+    const logging = createOperationalLogging();
+    logging.logger.log('error', 'runner.failed', { stage: 'runner', status: 'failed', errorCode: 'production_pi_runner_failed' });
+    await logging.close().catch(() => false);
     process.exitCode = 1;
   }
 }

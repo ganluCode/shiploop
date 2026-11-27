@@ -75,9 +75,12 @@ it('logs committed nodes and active heartbeats without reading message bodies, a
     expect(readFileSync(batchFile,'utf8')).not.toContain('runId=run-3');
     expect(readFileSync(join(box.path,'logs','batches','batch-2.log'),'utf8')).toContain('runId=run-3');
     expect(existsSync(join(box.path,'logs','runs'))).toBe(false);
-    const diskLog = createExecutionProgressLog({ session, dataRoot: box.path, nowUtcMs: () => now });
+    const mirrored: StructuredLogRecord[] = [];
+    const mirrorLogger = createStructuredLogger({ sink: { write: record => { mirrored.push(record); } } });
+    const diskLog = createExecutionProgressLog({ session, dataRoot: box.path, nowUtcMs: () => now, mirrorLogger });
     try {
       diskLog.tick();
+      expect(mirrored).toContainEqual(expect.objectContaining({ event: 'execution.progress.run_state', batchId: 'batch-1', runId: 'run-2' }));
       const json = JSON.parse(readFileSync(join(box.path,'logs','batches','batch-1.jsonl'),'utf8').split('\n')[0]!);
       expect(json).toMatchObject({ event: 'execution.progress.run_state', batchId: 'batch-1', runId: 'run-2' });
     } finally { diskLog.close(); }

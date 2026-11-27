@@ -34,7 +34,7 @@ const NODE_LABELS: Readonly<Record<string, string>> = {
 /** Reads committed metadata only. Never opens transcripts, refreshes leases or dispatches work. */
 export function createExecutionProgressLog(options: {
   session: SqliteStorageSession; dataRoot: string; nowUtcMs?: () => number; onError?: () => void;
-  logger?: StructuredLogger; structuredEnabled?: boolean; textEnabled?: boolean;
+  logger?: StructuredLogger; mirrorLogger?: StructuredLogger; structuredEnabled?: boolean; textEnabled?: boolean;
 }) {
   const db = options.session.database;
   const writer = createProgressLogWriter(options.dataRoot);
@@ -49,8 +49,11 @@ export function createExecutionProgressLog(options: {
       done();
     } }),
   });
-  const emitSummary = createProgressEmitter({ logger: options.logger ?? output?.logger,
+  const emitFileSummary = createProgressEmitter({ logger: options.logger ?? output?.logger,
     append: writer.appendBatch, structuredEnabled: options.structuredEnabled, textEnabled: options.textEnabled, onError: options.onError });
+  const emitOperationalSummary = createProgressEmitter({ logger: options.mirrorLogger, textEnabled: false,
+    structuredEnabled: options.structuredEnabled, onError: options.onError });
+  const emitSummary: typeof emitFileSummary = summary => { emitFileSummary(summary); emitOperationalSummary(summary); };
   const now = options.nowUtcMs ?? Date.now;
   let cursor: number | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;

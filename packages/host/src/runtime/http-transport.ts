@@ -65,7 +65,7 @@ import {
 import { handleApplicationRequest, resolveAppRoute } from './app-transport.js';
 import type { HostApplicationContext } from './app-transport.js';
 import type { HostStopController } from './host-stop.js';
-import type { ExecutionDebug } from 'shiploop-core';
+import type { ExecutionDebug, StructuredLogger } from 'shiploop-core';
 
 /**
  * §7.2 服务端有界资源（内部常量，§17.1 数值预算项）：
@@ -86,6 +86,7 @@ export interface HostActivityCounts {
  */
 export interface HostLifecycleContext {
   readonly debug?: ExecutionDebug;
+  readonly logger?: StructuredLogger;
   readonly notificationHealth?: () => import('shiploop-core').NotificationHealth;
   readonly hostInstanceId: string;
   readonly dataRootIdentity: string;
@@ -369,6 +370,11 @@ async function handleRequest(
  */
 export function createHostLifecycleServer(context: HostLifecycleContext): Server {
   const server = createServer((request, response) => {
+    const startedAt = Date.now();
+    response.once('finish', () => {
+      try { context.logger?.log('info', 'host.request', { status: response.statusCode >= 500 ? 'failed' : 'completed',
+        durationMs: Date.now() - startedAt, facts: { statusCode: response.statusCode } }); } catch { /* auxiliary */ }
+    });
     handleRequest(server, context, request, response).catch(() => {
       // handleRequest 内部已脱敏兜底；此处只防御发送失败（如连接已断）。
       try {

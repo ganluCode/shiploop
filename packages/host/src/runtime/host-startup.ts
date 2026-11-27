@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { homedir } from 'node:os';
 import { readFileSync } from 'node:fs';
-import { createLocalOwnerPrincipal, deriveDefaultDataRoot } from 'shiploop-core';
+import { createLocalOwnerPrincipal, deriveDefaultDataRoot, LOG_LEVELS } from 'shiploop-core';
 import type { RuntimeCapabilityCatalog, RuntimeRecoveryCapabilities, RuntimeRecoverySourceReader, WorkToolChannelDeps, NotificationChannel } from 'shiploop-core';
 import { openCoreApplication } from 'shiploop-core/assembly';
 import { PI_RUNTIME_RECOVERY_DESCRIPTOR } from './pi-adapter.js';
@@ -116,9 +116,11 @@ const ALLOWED_OPTION_KEYS = [
   'activityGate',
   'baselineStopPolicy',
   'quiesceBudgetMs',
+  'logLevel',
 ] as const;
 
 export interface HostStartOptions {
+  readonly logLevel?: CoreApplicationOptions['logLevel'];
   /** Trusted live Work/policy lookup; never populated from CLI, HTTP, env or native session data. */
   readonly workToolAuthority?: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>;
   /** Trusted code injection only; not accepted from CLI, environment or discovery. */
@@ -231,6 +233,9 @@ function validateStartOptions(options: HostStartOptions): void {
     if (!(ALLOWED_OPTION_KEYS as readonly string[]).includes(key)) {
       throw invalidInput('unknown_option_key', { field: key });
     }
+  }
+  if (options.logLevel !== undefined && !LOG_LEVELS.includes(options.logLevel)) {
+    throw invalidInput('invalid_log_level', { field: 'logLevel' });
   }
   if (options.workRecordingMode !== undefined && options.workRecordingMode !== 'required' && options.workRecordingMode !== 'best_effort') {
     throw invalidInput('required_or_best_effort', { field: 'workRecordingMode' });
@@ -413,6 +418,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     openCoreApplication({
       dataRoot: canonicalRoot,
       debugHostInstanceId: hostInstanceId,
+      ...(options.logLevel === undefined ? {} : { logLevel: options.logLevel }),
       debugSourceRevision: (() => {
         try {
           const value = JSON.parse(readFileSync(new URL('../build-info.json', import.meta.url), 'utf8')).sourceRevision;
@@ -443,18 +449,22 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     }),
   );
 
+  const hostLogger = locked.writer.logger.child({ stage: 'host', hostInstanceId });
+  hostLogger.log('info', 'host.starting');
   let server: Server | undefined;
   let lifecycle: LifecycleState = 'starting';
   let stopTeardownCompleted = false;
   const authority = options.workToolAuthority;
-  const workTools = createHostWorkToolAccess(authority === undefined ? undefined : locked.writer.createWorkToolChannel({
-    currentBinding(context) {
-      const current = authority.currentBinding(context);
-      return current?.hostInstanceId === hostInstanceId ? current : null;
-    },
-    candidateContext: context => authority.candidateContext(context),
-  }));
+  let closeWorkTools = () => {};
   try {
+    const workTools = createHostWorkToolAccess(authority === undefined ? undefined : locked.writer.createWorkToolChannel({
+      currentBinding(context) {
+        const current = authority.currentBinding(context);
+        return current?.hostInstanceId === hostInstanceId ? current : null;
+      },
+      candidateContext: context => authority.candidateContext(context),
+    }));
+    closeWorkTools = () => workTools.close();
     // Writer lock is already held. No listener/discovery or new execution is exposed
     // until durable old identities have been reconciled. Unconfirmed resources remain occupied.
     const work = locked.writer.workExecution;
@@ -526,8 +536,10 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
               activeServer.close();
             }
           })
+          .then(() => { hostLogger.log('info', 'host.stopping', { status: 'stopping' }); })
           .then(() => locked.writer.executionDebug.close())
           .then(() => locked.writer.close())
+          .then(() => locked.writer.closeDiagnostics())
           .then(() => {
             const cleanup = store.cleanupInstanceFiles(hostInstanceId);
             // 发现已缺席（外部已移除）等价于清理目标达成；其他跳过/失败形态
@@ -560,6 +572,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     });
     server = createHostLifecycleServer({
       debug: locked.writer.executionDebug,
+      logger: hostLogger,
       notificationHealth: () => locked.writer.notificationRuntime.state(),
       hostInstanceId,
       dataRootIdentity,
@@ -637,6 +650,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       startedAt,
     });
     lifecycle = 'ready';
+    hostLogger.log('info', 'host.ready', { status: 'ready' });
     locked.writer.executionProgress.start();
     workspaceCleanup.start();
     batchFinalization.start();
@@ -682,8 +696,10 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
             lifecycle = 'stopping';
             await eventStreams.closeAll();
             await closeServer(listeningServer);
+            hostLogger.log('info', 'host.stopping', { status: 'stopping' });
             await locked.writer.executionDebug.close();
             await locked.close();
+            await locked.writer.closeDiagnostics();
           }
           closed = true;
         })().catch(error => { inFlight = undefined; throw error; });
@@ -693,15 +709,24 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     };
     return host;
   } catch (error) {
-    workTools.close();
+    closeWorkTools();
     // 失败拆卸：监听（若已建立）→ Core → 释锁；不发布 ready。
     if (server !== undefined) {
       await closeServer(server).catch(() => {
         // 拆卸失败以原始启动错误为准（锁仍由 locked.close 释放/保留规则处理）。
       });
     }
-    await locked.writer.workExecution.close();
-    await locked.close();
+    hostLogger.log('error', 'host.start_failed', { status: 'failed', errorCode: 'host_start_failed' });
+    let debugClosed = false;
+    try {
+      await locked.writer.workExecution.close();
+      await locked.writer.executionDebug.close();
+      debugClosed = true;
+      await locked.close();
+    } finally {
+      if (!debugClosed) await locked.writer.executionDebug.close().catch(() => undefined);
+      await locked.writer.closeDiagnostics();
+    }
     throw error;
   }
 }

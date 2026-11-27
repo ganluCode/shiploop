@@ -27,6 +27,10 @@ import { assembleWorkExecution, type WorkRuntimeFactory, type WorkExecution } fr
 import { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
 import { preparePlanningPreReleaseRecovery } from './planning-pre-release-recovery.js';
 export { createPinoStructuredLogger } from './logging/pino-structured-log.js';
+export { createOperationalLogging } from './logging/operational-logging.js';
+import { createOperationalLogging } from './logging/operational-logging.js';
+import { LOG_LEVELS } from '../ports/structured-log.js';
+import type { LogLevel, StructuredLogger } from '../ports/structured-log.js';
 export type { PinoLogStatus } from './logging/pino-structured-log.js';
 export { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
 import { createWorkStartupRecovery } from '../application/work-startup-recovery.js';
@@ -339,6 +343,8 @@ const OPERATION = 'CoreApplication.open';
 
 /** 装配选项（边界为 unknown，经运行时校验；非法选项在任何 I/O 之前拒绝）。 */
 export interface CoreApplicationOptions {
+  /** Trusted minimum operational severity; defaults to info. */
+  readonly logLevel?: LogLevel;
   readonly debugHostInstanceId?: string;
   readonly debugSourceRevision?: string;
   /** Host sets this under the writer lock, before any trusted adapter factory runs. */
@@ -424,6 +430,8 @@ export interface CoreApplication {
   createWorkToolChannel(authority: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>): ReturnType<typeof createWorkToolChannel>;
   readonly workExecution: WorkExecution;
   readonly executionProgress: ReturnType<typeof createExecutionProgressLog>;
+  readonly logger: StructuredLogger;
+  closeDiagnostics(): Promise<boolean>;
   readonly workspaceCleanupRuntime: ReturnType<typeof createWorkspaceCleanupRuntime>;
   readonly batchFinalizationRuntime: ReturnType<typeof createBatchFinalizationRuntime>;
   readonly batchDeliveryRuntime: ReturnType<typeof assembleBatchDelivery>;
@@ -594,7 +602,7 @@ export interface CoreApplication {
 }
 
 const ALLOWED_OPTION_KEYS = [
-  'debugHostInstanceId', 'debugSourceRevision',
+  'debugHostInstanceId', 'debugSourceRevision', 'logLevel',
   'workStartupRecoveryRequired',
   'maintenanceGate',
   'workRuntimeFactory',
@@ -802,6 +810,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       throw validationError(context, name, 'trusted_debug_identity_required');
     }
   }
+  if (object.logLevel !== undefined && !LOG_LEVELS.includes(object.logLevel as LogLevel)) {
+    throw validationError(context, 'logLevel', 'log_level_invalid');
+  }
   const rootCandidate = resolveRootCandidate(object, context);
   ensureDataRootDirectory(rootCandidate);
 
@@ -818,6 +829,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       : {}),
   });
 
+  const operationalLogging = createOperationalLogging({ level: object.logLevel as LogLevel | undefined });
+  const logger = operationalLogging.logger.child({ stage: 'core', ...(object.debugHostInstanceId ? { hostInstanceId: object.debugHostInstanceId as string } : {}) });
+  let openedDebug: ExecutionDebug | undefined;
   try {
     const debugIdentities = new Map<string, import('../ports/execution-debug.js').DebugScope>();
     const executionDebug = createExecutionDebug({ dataRoot: basePathService.dataRoot(),
@@ -842,6 +856,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         if (debugIdentities.size > 512) debugIdentities.delete(debugIdentities.keys().next().value!);
         return resolved;
       } });
+    openedDebug = executionDebug;
     const transactWrite = session.transactWrite.bind(session);
     session.transactWrite = (operation, work) => debugSpan('sqlite.transaction', () => transactWrite(operation, work), { operation });
     const maintenanceGate = dataRestoreIsolation
@@ -913,8 +928,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(maintenanceGate === undefined ? {} : { maintenanceGate }),
     }));
     const executionProgress = createExecutionProgressLog({ session, dataRoot: basePathService.dataRoot(),
+      mirrorLogger: logger.child({ stage: 'execution' }),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
-      onError: () => { console.error('shiploop: execution_progress_log_unavailable'); },
+      onError: () => { logger.log('warn', 'execution.progress.unavailable', { errorCode: 'execution_progress_log_unavailable' }); },
     });
     const documentStore = createSqliteDocumentStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     const documentService = createDocumentService({
@@ -2252,6 +2268,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       notificationProjection,
       notificationRuntime,
       executionProgress,
+      logger,
+      closeDiagnostics: () => operationalLogging.close().catch(() => false),
       workspaceCleanupRuntime,
       batchFinalizationRuntime,
       batchDeliveryRuntime,
@@ -2292,11 +2310,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         notificationRuntime.close();
         executionProgress.close();
         void executionDebug.close();
+        void operationalLogging.close().catch(() => false);
         session.close();
       },
     };
     return application;
   } catch (error) {
+    try { await openedDebug?.close(); } catch { /* auxiliary cleanup */ }
+    await operationalLogging.close().catch(() => false);
     try {
       session.close();
     } catch {

@@ -16,6 +16,7 @@
  * - CLI 自身不打开 SQLite：后台 Host 由 shiploop-host 启动器以独立 argv spawn。
  */
 import { homedir } from 'node:os';
+import { createOperationalLogging } from 'shiploop-host/logging';
 import { APP_CLI_COMMANDS } from './app/index.js';
 import { runAppCli } from './app-execute.js';
 import { runHostCli } from './host/execute.js';
@@ -24,6 +25,9 @@ import { runProviderCli } from './provider-auth.js';
 import { runDebugCli } from './debug.js';
 import { isManagedWorkflow, runManagedWorkflow } from './managed-workflow.js';
 
+const logging = createOperationalLogging();
+const logger = logging.logger.child({ stage: 'cli' });
+logger.log('info', 'cli.started');
 const io = {
   stdout: (text: string) => process.stdout.write(text),
   stderr: (text: string) => process.stderr.write(text),
@@ -73,12 +77,15 @@ const run = debugCommand ? runDebugCli({ args, io, userHomeDir: homedir(), signa
   : runHostCli({ args, env: process.env, io, userHomeDir: homedir() });
 
 run.then(
-  (result) => {
+  async (result) => {
+    logger.log('info', 'cli.finished', { status: result.exitCode === 0 ? 'completed' : 'failed', facts: { exitCode: result.exitCode } });
+    await logging.close().catch(() => false);
     // Allow stdout/stderr to drain: complete reports can exceed the pipe buffer.
     process.exitCode = result.exitCode;
   },
-  () => {
-    // 执行层自身已兜底所有错误；到这里说明入口装配失败，输出脱敏通用诊断。
+  async () => {
+    logger.log('error', 'cli.failed', { status: 'failed', errorCode: 'cli_internal' });
+    await logging.close().catch(() => false);
     process.stderr.write('shiploop: internal: CLI 发生未预期错误（错误不含秘密）\n');
     process.exitCode = 1;
   },

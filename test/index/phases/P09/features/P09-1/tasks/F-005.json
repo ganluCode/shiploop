@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "task_id": "F-005",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/diagnostics/operational-logging.test.ts", "all": true},
+    {"file": "test/modules/host/operational-logging.test.ts", "all": true},
+    {"file": "test/modules/host/operational-logging-startup.test.ts", "all": true},
+    {"file": "test/modules/cli/operational-logging.test.ts", "all": true},
+    {"file": "test/modules/notifications/execution-progress-log.test.ts", "all": true},
+    {"file": "test/modules/notifications/execution-progress-summary.test.ts", "all": true},
+    {"file": "test/modules/runtime/p04-4-f007-composition-root.test.ts", "all": true},
+    {"file": "test/modules/runtime/production-pi-runner.test.ts", "all": true},
+    {"file": "test/modules/host/execution-debug.test.ts", "all": true},
+    {"file": "test/modules/engineering/client-protocol-boundary.test.ts", "all": true}
+  ]}]
+}
