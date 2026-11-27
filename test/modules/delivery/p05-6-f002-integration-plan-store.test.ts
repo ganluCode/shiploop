@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 import { createSqliteAtomicCommandStore } from '../../../packages/core/src/adapters/sqlite/atomic-commands.ts';
 import { createSqliteIntegrationPlanStore } from '../../../packages/core/src/adapters/sqlite/integration-plan-store.ts';
+import { createSqliteIntegrationPlanQueryStore } from '../../../packages/core/src/adapters/sqlite/integration-plan-query-store.ts';
 import { migrateSqliteStorage } from '../../../packages/core/src/adapters/sqlite/migrator.ts';
 import { openSqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
 import type { IntegrationPlanInput } from '../../../packages/core/src/ports/integration-plan.ts';
@@ -168,6 +169,47 @@ describe('P05-6 F-002 integration plan SQLite storage', () => {
         })).toThrow('injected integration failure');
         expect(session.database.prepare('SELECT COUNT(*) AS count FROM integration_plans').get()).toEqual({ count: 0 });
         expect(session.database.prepare('SELECT COUNT(*) AS count FROM integration_predecessor_snapshots').get()).toEqual({ count: 0 });
+      } finally { session.close(); }
+    });
+  });
+
+  it('[case:integration-invalid-persisted-plan-has-structured-reason] exposes a stable repair reason for malformed legacy rows', async () => {
+    await withSandbox(async (root) => {
+      const session = await openMigrated(join(root, 'state.db'));
+      try {
+        const atomic = createSqliteAtomicCommandStore(session);
+        const created = atomic.transact('integration.create', (tx) => tx.createIntegrationPlan(planInput()));
+        session.database.prepare('UPDATE integration_plans SET integration_result = ? WHERE id = ?')
+          .run(JSON.stringify({ operationStatus: 'invalid' }), created.integrationId);
+        expect(() => createSqliteIntegrationPlanStore(session).readIntegrationPlan('project-a', created.integrationId))
+          .toThrowError(expect.objectContaining({
+            kind: 'corrupt',
+            details: { reason: 'invalid_persisted_integration_plan' },
+          }));
+      } finally { session.close(); }
+    });
+  });
+
+  it('[case:integration-query-keeps-identity-after-result-update] reads a plan after mutable integration evidence is recorded', async () => {
+    await withSandbox(async (root) => {
+      const session = await openMigrated(join(root, 'state.db'));
+      try {
+        const atomic = createSqliteAtomicCommandStore(session);
+        const created = atomic.transact('integration.create', (tx) => tx.createIntegrationPlan(planInput()));
+        const frozen = atomic.transact('integration.freeze', (tx) => tx.freezeIntegrationPlan({
+          projectId: 'project-a', integrationId: created.integrationId, expectedRevision: created.revision,
+        }));
+        atomic.transact('integration.result', (tx) => tx.updateIntegrationPlanResult({
+          projectId: 'project-a', integrationId: created.integrationId, expectedRevision: frozen.revision,
+          integrationResult: {
+            commitSha: 'f'.repeat(40),
+            treeSha: '1'.repeat(40),
+            verificationEvidence: { evidenceId: 'check', evidenceDigest: DIGEST },
+            llmNoConflictText: null,
+          },
+        }));
+        const query = createSqliteIntegrationPlanQueryStore(createSqliteIntegrationPlanStore(session));
+        expect(query.readIntegrationPlanView('project-a', created.integrationId)?.plan.status).toBe('integration_passed');
       } finally { session.close(); }
     });
   });

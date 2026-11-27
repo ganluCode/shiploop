@@ -24,7 +24,8 @@
  * - 覆盖优先级：明确完整用户覆盖 userOverride > modelMap.<复杂度> > defaultStrategy
  *   （复杂度缺省或无对应条目回退 defaultStrategy）；无匹配（no_strategy_match）
  *   明确拒绝，不猜复杂度、不猜模型；
- * - 来源（configSource/configSourceKey）仅作解释字符串，不是运行时动态路由；
+ * - 本模块负责创建时副本；编码认领前由 task-runtime-strategy 重新解析默认模型，
+ *   显式 Task 覆盖保留优先级，已认领 Attempt 使用自己的固定输入；
  * - 合法 ≠ 可执行：本模块只产结构合法的完整策略副本，不声明可执行
  *   （assessSettingsConfiguration 在执行能力未装配时恒 executable:false）。
  *

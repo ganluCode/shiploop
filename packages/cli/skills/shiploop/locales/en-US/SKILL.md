@@ -77,6 +77,7 @@ shiploop execution result-diagnostics --project "$PROJECT_ID" --run "$RUN_ID" --
 - [Production Runtime](references/production-runtime.md): retries, auto-fix, auto_push, Feishu and limits.
 - [Execution](references/execution.md): start/control/idempotency.
 - [Diagnostics](references/diagnostics.md): structured evidence and acceptance.
+- [Run Debug](references/debug.md): operational debug switch, active operations, and core-path diagnosis.
 - [CLI index](references/cli.md): planning, approval, resources, Git, backup and command families; search relevant sections.
 - [Host integration](references/host.md): trusted desktop/cross-language integration.
 

@@ -39,7 +39,8 @@
  */
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { readStableRepositoryIdentity } from './repository-identity.js';
 import { devNull } from 'node:os';
 import { isAbsolute, resolve, sep } from 'node:path';
 import {
@@ -48,7 +49,6 @@ import {
   REPOSITORY_INSPECTION_MAX_MAX_OUTPUT_BYTES,
   REPOSITORY_INSPECTION_MAX_TIMEOUT_MS,
   RepositoryInspectionError,
-  REPO_IDENTITY_PREFIX,
   deriveRepoIdentity,
   validateRepositoryInspectionPath,
 } from '../../ports/repository-inspector.js';
@@ -61,9 +61,8 @@ import type {
 const OPERATION = 'RepositoryInspector.inspect';
 
 /**
- * 运行期仓库身份：在保留端口层路径派生身份的同时，加入 Git 公共目录的
- * 文件系统对象标识。这样同一目录的符号链接/linked worktree 保持一致，而
- * 原路径被另一仓库替换后不会误认为是同一个项目。
+ * 运行期仓库身份：使用规范 Git common-dir、inode 和创建时间。
+ * 身份不包含设备号，避免 macOS 挂载/重启后设备号变化导致仓库被误判替换。
  *
  * stat 失败（元数据不可读）时退回路径身份，交由上层核对；需要区分
  * 「实体证据可用」与「仅有路径摘要」的调用方使用 observeRepoIdentityEvidence。
@@ -73,17 +72,8 @@ export type ObservedRepoIdentityEvidence =
   | { readonly kind: 'path_only'; readonly reason: 'metadata_unavailable' };
 
 export function observeRepoIdentityEvidence(gitCommonDirRealPath: string): ObservedRepoIdentityEvidence {
-  try {
-    const metadata = statSync(gitCommonDirRealPath);
-    return {
-      kind: 'entity',
-      repoIdentity: `${REPO_IDENTITY_PREFIX}${createHash('sha256')
-        .update(`${gitCommonDirRealPath}\u0000${String(metadata.dev)}:${String(metadata.ino)}`, 'utf8')
-        .digest('hex')}`,
-    };
-  } catch {
-    return { kind: 'path_only', reason: 'metadata_unavailable' };
-  }
+  const repoIdentity = readStableRepositoryIdentity(gitCommonDirRealPath);
+  return repoIdentity === null ? { kind: 'path_only', reason: 'metadata_unavailable' } : { kind: 'entity', repoIdentity };
 }
 
 export function deriveObservedRepoIdentity(gitCommonDirRealPath: string): string {

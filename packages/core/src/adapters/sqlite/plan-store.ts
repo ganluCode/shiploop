@@ -2269,20 +2269,17 @@ export function createSqlitePlanAccess(
       const hasAttempt = db.prepare<[string, string], { present: number }>(
         'SELECT EXISTS (SELECT 1 FROM attempts WHERE project_id = ? AND task_id = ?) AS present',
       ).get(validProjectId, task.id)?.present === 1;
-      const hasRun = db.prepare<[string, string], { present: number }>(
-        'SELECT EXISTS (SELECT 1 FROM runs WHERE project_id = ? AND feature_id = ?) AS present',
-      ).get(validProjectId, task.featureId)?.present === 1;
       const hasActiveRun = db.prepare<[string, string], { present: number }>(
         "SELECT EXISTS (SELECT 1 FROM runs WHERE project_id = ? AND feature_id = ? AND status IN ('queued', 'running', 'pausing', 'paused', 'cancelling', 'interrupted')) AS present",
       ).get(validProjectId, task.featureId)?.present === 1;
       const hasAuthorizedBatch = db.prepare<[string, string], { present: number }>(
-        'SELECT EXISTS (SELECT 1 FROM execution_batch_members WHERE project_id = ? AND feature_id = ?) AS present',
+        "SELECT EXISTS (SELECT 1 FROM execution_batch_members m JOIN execution_batches b ON b.id=m.batch_id WHERE m.project_id = ? AND m.feature_id = ? AND b.status IN ('queued','running','pausing','paused','cancelling','interrupted')) AS present",
       ).get(validProjectId, task.featureId)?.present === 1;
       return {
         task,
         ownership: 'same_project',
         execution: {
-          hasExecutionHistory: hasAttempt || hasRun,
+          hasExecutionHistory: hasAttempt,
           hasActiveExecutionInputs: hasActiveRun,
           hasAuthorizedBatchScope: hasAuthorizedBatch,
         },

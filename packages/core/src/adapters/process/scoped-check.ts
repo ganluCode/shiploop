@@ -23,15 +23,30 @@ export function runScopedUnitCheck(input: { cwd: string; checkKey: string; targe
     const result = spawnSync(process.execPath, [join(root, 'node_modules/vitest/vitest.mjs'), 'run', ...input.targets,
       '--configLoader', 'native', '--reporter=json', '--outputFile', output, '--no-file-parallelism'],
     { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout: 540000 });
-    let report: { numTotalTests?: number; numPassedTests?: number; success?: boolean };
+    let report: { numTotalTests?: number; numPassedTests?: number; numFailedTests?: number; success?: boolean;
+      numRuntimeErrorTestSuites?: number; testResults?: { message?: string; assertionResults?: {
+        status?: string; fullName?: string; failureMessages?: string[];
+      }[] }[] };
     try { report = JSON.parse(readFileSync(output, 'utf8')); }
     catch { return { exitCode: 1, stdout: result.stdout ?? '', stderr: `${result.stderr ?? ''}\nTest report unavailable\n` }; }
     const count = report.numTotalTests;
-    const collected = Number.isSafeInteger(count) && count! > 0 && (report.numPassedTests ?? 0) > 0;
+    const suites = Array.isArray(report.testResults) ? report.testResults : [];
+    const assertions = suites.flatMap(suite => suite.assertionResults ?? []);
+    const executed = assertions.filter(test => test.status === 'passed' || test.status === 'failed');
+    const diagnostics = suites.flatMap(suite => [suite.message ?? '',
+      ...(suite.assertionResults ?? []).filter(test => test.status === 'failed')
+        .map(test => [test.fullName ?? '', ...(test.failureMessages ?? [])].join('\n'))]).filter(Boolean).join('\n');
+    const collected = !result.error && !result.signal && (result.status === 0 || result.status === 1)
+      && Number.isSafeInteger(count) && count! > 0 && executed.length > 0 && executed.length <= count!
+      && Number.isSafeInteger(report.numPassedTests) && Number.isSafeInteger(report.numFailedTests)
+      && report.numPassedTests === executed.filter(test => test.status === 'passed').length
+      && report.numFailedTests === executed.filter(test => test.status === 'failed').length
+      && (report.numRuntimeErrorTestSuites ?? 0) === 0
+      && !suites.some(suite => suite.message && !(suite.assertionResults ?? []).length);
     return { exitCode: result.error || result.signal || result.status !== 0 || !collected || report.success !== true ? 1 : 0,
       stdout: (result.stdout ?? '') + (collected ? '\nSHIPLOOP_NODE_CHECK_RESULT=' + JSON.stringify({ schemaVersion: 1,
         protocol: 'shiploop.node-check', collected: true, testCount: count, targets: [input.checkKey] }) + '\n' : ''),
-      stderr: result.stderr ?? '' };
+      stderr: (result.stderr ?? '') + (diagnostics ? '\n' + diagnostics.slice(0, 65536) + '\n' : '') };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 

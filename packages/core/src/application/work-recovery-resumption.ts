@@ -16,11 +16,14 @@
  */
 import type { WorkStartupRecoveryEvidence, WorkStartupRecoveryState } from '../ports/work-startup-recovery.js';
 import type { WorkRecoveryReconciliationResult } from '../ports/work-recovery-reconciliation.js';
+import { debugEvent } from './execution-debug.js';
 
 export interface WorkRecoveryResumptionDeps {
   readonly startupRecovery: {
     readonly retry: () => Promise<WorkStartupRecoveryState>;
     readonly state: () => WorkStartupRecoveryState;
+    readonly recoverFailedVerification?: (input: { projectId: string; targetKind: 'run' | 'batch' | 'feature';
+      targetId: string }) => Promise<{ settled: boolean }>;
   };
   readonly sources: {
     loadRunReceiptBacklogSources?(projectId: string, targetKind: 'run' | 'batch' | 'feature',
@@ -41,17 +44,21 @@ export interface WorkRecoveryResumptionService {
 export function createWorkRecoveryResumptionService(deps: WorkRecoveryResumptionDeps): WorkRecoveryResumptionService {
   return {
     async settleReceiptBacklog(input) {
+      let settled = (await deps.startupRecovery.recoverFailedVerification?.(input))?.settled ?? false;
       const sources = deps.sources.loadRunReceiptBacklogSources?.(input.projectId, input.targetKind, input.targetId) ?? [];
-      if (sources.length === 0) return { settled: false };
-      let settled = false;
+      debugEvent('resume.backlog.sources', { ...input, count: sources.length });
       const outcomes: WorkRecoveryReconciliationResult[] = [];
       for (const source of sources) {
         const outcome = await deps.reconciler.resolve(source);
+        debugEvent('resume.backlog.result', { ...input, attemptId: source.attemptId, ...outcome });
         outcomes.push(outcome);
         if (outcome.status === 'reconciled' && !outcome.alreadyReconciled) settled = true;
       }
       if (!settled) return { settled: false };
-      const state = await deps.startupRecovery.retry();
+      // An online resume must not run the global startup fence over live peers.
+      const current = deps.startupRecovery.state();
+      const state = current.status === 'blocked' || current.status === 'recovering'
+        ? await deps.startupRecovery.retry() : current;
       if (state.status === 'complete') deps.onRecoveryComplete?.();
       return { settled };
     },

@@ -13,6 +13,7 @@ import { createRepositoryInspector } from './repository-inspector.js';
 export function createWorkWorkspaceAuthority(options: {
   readonly authorizedRoots: readonly string[];
   readonly inspector?: RepositoryInspector;
+  readonly planningInspectorForBinding?: (binding: RepositoryBindingRecord) => RepositoryInspector;
   readonly preparationPaths?: PathService;
 }): PreparationWorkspaceAuthority {
   const tokens = new WeakSet<object>();
@@ -31,7 +32,28 @@ export function createWorkWorkspaceAuthority(options: {
     tokens.add(token);
     return token;
   };
+  const verify = async (binding: RepositoryBindingRecord, input: unknown, activeInspector: RepositoryInspector) => {
+    if (typeof input !== 'string' || !isAbsolute(input) || input.split(sep).includes('..') || /[\0-\x1f\x7f]/.test(input)) {
+      throw new StorageError('validation', 'WorkWorkspace.verify', 'Invalid workspace path');
+    }
+    const canonicalPath = realpathSync(input);
+    // A registered source path is authorized only for that binding; all other paths need an authorized root.
+    const authorizedRoot = roots.find(root => inside(root, canonicalPath))
+      ?? (canonicalPath === binding.canonicalPath ? canonicalPath : undefined);
+    if (!authorizedRoot) throw new StorageError('ownership', 'WorkWorkspace.verify', 'Workspace outside authorized roots');
+    const inspected = await activeInspector.inspect(canonicalPath);
+    if (inspected.canonicalPath !== canonicalPath || inspected.repoIdentity !== binding.repoIdentity
+      || inspected.gitCommonDir !== binding.gitCommonDir) {
+      throw new StorageError('ownership', 'WorkWorkspace.verify', 'Workspace repository identity mismatch', {
+        details: { reason: 'workspace_repository_identity_mismatch' },
+      });
+    }
+    return issue(binding, canonicalPath, authorizedRoot);
+  };
+  const verifyPlanning = (binding: RepositoryBindingRecord, input: string) =>
+    verify(binding, input, options.planningInspectorForBinding?.(binding) ?? inspector);
   return {
+    verifyPlanning,
     async verifyPreparation(binding, featureId) {
       if (!options.preparationPaths) throw new StorageError('validation', 'WorkWorkspace.prepare', 'Preparation PathService is not assembled');
       const source = await this.verify(binding, binding.canonicalPath);
@@ -50,7 +72,7 @@ export function createWorkWorkspaceAuthority(options: {
       if (!options.preparationPaths) throw new StorageError('validation', 'WorkWorkspace.locatePlanning', 'Preparation PathService is not assembled');
       /* 先核对源仓库身份（与 verifyPreparation 同一纪律）：登记绑定的规范源路径
        * 本身即已授权；规划快照从该源仓库派生。 */
-      const source = await this.verify(binding, binding.canonicalPath);
+      const source = await verifyPlanning(binding, binding.canonicalPath);
       const target = await options.preparationPaths.locateProjectResource({ projectId: binding.projectId },
         { type: 'planning_workspace_directory', featureId });
       const authorizedRoot = roots.find(root => inside(root, target.absolutePath));
@@ -62,23 +84,8 @@ export function createWorkWorkspaceAuthority(options: {
        * planning 专用 workspace 资源键（与编码 worktree 键严格不同）。 */
       return issue(binding, target.absolutePath, authorizedRoot);
     },
-    async verify(binding, input) {
-      if (typeof input !== 'string' || !isAbsolute(input) || input.split(sep).includes('..') || /[\0-\x1f\x7f]/.test(input)) {
-        throw new StorageError('validation', 'WorkWorkspace.verify', 'Invalid workspace path');
-      }
-      const canonicalPath = realpathSync(input);
-      // P03-5 / F-011：登记绑定的规范源路径本身即已授权（登记时审查 + 每次
-      // realpath/repoIdentity/gitCommonDir 复核）；其余路径仍须在授权根内。
-      const authorizedRoot =
-        roots.find(root => inside(root, canonicalPath)) ??
-        (canonicalPath === binding.canonicalPath ? canonicalPath : undefined);
-      if (!authorizedRoot) throw new StorageError('ownership', 'WorkWorkspace.verify', 'Workspace outside authorized roots');
-      const inspected = await inspector.inspect(canonicalPath);
-      if (inspected.canonicalPath !== canonicalPath || inspected.repoIdentity !== binding.repoIdentity
-        || inspected.gitCommonDir !== binding.gitCommonDir) {
-        throw new StorageError('ownership', 'WorkWorkspace.verify', 'Workspace repository identity mismatch');
-      }
-      return issue(binding, canonicalPath, authorizedRoot);
+    verify(binding, input) {
+      return verify(binding, input, inspector);
     },
     inspect(token) {
       if (!token || typeof token !== 'object' || !tokens.has(token)) {

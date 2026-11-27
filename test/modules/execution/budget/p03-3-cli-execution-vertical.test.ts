@@ -318,6 +318,25 @@ describe('F-012 执行授权 CLI 纵向（真实 Host + SQLite + Git）', () => 
     return path;
   }
 
+  it('defaults new Feature execution to no Run or Batch caps', async () => {
+    const root = useRoot();
+    const seeded = await seed(root);
+    const scope = ['--project', seeded.projectId, '--data-root', root, '--json'];
+    const preview = successResult(await runApp(env, ['execution', 'preview', seeded.featureId, ...scope]),
+      'execution.preview') as { previewDigest: string; summary: unknown };
+    expect(preview.summary).toMatchObject({ budget: {
+      batch: { maxRuns: null, maxTotalAttempts: null, maxRuntimeStarts: null, maxNoProgressRuns: null, deadlineUtcMs: null },
+      run: { maxAttemptsPerRun: null, runTimeLimitMs: null },
+    } });
+    const started = successResult(await runApp(env, ['execution', 'start', seeded.featureId, ...scope,
+      '--preview-digest', preview.previewDigest, '--confirm']), 'execution.start') as { batchId: string; status: string };
+    expect(started.status).toBe('accepted');
+    const budget = successResult(await runApp(env, ['execution', 'budget', started.batchId, ...scope]), 'execution.budget');
+    expect(budget).toMatchObject({ budget: { batch: { deadlineAtUtcMs: null,
+      dimensions: { maxTotalAttempts: { limit: null, used: 0, remaining: null, exhausted: false } } },
+      runs: [{ limits: { maxAttemptsPerRun: null, runTimeLimitMs: null } }] } });
+  }, 60_000);
+
   it('主线：预览后确认启动 → 同命令重放 → 状态查询 → 显式修订（accepted 不冒充验收完成）', async () => {
     const root = useRoot();
     const seeded = await seed(root);
@@ -539,15 +558,6 @@ describe('F-012 执行授权 CLI 纵向（真实 Host + SQLite + Git）', () => 
           '--preview-digest', 'a'.repeat(64),
         ],
         reason: 'confirmation_required',
-      },
-      {
-        args: [
-          'execution', 'start', seeded.featureId,
-          '--project', seeded.projectId,
-          '--preview-digest', 'a'.repeat(64),
-          '--confirm',
-        ],
-        reason: 'missing_budget',
       },
       {
         args: [

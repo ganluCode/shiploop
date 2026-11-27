@@ -55,7 +55,7 @@ const OPERATION = 'host.discovery';
 export const DEFAULT_START_BUDGET_MS = 15_000;
 /** 启动预算允许区间（有限，绝不无界；受信注入可取更小值用于测试）。 */
 export const MIN_START_BUDGET_MS = 100;
-export const MAX_START_BUDGET_MS = 60_000;
+export const MAX_START_BUDGET_MS = 300_000;
 /** §12.4.3 建议的重新发现轮询间隔（默认 100ms，允许 20..1 000）。 */
 export const DEFAULT_POLL_INTERVAL_MS = 100;
 export const MIN_POLL_INTERVAL_MS = 20;

@@ -39,6 +39,7 @@ describe('F-001 pinned storage dependencies in the Core adapter layer', () => {
   it('pins better-sqlite3, drizzle-orm and their types to exact versions in shiploop-core', () => {
     const core = readJson('packages/core/package.json');
     expect(core.dependencies).toEqual({
+      '@streamparser/json': '0.0.22',
       'better-sqlite3': PINNED_BETTER_SQLITE3,
       'drizzle-orm': PINNED_DRIZZLE_ORM,
     });
@@ -78,6 +79,7 @@ describe('F-001 pinned storage dependencies in the Core adapter layer', () => {
     }
     const coreEntry = packages['packages/core'];
     expect(coreEntry?.dependencies).toEqual({
+      '@streamparser/json': '0.0.22',
       'better-sqlite3': PINNED_BETTER_SQLITE3,
       'drizzle-orm': PINNED_DRIZZLE_ORM,
     });

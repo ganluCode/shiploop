@@ -45,6 +45,7 @@ import {
   validationError,
 } from './validation.js';
 import { STATE_EVENT_TYPE_SPECS } from './events.js';
+import { EXECUTION_STOP_MANUAL_OPERATION } from './execution-stop-manual.js';
 
 /** 独立通知契约版本（记录/端口形状演化时递增；未知版本明确拒绝）。 */
 export const NOTIFICATION_DELIVERY_SCHEMA_VERSION = 1 as const;
@@ -577,7 +578,7 @@ export function isNotificationSubscriptionEventType(value: string): value is Not
  * 扫描位置；真正未知类型仍 fail-closed（保留 F-006 损坏事件可诊断要求）。
  * 'work.session.updated' 见 ports/work-session.ts WORK_SESSION_EVENT_TYPE。
  */
-export const NOTIFICATION_KNOWN_INTERNAL_EVENT_TYPES = ['work.session.updated'] as const;
+export const NOTIFICATION_KNOWN_INTERNAL_EVENT_TYPES = ['work.session.updated', EXECUTION_STOP_MANUAL_OPERATION] as const;
 
 /** 是否投影可识别的持久事件类型（订阅/公开/已知内部；未知类型 fail-closed）。 */
 export function isNotificationKnownEventType(value: string): boolean {

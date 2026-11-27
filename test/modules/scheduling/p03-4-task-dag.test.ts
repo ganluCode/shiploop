@@ -11,6 +11,7 @@ import { migrateSqliteStorage } from '../../../packages/core/src/adapters/sqlite
 import { openSqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
 import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
 import { SQLITE_MIGRATIONS } from '../../../packages/core/src/adapters/sqlite/migrations.ts';
+import { isPlanningAttemptSnapshot } from '../../../packages/core/src/ports/attempt-store.ts';
 
 async function fixture(edges = [[], ['t-1'], ['t-2']] as string[][]) {
   const { maxTokenTotal: _tokens, maxCostTotal: _cost, ...batch } = BUDGET.batch;
@@ -23,6 +24,29 @@ async function fixture(edges = [[], ['t-1'], ['t-2']] as string[][]) {
 }
 
 describe('P03-4 deterministic Task DAG', () => {
+  it('accepts declared rework evidence without accepting missing evidence or undeclared extra inputs', async () => {
+    const f = await fixture();
+    try {
+      recordVerifiedPass(f.box, f.ids, 't-1');
+      const view = structuredClone(createSqliteTaskDagStore(f.box.session).readTaskDagView(f.ids.projectId, f.ids.runId));
+      const attempt = view.facts.find(fact => fact.taskId === 't-1')!.attempts[0]!;
+      const base = attempt.inputSnapshot;
+      if (isPlanningAttemptSnapshot(base)) throw new Error('coding fixture required');
+      const evidence = { ...base.requiredInputs[0]!, artifactId: 'failure-evidence-1', purpose: 'failure-evidence:failure-evidence-1' };
+      const snapshot = { ...base, requiredInputs: [...base.requiredInputs, evidence],
+        rework: { failureEvidenceRefs: [evidence] } as unknown as NonNullable<typeof base.rework> };
+      const changed = { ...view, facts: view.facts.map(fact => fact.taskId !== 't-1' ? fact : {
+        ...fact, attempts: [{ ...attempt, inputSnapshot: snapshot }],
+      }) };
+      expect(evaluateTaskDag(changed, NOW).readyTaskIds).toEqual(['t-2']);
+      expect(evaluateTaskDag({ ...changed, facts: changed.facts.map(fact => fact.taskId !== 't-1' ? fact : {
+        ...fact, attempts: [{ ...attempt, inputSnapshot: { ...snapshot, rework: undefined } }],
+      }) }, NOW).reason).toBe('dependency_failed');
+      expect(evaluateTaskDag({ ...changed, facts: changed.facts.map(fact => fact.taskId !== 't-1' ? fact : {
+        ...fact, attempts: [{ ...attempt, inputSnapshot: { ...snapshot, requiredInputs: base.requiredInputs } }],
+      }) }, NOW).reason).toBe('dependency_failed');
+    } finally { f.box.close(); }
+  });
   it('selects only the root of a three Task chain without writes or duplicate dispatch', async () => {
     const f = await fixture();
     try {
@@ -282,7 +306,7 @@ describe('P03-4 deterministic Task DAG', () => {
         VALUES ('task-1', 'project-1', 'feature-1', ?, ?, 'Old', '{"criteria":["test"]}', '{"schemaVersion":2}', 'user_override')`).run(NOW, NOW);
       const task = db.prepare<[], Record<string, unknown>>('SELECT * FROM tasks').get();
       const migrations = db.prepare('SELECT * FROM schema_migrations').all();
-      expect((await migrateSqliteStorage(session)).appliedVersions).toEqual(currentMigrationVersions.filter(version => version >= 15));
+      expect((await migrateSqliteStorage(session)).appliedVersions).toEqual(SQLITE_MIGRATIONS.map(migration => migration.version).filter(version => version >= 15));
       expect(db.prepare('SELECT * FROM tasks').get()).toEqual({ ...task, kind: 'coding', manual_block: 0, languages: '[]' });
       expect(db.prepare('SELECT * FROM schema_migrations WHERE version <= 14').all()).toEqual(migrations);
       expect(() => db.prepare("UPDATE tasks SET kind = 'runtime'").run()).toThrow();

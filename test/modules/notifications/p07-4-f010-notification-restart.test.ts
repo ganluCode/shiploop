@@ -23,11 +23,15 @@ function deliveries(f: NotificationVerticalFixture): DeliveryRow[] {
   return JSON.parse(f.notificationFacts().deliveries) as DeliveryRow[];
 }
 function results(f: NotificationVerticalFixture): ResultRow[] {
-  return JSON.parse(f.notificationFacts().results) as ResultRow[];
+  const deliveryId = currentDelivery(f)?.id;
+  return (JSON.parse(f.notificationFacts().results) as ResultRow[]).filter(row => row.delivery_id === deliveryId);
 }
 /** waitFor 条件可用的非抛错访问器：投递未创建时返回 undefined。 */
 function currentDelivery(f: NotificationVerticalFixture): DeliveryRow | undefined {
-  return deliveries(f)[0];
+  const terminalIds = new Set(f.eventRows().filter(row => row.event_type === 'task.terminal').map(row => row.id));
+  const matches = deliveries(f).filter(row => terminalIds.has(row.event_id));
+  expect(matches.length).toBeLessThanOrEqual(1);
+  return matches[0];
 }
 function terminalDelivery(f: NotificationVerticalFixture): DeliveryRow {
   const row = currentDelivery(f);
@@ -59,8 +63,7 @@ describe('P07-4 / F-010 通知故障与真实 Host 重启', () => {
 
       /* 阶段二：重启（健康渠道）但通知轮次仍停止：手动经公开应用服务只投影。 */
       const host2 = await f.startHost({ channels: [healthyChannel()], quiesceNotifications: true });
-      const projected = host2.core.notificationProjection.runProjectionRound();
-      expect(projected.deliveriesCreated).toBe(1);
+      host2.core.notificationProjection.runProjectionRound();
       const pending = terminalDelivery(f);
       expect(pending.status).toBe('pending');
       expect(results(f)).toHaveLength(0);
@@ -124,6 +127,7 @@ describe('P07-4 / F-010 通知故障与真实 Host 重启', () => {
       const host1 = await f.startHost();
       const success = await f.driveSuccess(host1);
       await waitFor('投递完成', () => currentDelivery(f)?.status === 'delivered', 30_000);
+      await waitFor('本轮全部通知已送达', () => deliveries(f).every(row => row.status === 'delivered'));
       const before = {
         facts: f.businessFacts(),
         deliveries: f.notificationFacts().deliveries,

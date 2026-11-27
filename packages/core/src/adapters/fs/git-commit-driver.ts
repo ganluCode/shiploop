@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { devNull } from 'node:os';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as delay } from 'node:timers/promises';
 import { CommandProcessError } from '../../ports/command-process.js';
 import type { CommandProcessPort, ConfirmCommandProcessIdentity } from '../../ports/command-process.js';
 import { GitCommitProcessError } from '../../ports/controlled-git-commit.js';
 import type { GitCommitDriver, GitCommitFacts } from '../../ports/controlled-git-commit.js';
 import { createCommandProcessAdapter } from '../process/command-process.js';
+import { debugEvent, debugSpan } from '../../application/execution-debug.js';
 
 const ENV = Object.freeze({ PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C',
   GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_SYSTEM: devNull, GIT_CONFIG_GLOBAL: devNull,
@@ -33,9 +35,9 @@ export function createGitCommitDriver(options: {
 }): GitCommitDriver {
   const processes = options.processes ?? createCommandProcessAdapter();
   return { open(baseline, admit) {
-    const deadline = performance.now() + 120_000;
+    const deadline = performance.now() + 240_000;
     let calls = 0, outputBytes = 0;
-    async function run(args: readonly string[], stdin?: Uint8Array, identity?: { name: string; email: string }, allowFailure = false,
+    async function execute(args: readonly string[], stdin?: Uint8Array, identity?: { name: string; email: string }, allowFailure = false,
       maxOutputBytes = 1024 * 1024) {
       admit();
       if (++calls > 1100 || performance.now() >= deadline) throw new GitCommitProcessError('git_budget_exhausted', true);
@@ -43,11 +45,12 @@ export function createGitCommitDriver(options: {
         || realpathSync(baseline.gitCommonDir) !== baseline.gitCommonDir) throw new GitCommitProcessError('path_changed', true);
       const started = performance.now();
       let handle;
+      const remoteRequest = args.includes('ls-remote') || args.includes('push');
       try {
         handle = await processes.start({ argv: [...PREFIX, ...args], cwd: baseline.canonicalPath,
           environment: { ...ENV, ...(identity ? { GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email,
             GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email } : {}) },
-          stdin, timeoutMs: Math.max(1, Math.min(30_000, Math.ceil(deadline - performance.now()))),
+          stdin, timeoutMs: Math.max(1, Math.min(remoteRequest ? 60_000 : 30_000, Math.ceil(deadline - performance.now()))),
           maxInputBytes: 65_536, maxOutputBytes }, async identity => {
           const receipt = await options.confirmProcessIdentity(identity);
           // Confirmation can yield; recheck authority before the supervised process is released.
@@ -62,11 +65,13 @@ export function createGitCommitDriver(options: {
         throw error;
       }
       const chunks: Buffer[] = [];
+      let diagnostic = '';
       try {
         for await (const event of handle.output) {
           outputBytes += event.bytes.length;
           if (outputBytes > 32 * 1024 * 1024) await handle.cancel();
           else if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes));
+          else if (diagnostic.length < 8192) diagnostic += Buffer.from(event.bytes).toString('utf8').slice(0, 8192 - diagnostic.length);
         }
       } catch {
         await handle.cancel();
@@ -76,13 +81,24 @@ export function createGitCommitDriver(options: {
       }
       const result = await handle.result;
       const confirmed = result.stop.confirmed && (await handle.stopped).confirmed;
+      const category = /Authentication failed|could not read Username|Permission denied \(publickey\)/i.test(diagnostic) ? 'authentication_failed'
+        : /Could not resolve host|Could not resolve hostname/i.test(diagnostic) ? 'dns_failed'
+        : /non-fast-forward|fetch first|\[rejected\]/i.test(diagnostic) ? 'remote_rejected'
+        : /returned error: (?:429|500|502|503|504)\b|HTTP\/\S+ (?:429|500|502|503|504)\b/i.test(diagnostic) ? 'server_unavailable'
+        : /timed out|Failed to connect|Connection reset|Connection refused|Connection closed by|remote end hung up unexpectedly|SSL_ERROR_SYSCALL|early EOF|HTTP\/2 stream .*not closed cleanly|Empty reply from server/i.test(diagnostic) ? 'connection_failed' : result.reason;
+      debugEvent('git.process.result', { exitCode: result.exitCode, stopConfirmed: confirmed, signal: result.signal, reason: category });
       options.observeStop?.({ stopConfirmed: confirmed, exitCode: result.exitCode, signal: result.signal, reason: result.reason });
       if (!confirmed) throw new GitCommitProcessError('stop_unconfirmed', false, result.exitCode);
       const reason = result.reason ?? (result.signal !== null ? 'git_signal' : null);
       if (outputBytes > 32 * 1024 * 1024 || result.droppedOutputBytes) throw new GitCommitProcessError('output_limit', true, result.exitCode);
-      if (!allowFailure && (reason !== null || result.exitCode !== 0)) throw new GitCommitProcessError(reason ?? 'git_failed', true, result.exitCode);
+      if (!allowFailure && (reason !== null || result.exitCode !== 0)) throw new GitCommitProcessError(reason ?? category ?? 'git_failed', true, result.exitCode);
       return { output: Buffer.concat(chunks), exitCode: result.exitCode,
         durationMs: Math.ceil(performance.now() - started), reason };
+    }
+    function run(args: readonly string[], stdin?: Uint8Array, identity?: { name: string; email: string }, allowFailure = false,
+      maxOutputBytes = 1024 * 1024) {
+      const gitOperation = args.find(arg => ['push','ls-remote','commit','commit-tree','merge','rev-parse','status','diff','add','write-tree','show','remote','check-ref-format','merge-base'].includes(arg)) ?? 'local_read';
+      return debugSpan('git.command', () => execute(args, stdin, identity, allowFailure, maxOutputBytes), { gitOperation });
     }
     async function output(args: readonly string[]): Promise<string> { return decode((await run(args)).output); }
     async function tree() {
@@ -101,6 +117,8 @@ export function createGitCommitDriver(options: {
       return urls[0];
     }
     return {
+      remainingBudgetMs: () => Math.max(0, Math.floor(deadline - performance.now())),
+      async waitForRetry(waitMs) { await delay(waitMs, undefined, { signal: options.signal }); },
       async branchHead(branch) {
         const ref = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
         await run(['check-ref-format', ref]);
@@ -217,8 +235,9 @@ export function createGitCommitDriver(options: {
         if (!oid(head)) invalid();
         return [head];
       },
-      async facts(): Promise<GitCommitFacts> {
-        const head = (await output(['rev-parse', '--verify', 'HEAD^{commit}'])).trim();
+      async facts(commit?: string): Promise<GitCommitFacts> {
+        if (commit !== undefined && !oid(commit)) invalid();
+        const head = (await output(['rev-parse', '--verify', `${commit ?? 'HEAD'}^{commit}`])).trim();
         if (!oid(head)) invalid();
         const raw = await output(['cat-file', 'commit', head]);
         const split = raw.indexOf('\n\n');

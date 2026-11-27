@@ -23,6 +23,30 @@ function rejects(args: string[], reason: string) {
 }
 
 describe('P05-9 Batch delivery CLI arguments', () => {
+  it('binds Batch reverification to a candidate CAS and full tested commit', () => {
+    const args = ['execution','finalize',batchId,'--project',projectId,'--phase',phaseId,'--revision','3','--confirm',
+      '--reverify-candidate',candidateId,'--candidate-revision','2','--candidate-commit','c'.repeat(40)];
+    expect(parseAppCliArgs(args)).toMatchObject({ commandId:'execution.finalize', reverification:{candidateId,
+      expectedCandidateRevision:2,candidateCommitSha:'c'.repeat(40)} });
+    rejects([...args,'--repair-authorization','repair-1'],'conflicting_options');
+    rejects(args.map(value=>value==='c'.repeat(40)?'a7d2b89e':value),'invalid_digest');
+  });
+  it('requires explicit confirmation and full commit identities for integration reverification', () => {
+    const operationId = 'a'.repeat(64);
+    const runId = randomUUID();
+    const expectedHead = 'b'.repeat(40);
+    const candidateCommit = 'c'.repeat(40);
+    const args = ['execution', 'reverify-integration', operationId, '--project', projectId,
+      '--feature', 'feature-1', '--run', runId, '--batch', batchId, '--revision', '3',
+      '--expected-head', expectedHead];
+    rejects(args, 'confirmation_required');
+    rejects([...args, '--confirm', '--candidate-commit', '298d40a'], 'invalid_digest');
+    expect(parseAppCliArgs([...args, '--confirm', '--candidate-commit', candidateCommit, '--json']))
+      .toMatchObject({ commandId: 'execution.reverify-integration', operationId, runId, batchId,
+        expectedHead, candidateCommit, revision: 3, json: true });
+    expect(getAppCliHelp('execution.reverify-integration')).toContain('actualCommit');
+  });
+
   it('[case:batch-delivery-commands] maps read and write entry points to stable command identities', () => {
     expect(parseAppCliArgs(['execution', 'batch-delivery', batchId, '--project', projectId, '--limit', '10']))
       .toMatchObject({ commandId: 'execution.batch-delivery', projectId, batchId, limit: 10 });

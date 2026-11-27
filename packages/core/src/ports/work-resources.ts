@@ -85,6 +85,6 @@ export function validateWorkProcessIdentity(value: unknown): CommandProcessIdent
 }
 
 export interface WorkResourceStopVerifier {
-  verify(snapshot: WorkResourceSnapshot): Promise<object | null>;
+  verify(snapshot: WorkResourceSnapshot, mode?: 'observe'): Promise<object | null>;
   inspect(token: unknown): WorkResourceSnapshot;
 }

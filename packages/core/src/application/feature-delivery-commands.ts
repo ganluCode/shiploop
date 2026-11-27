@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import { randomBytes } from 'node:crypto';
 import type { AtomicCommandStore, CommandTransaction } from '../ports/atomic-commands.js';
 import { authorizeCommand, authorizeCommandReplay, type TrustedPrincipal } from '../ports/authorization.js';
@@ -130,7 +131,7 @@ export function createFeatureDeliveryCommandHandler(options: {
     // Recovery may inspect an uncertain operation after its execution budget expires.
     if (envelope.operation === 'feature.verification.continue' && (!operation || operation.status === 'pending')
       && (batch.deadlineAtUtcMs <= nowUtcMs()
-      || (run.startedAtUtcMs !== null && run.startedAtUtcMs + run.runTimeLimitMs <= nowUtcMs()))) {
+      || runDeadlineUtcMs(run, nowUtcMs()) <= nowUtcMs())) {
       throw new PublicError('conflict', envelope.operation, undefined, { details: { reason: 'deadline_exceeded' } });
     }
   }

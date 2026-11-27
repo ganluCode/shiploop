@@ -9,6 +9,7 @@ import type { FeatureWorktreePreparer, WorkspacePreparationOutcome } from '../..
 import type { WorkspaceInspector } from '../../ports/workspace-inspector.js';
 import { WorkspaceInspectionError } from '../../ports/workspace-inspector.js';
 import { validateWorkspaceBaseline } from '../../ports/workspace.js';
+import { redactOutputText } from '../../application/output-redaction.js';
 
 export function createFeatureWorktreePreparer(options: {
   readonly inspector: WorkspaceInspector;
@@ -24,6 +25,7 @@ export function createFeatureWorktreePreparer(options: {
       const startedAtUtcMs = Date.now();
       let isolated = checkpoint.directoryIdentity !== null, exitCode: number | null = null, signal: string | null = null;
       let persistenceFailed = false;
+      let diagnostic: WorkspacePreparationOutcome['diagnostic'];
       function persist(action: () => void) {
         try { action(); } catch (error) { persistenceFailed = true; throw error; }
       }
@@ -56,11 +58,19 @@ export function createFeatureWorktreePreparer(options: {
             return options.confirmProcessIdentity(identity);
           });
         const chunks: Buffer[] = [];
+        const stderr: Buffer[] = [];
+        let stderrBytes = 0;
         let outputFailed = false;
-        try { for await (const event of handle.output) if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes)); }
+        try { for await (const event of handle.output) {
+          if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes));
+          else if (stderrBytes < 4096) { const chunk = Buffer.from(event.bytes).subarray(0, 4096 - stderrBytes); stderr.push(chunk); stderrBytes += chunk.length; }
+        } }
         catch { outputFailed = true; await handle.cancel(); }
         const completed = await handle.result;
         exitCode = completed.exitCode; signal = completed.signal;
+        diagnostic = { step: args[0] === '-C' ? args[2]! : args[0]!, exitCode, signal,
+          stderr: redactOutputText(Buffer.concat(stderr).toString('utf8'), [binding.canonicalPath, baseline.canonicalPath, baseline.gitCommonDir])
+            .replace(/https?:\/\/\S+/gi, '[REDACTED_URL]') };
         if (!completed.stop.confirmed || !(await handle.stopped).confirmed) throw new Error('stop_unconfirmed');
         if (mutating) persist(() => checkpoint.recordStop(handle.identity));
         isolated = previouslyIsolated || outputFailed;
@@ -119,9 +129,12 @@ export function createFeatureWorktreePreparer(options: {
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; ancestor = dirname(ancestor); }
         }
         const sourceHead = (await git(['rev-parse', '--verify', 'HEAD'])).output.trim();
-        const sourceBranch = (await git(['symbolic-ref', '--quiet', '--short', 'HEAD'])).output.trim();
+        const symbolic = await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], [0, 1]);
+        const sourceBranch = symbolic.exitCode === 1 ? 'HEAD' : symbolic.output.trim();
         const sourceBaseline = { ...baseline, canonicalPath: binding.canonicalPath, branch: sourceBranch, baseCommit: sourceHead };
-        const sourceBefore = await options.inspector.inspect(sourceBaseline);
+        const inspectSource = () => sourceBranch === 'HEAD' && options.inspector.inspectDetachedSource
+          ? options.inspector.inspectDetachedSource(sourceBaseline) : options.inspector.inspect(sourceBaseline);
+        const sourceBefore = await inspectSource();
         const refs = (await git(['for-each-ref', '--format=%(refname) %(objectname)'])).output;
         const indexPath = (await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'])).output.trim();
         const index = await readFile(indexPath);
@@ -138,7 +151,7 @@ export function createFeatureWorktreePreparer(options: {
           || inspection.contents.untracked.length > 0 || inspection.contents.ignored.length > 0) throw new Error('created_worktree_not_at_baseline');
         const expectedRefs = (refs + `refs/heads/${baseline.branch} ${baseline.baseCommit}\n`).trim().split('\n').sort();
         const actualRefs = (await git(['for-each-ref', '--format=%(refname) %(objectname)'])).output.trim().split('\n').sort();
-        const sourceAfter = await options.inspector.inspect(sourceBaseline);
+        const sourceAfter = await inspectSource();
         if (JSON.stringify(expectedRefs) !== JSON.stringify(actualRefs) || sourceAfter.repository.headCommit !== sourceHead
           || sourceAfter.codeDigest !== sourceBefore.codeDigest || sourceAfter.ignoredDigest !== sourceBefore.ignoredDigest
           || JSON.stringify(sourceAfter.contents) !== JSON.stringify(sourceBefore.contents)
@@ -151,7 +164,8 @@ export function createFeatureWorktreePreparer(options: {
         if ((error instanceof WorkspaceInspectionError || error instanceof CommandProcessError)
           && error.reason === 'stop_unconfirmed') isolated = true;
         return { inspection: null, isolated, reason: error instanceof WorkspaceInspectionError ? error.reason
-          : error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'workspace_preparation_failed', result: result() };
+          : error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'workspace_preparation_failed', result: result(),
+          ...(diagnostic === undefined ? {} : { diagnostic }) };
       }
     },
   };

@@ -29,7 +29,10 @@ export function assertIntegrationResourceFence(input: {
   readonly leases: readonly FeatureResourceLeaseRecord[];
 }, nowUtcMs: number): void {
   const fail = (): never => { throw new StorageError('conflict', 'IntegrationResourceFence', 'workspace_not_held', {
-    details: { reason: 'workspace_not_held' },
+    details: { reason: 'workspace_not_held', integrationId: input.integrationId,
+      ownerId: input.ownerId, ownerVersion: input.ownerVersion,
+      recoveryAction: 'execution.reverify-integration',
+      recoveryRequirement: 'Revalidate the frozen inputs and confirmed process stops before reacquiring the integration resource set.' },
   }); };
   const resources = normalizeFeatureResourceSet(input.resourceSet);
   const leases = input.leases.map(validateFeatureResourceLeaseRecord);

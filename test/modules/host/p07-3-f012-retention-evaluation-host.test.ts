@@ -191,10 +191,10 @@ describe('P07-3 / F-012 保留评估公开只读路由', () => {
     expect(report.disk.status).toBe('observed');
     expect(report.thresholds.status).toBe('evaluated');
     expect(report.thresholds).toHaveProperty('triggers');
-    expect(report.cleanable.status).toBe('partial'); // 备份轮换 assessed + 证据引用分析未接线
-    expect(report.referencedRetained.status).toBe('partial');
+    expect(report.cleanable.status).toBe('assessed');
+    expect(report.referencedRetained.status).toBe('assessed');
+    expect(report.managedUsage.areas.map(area => area.area)).toEqual(['projects', 'staging', 'backups', 'database', 'logs', 'cache']);
     for (const area of report.managedUsage.areas) {
-      expect(['projects', 'staging', 'backups', 'database']).toContain(area.area);
       expect(['observed', 'partial', 'unknown']).toContain(area.status);
       if (area.bytes !== undefined) {
         expect(area.bytes).toBeGreaterThanOrEqual(0);

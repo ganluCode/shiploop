@@ -50,6 +50,7 @@ export interface TaskDagView {
     readonly taskId: string; readonly kind: 'coding' | 'planning'; readonly manualBlock: boolean;
     readonly executionVersion: number; readonly attemptCounter: number; readonly codeAttemptsUsed: number;
     readonly attempts: readonly AttemptRecord[];
+    readonly recoveredAttemptIds?: readonly string[];
   }[];
   readonly inputs: readonly { readonly artifactId: string; readonly version: number; readonly contentHash: string }[];
   readonly inputsAvailable: boolean;

@@ -14,6 +14,7 @@ import {
   type GitPublicMetadataLockInput,
 } from '../../ports/git-public-metadata-lock.js';
 import { deriveObservedRepoIdentity } from './repository-inspector.js';
+import { matchesRepositoryIdentity } from './repository-identity.js';
 import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 
 const CLAIM_MAX_BYTES = 4096;
@@ -70,7 +71,7 @@ function canonicalize(input: GitPublicMetadataLockInput): Claim {
     if (!lstatSync(workspacePath).isDirectory() || !lstatSync(gitCommonDir).isDirectory()) throw conflict();
     const observedIdentity = deriveObservedRepoIdentity(gitCommonDir);
     // Existing pre-P06 bindings retain their path-derived identity; new bindings use inode identity.
-    if ((input.repoIdentity !== observedIdentity && input.repoIdentity !== deriveRepoIdentity(gitCommonDir))
+    if ((!matchesRepositoryIdentity(observedIdentity, input.repoIdentity) && input.repoIdentity !== deriveRepoIdentity(gitCommonDir))
       || !lstatSync(workspacePath).isDirectory() || !lstatSync(gitCommonDir).isDirectory()) throw conflict();
     const repoIdentity = input.repoIdentity;
     const claim: Claim = { schemaVersion: 1, operationId: input.operationId, repoIdentity, workspacePath, gitCommonDir };
@@ -188,7 +189,7 @@ export function createGitPublicMetadataLock(): GitPublicMetadataLock {
         canonicalize(input);
         const current = lstatSync(claim.workspacePath, { bigint: true });
         if (deriveObservedRepoIdentity(claim.gitCommonDir) !== observedIdentity
-          || current.dev !== workspaceStat.dev || current.ino !== workspaceStat.ino || current.birthtimeNs !== workspaceStat.birthtimeNs) throw conflict();
+          || current.ino !== workspaceStat.ino || current.birthtimeNs !== workspaceStat.birthtimeNs) throw conflict();
         const fd = openSync(path, READ_FLAGS);
         try {
           const opened = fstatSync(fd), currentClaim = lstatSync(path);

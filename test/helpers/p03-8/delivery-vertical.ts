@@ -82,7 +82,9 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
   gitAgentRuntimeFactory?: import('../../../packages/core/src/ports/git-agent-production.ts').ProductionGitAgentRuntimeFactory;
   nowUtcMs?: () => number;
   repairReadme?: string;
+  runTimeLimitMs?: number | null;
   reserveFinalResources?: boolean;
+  featurePushRemote?: boolean;
   featureAutoFixPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').FeatureAutoFixPolicyV2;
   verificationPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').VerificationPolicyV2 } = {}): Promise<DeliveryVertical> {
   const nowUtcMs = options.nowUtcMs ?? (() => BINDING_NOW);
@@ -90,9 +92,16 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
     confirmProjectProfile: options.confirmProjectProfile ?? true,
     verificationPolicy: options.verificationPolicy,
     featureAutoFixPolicy: options.featureAutoFixPolicy,
+    runTimeLimitMs: options.runTimeLimitMs,
     runtimeStartLimit: options.featureAutoFixPolicy?.enabled ? 8 : undefined,
     deliveryPolicy: { commitMode: 'task_and_feature',
+      ...(options.featurePushRemote ? { auto_push: true } : {}),
       gitIdentity: { name: 'Confirmed User', email: 'confirmed@example.test', confirmed: true }, deliveryActions: ['commit'] } });
+  if (options.featurePushRemote) {
+    const remote = join(fixture.box.root, 'delivery-remote.git');
+    git(['init', '--bare', remote], fixture.box.root);
+    git(['remote', 'add', 'origin', remote], fixture.box.repoDirA);
+  }
   const db: Database.Database = fixture.session.database;
   const owner = createLocalOwnerPrincipal();
   const atomic = createSqliteAtomicCommandStore(fixture.session, { nowUtcMs });

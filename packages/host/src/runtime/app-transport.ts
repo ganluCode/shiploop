@@ -88,6 +88,9 @@ import {
   GIT_REPAIRS_ROUTE_PREFIX,
   INTEGRATION_PLANS_ROUTE_PREFIX,
   MAX_APP_BODY_BYTES,
+  MAX_SETTINGS_BODY_BYTES,
+  applicationCommandResponseLimit,
+  MAX_EXECUTION_PREVIEW_RESPONSE_BYTES,
   MAX_ARTIFACT_CONTENT_BYTES,
   MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES,
   MAX_HTTP_BODY_BYTES,
@@ -1331,7 +1334,8 @@ async function handleCommandSubmit(
       : receipt.status === 'completed'
         ? 200
         : publicErrorHttpStatus(receipt.error.code);
-  sendBoundedJson(response, status, receipt, MAX_APP_BODY_BYTES, operation);
+  sendBoundedJson(response, status, receipt,
+    applicationCommandResponseLimit(receipt.operation), operation);
 }
 
 async function handleRepositoryMoveConfirm(input: ApplicationRequestInput, parsedBody: unknown): Promise<void> {
@@ -2027,7 +2031,10 @@ async function handleQuery(input: ApplicationRequestInput): Promise<void> {
       : operation === 'execution.session.evidence.get' || operation === 'execution.recording.body.get' ? MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES
       : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES
       : operation === 'snapshot.get' || operation === 'execution.batch.delivery.get' || operation === 'execution.batch.control.get' ? MAX_PROJECT_OBSERVATION_RESPONSE_BYTES
-      : MAX_APP_BODY_BYTES, operation);
+      : operation.startsWith('settings.') ? MAX_SETTINGS_BODY_BYTES
+      : (operation === 'receipts.get' || operation === 'results.resolve') &&
+        result !== null && typeof result === 'object' && 'operation' in result && typeof result.operation === 'string'
+        ? applicationCommandResponseLimit(result.operation) : MAX_APP_BODY_BYTES, operation);
 }
 
 /**
@@ -2040,13 +2047,28 @@ export async function handleApplicationRequest(input: ApplicationRequestInput): 
   const operation = route.operation;
   try {
     // 传输层第 1 步：按路由限额读取请求体（超限即停读并关闭连接）。
-    const bodyLimit = route.method === 'POST' ? MAX_APP_BODY_BYTES : MAX_HTTP_BODY_BYTES;
+    const declaredLength = Number(request.headers['content-length']);
+    const largeSettingsEnvelope = operation === 'commands.submit'
+      && Number.isSafeInteger(declaredLength) && declaredLength > MAX_APP_BODY_BYTES;
+    const bodyLimit = route.method === 'POST'
+      ? largeSettingsEnvelope ? MAX_SETTINGS_BODY_BYTES : MAX_APP_BODY_BYTES : MAX_HTTP_BODY_BYTES;
     const { body, exceeded } = await readLimitedBody(request, bodyLimit);
     if (exceeded) {
       reject(413, 'request_too_large', operation, `请求体超过 ${bodyLimit} 字节上限`, {
         reason: 'body_limit_exceeded',
         limitBytes: bodyLimit,
       });
+    }
+    let parsedBody: unknown;
+    if (body.length > MAX_APP_BODY_BYTES) {
+      try { parsedBody = JSON.parse(body.toString('utf8')) as unknown; } catch { /* Reject below using the ordinary limit. */ }
+      const command = parsedBody !== null && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+        ? (parsedBody as Record<string, unknown>).operation : undefined;
+      if (typeof command !== 'string' || !/^settings\.(global|project)\.(create|update)$/.test(command)) {
+        reject(413, 'request_too_large', operation, `请求体超过 ${MAX_APP_BODY_BYTES} 字节上限`, {
+          reason: 'body_limit_exceeded', limitBytes: MAX_APP_BODY_BYTES,
+        });
+      }
     }
     if ((request.method ?? '') !== route.method) {
       reject(405, 'method_not_allowed', operation, `该路由只允许 ${route.method}`, {
@@ -2066,7 +2088,6 @@ export async function handleApplicationRequest(input: ApplicationRequestInput): 
     }
     verifyHostAndOrigin(request, input.port, operation);
 
-    let parsedBody: unknown;
     if (route.method === 'POST') {
       const contentType = request.headers['content-type'];
       if (
@@ -2078,7 +2099,7 @@ export async function handleApplicationRequest(input: ApplicationRequestInput): 
         });
       }
       try {
-        parsedBody = JSON.parse(body.toString('utf8')) as unknown;
+        if (parsedBody === undefined) parsedBody = JSON.parse(body.toString('utf8')) as unknown;
       } catch {
         // 不回显请求体原文（可能夹带敏感材料）。
         reject(400, 'invalid_input', operation, '请求体不是合法 JSON', {

@@ -28,5 +28,5 @@ export interface GitIntegrationJournal {
   claim(transaction: CommandTransaction, request: IntegrationStartRequest, requestDigest: string): void;
   read(transaction: CommandTransaction, projectId: string, operationId: string): IntegrationExecutionObservation | null;
   append(transaction: CommandTransaction, projectId: string, operationId: string,
-    expectedRevision: number, observation: IntegrationExecutionObservation): void;
+    expectedRevision: number, observation: IntegrationExecutionObservation, reconciled?: true): void;
 }

@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { createHash } from 'node:crypto';
 import { stableStringify } from '../../ports/feature-plan.js';
 import { StorageError } from '../../ports/errors.js';
@@ -16,6 +17,8 @@ import { createSqliteWorkspaceAccess } from './workspace.js';
 import type { SqliteStorageSession } from './session.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
 import { featureCheckRefs } from '../../ports/task-verification-policy.js';
+import { readFinalizationScope } from '../../application/finalization-execution.js';
+import { readTaskEvidenceRunIds } from './task-evidence-runs.js';
 
 /** Only identity/selection records are read; no Session JSONL or mutable model files. */
 export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession, options: { resources: WorkResourceAccess; nowUtcMs?: () => number }) {
@@ -38,7 +41,9 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         const approval = verifyFeaturePlanApprovalInTransaction(tx, projectId, run.featureId);
         const memberApproval = Array.isArray(batch.configSnapshot.members)
           ? (batch.configSnapshot.members as {featureId:string;approval?:unknown}[]).find(member=>member.featureId===run.featureId)?.approval : undefined;
-        const frozen = (memberApproval ?? batch.configSnapshot.approval) as { planDigest?: string; checkPolicyDigest?: string; decisionId?: string } | undefined;
+        const finalization = isFinalizationOnlyRun(run) ? readFinalizationScope(run) : null;
+        if (isFinalizationOnlyRun(run) && finalization === null) fail('closeout_finalization_scope_invalid');
+        const frozen = (finalization ?? memberApproval ?? batch.configSnapshot.approval) as { planDigest?: string; checkPolicyDigest?: string; decisionId?: string } | undefined;
         if (!approval.validity.valid || !approval.planDigest || frozen?.planDigest !== approval.planDigest
           || frozen.checkPolicyDigest !== approval.checkPolicyDigest
           || (frozen.decisionId !== undefined && frozen.decisionId !== approval.currentDecision?.id)) fail('plan_approval_invalid');
@@ -66,19 +71,22 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
             || typeof event.attemptId !== 'string') fail('task_verification_evidence_missing');
           const attempt = attempts.getAttempt(projectId, event.attemptId);
           const evidence = verification.getVerificationBatch(projectId, event.resultRef);
-          if (attempt.featureId !== run.featureId || attempt.taskId !== task.id || attempt.status !== 'succeeded'
+          const recovered = attempt.status === 'failed' && attempt.executionStage === 'verification'
+            && attempt.errorKind === 'non_code_failure' && evidence.operation === 'TaskVerification.settledRecovery';
+          if (attempt.featureId !== run.featureId || attempt.taskId !== task.id || (attempt.status !== 'succeeded' && !recovered)
             || attempt.executionVersion !== current.execution_version || event.runId !== attempt.runId
             || evidence.operation === FEATURE_VERIFICATION_OPERATION || evidence.status !== 'passed'
             || evidence.projectId !== projectId || evidence.featureId !== run.featureId || evidence.runId !== attempt.runId
             || evidence.taskId !== task.id || evidence.attemptId !== attempt.id || evidence.executionVersion !== attempt.executionVersion
-            || evidence.policyDigest !== approval.checkPolicyDigest || !evidence.checkSnapshot.length) fail('task_verification_identity_invalid');
+            || evidence.policyDigest !== (finalization ? attempt.inputSnapshot.approval?.checkPolicyDigest : approval.checkPolicyDigest)
+            || !evidence.checkSnapshot.length) fail('task_verification_identity_invalid');
           const results = verification.listCheckResults(projectId, evidence.id);
           if (results.length !== evidence.checkSnapshot.length || evidence.checkSnapshot.some(check => {
             const matching = results.filter(result => result.checkKey === check.checkKey);
             return matching.length !== 1 || matching[0].status !== 'passed' || matching[0].outputArtifactId === null;
           })) fail('task_verification_evidence_missing');
           for (const ref of evidence.selection.selectedCheckKeys) {
-            if (!featureChecks.includes(ref)) continue;
+            if (!featureChecks.includes(ref) || finalization) continue;
             const check = evidence.checkSnapshot.find(check => check.checkKey === ref);
             const approved = policy.checkDefinitions?.find(check => check.checkKey === ref);
             if (!check || !approved || stableStringify(check) !== stableStringify(approved)) fail('task_check_definition_changed');
@@ -91,23 +99,25 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         const checkKeys = [...featureChecks];
         if (checkKeys.some(ref => !policy.checkDefinitions?.some(check => check.checkKey === ref))) fail('feature_check_scope_missing');
         if (!checkKeys.length) fail('feature_check_scope_missing');
-        const historicalRunIds = new Set<string>();
+        const historicalRunIds = readTaskEvidenceRunIds(session,{projectId,featureId:run.featureId,runId});
+        const retryLineage = new Set<string>();
         let historical = run;
         while (isFinalizationOnlyRun(historical)) {
           const ref = historical.inputSnapshot.finalization as { historicalRunId?: unknown };
-          if (typeof ref.historicalRunId !== 'string' || historicalRunIds.has(ref.historicalRunId)
-            || historicalRunIds.size >= 8) fail('closeout_historical_run_invalid');
+          if (typeof ref.historicalRunId !== 'string' || retryLineage.has(ref.historicalRunId)
+            || retryLineage.size >= 8) fail('closeout_historical_run_invalid');
           historical = tx.getExecutionRun(projectId, ref.historicalRunId);
           if (historical.featureId !== run.featureId || historical.batchId !== run.batchId
             || !['failed', 'cancelled', 'succeeded'].includes(historical.status)) fail('closeout_historical_run_invalid');
           historicalRunIds.add(historical.id);
+          retryLineage.add(historical.id);
         }
         const anchor = proofs.map(proof => attempts.getAttempt(projectId, proof.attemptId))
           .find(attempt => attempt.runId === runId)
           // A finalization-only Run intentionally has no coding Attempt. Reuse
           // the latest passed historical Attempt as the evidence/workspace
           // anchor; the current Run remains the control and delivery envelope.
-          ?? (!isFinalizationOnlyRun(run) ? undefined : proofs
+          ?? (proofs
             .map(proof => attempts.getAttempt(projectId, proof.attemptId))
             .filter(attempt => historicalRunIds.has(attempt.runId))
             .sort((left, right) => right.createdAtUtcMs - left.createdAtUtcMs)[0]);
@@ -116,7 +126,7 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         const binding = tx.getRepositoryBinding(projectId);
         if (!workspace || !['ready', 'retained'].includes(workspace.status) || !workspace.gitCommonDir
           || workspace.repositoryBindingId !== binding.id || workspace.repositoryBindingRevision !== binding.bindingRevision) fail('workspace_identity_changed');
-        const deadlineUtcMs = Math.min(batch.deadlineAtUtcMs, (run.startedAtUtcMs ?? run.createdAtUtcMs) + run.runTimeLimitMs);
+        const deadlineUtcMs = Math.min(batch.deadlineAtUtcMs, runDeadlineUtcMs(run, now()));
         if (deadlineUtcMs <= now()) fail('parent_deadline');
         const material = { projectId, featureId: run.featureId, runId, batchId: batch.id, scopeDigest: run.scopeDigest,
           planDigest: approval.planDigest, policyDigest: approval.checkPolicyDigest, approvalId: approval.currentDecision?.id,

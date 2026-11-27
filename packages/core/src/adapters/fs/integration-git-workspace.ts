@@ -13,6 +13,7 @@ import type {
 import type { GitPublicMetadataLock } from '../../ports/git-public-metadata-lock.js';
 import { createGitPublicMetadataLock } from './git-public-metadata-lock.js';
 import { deriveObservedRepoIdentity } from './repository-inspector.js';
+import { matchesRepositoryIdentity } from './repository-identity.js';
 import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 import { createCommandProcessAdapter } from '../process/command-process.js';
 
@@ -204,11 +205,11 @@ export function createIntegrationGitWorkspace(options: {
     if (sourcePath !== plan.target.canonicalPath) throw new IntegrationGitError('path_changed');
     const snapshot = await sourceSnapshot(input);
     if (snapshot.commonDir !== plan.target.gitCommonDir
-      || (deriveObservedRepoIdentity(snapshot.commonDir) !== plan.target.repoIdentity
+      || (!matchesRepositoryIdentity(deriveObservedRepoIdentity(snapshot.commonDir), plan.target.repoIdentity)
         && deriveRepoIdentity(snapshot.commonDir) !== plan.target.repoIdentity)) {
       throw new IntegrationGitError('repo_identity_changed');
     }
-    if (snapshot.head !== plan.target.baseCommit) throw new IntegrationGitError('target_head_drift');
+    // Source HEAD may advance before integration; merge only the frozen object.
     if (snapshot.status !== '') throw new IntegrationGitError('source_dirty');
     const base = await run(sourcePath, ['cat-file', '-e', `${plan.target.baseCommit}^{commit}`], input, [0, 1]);
     if (base.exitCode !== 0) throw new IntegrationGitError('input_missing');

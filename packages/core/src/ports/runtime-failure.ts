@@ -242,11 +242,18 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
   const hardQuota = httpStatus === 429 || /\b(insufficient_quota|quota_exceeded|quota_blocked|billing_required|payment_required|account_depleted|rate_limit(?:ed)?_?(?:exceeded|blocked)|too_many_requests)\b/.test(`${code} ${text} ${httpHeaderText}`)
     || /(?:x[-_]ratelimit[-_]remaining|ratelimit[-_]remaining)\s*:\s*0\b/.test(httpHeaderText);
   const auth = httpStatus === 401 || /\b(unauthenticated|authentication|invalid_api_key|token_expired|credential_missing|unauthorized)\b/.test(`${code} ${text}`);
-  const configuration = /\b(invalid_request|invalid_config|configuration|unsupported_model|model_not_found|context_length|bad_request)\b/.test(`${code} ${text}`);
+  const configuration = httpStatus === 400
+    || /\b(invalid_request|invalid_config|configuration|unsupported_model|model_not_found|context_length|bad_request)\b/.test(`${code} ${text}`);
   const outputTruncated = /\bresponse incomplete:\s*length\b|\bmodel_output_truncated\b/.test(text);
   const protocol = input.protocolIssue !== null && input.protocolIssue !== undefined
     || /\b(invalid_json|malformed|protocol|schema|runner_missing_terminal|result_watermark|unknown_event)\b/.test(`${code} ${text}`);
-  const connection = /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(`${code} ${text}`);
+  // A provider request timeout is retryable transport failure, not the outer Run deadline.
+  const requestTimeout = (input.errorChain ?? []).some(item => (item.source === 'sdk' || item.source === 'transport')
+    && /^request\s+(?:timed\s+out|timeout)[.!]?$/i.test(item.message?.trim() ?? ''));
+  const fetchFailed = (input.errorChain ?? []).some(item => (item.source === 'sdk' || item.source === 'transport')
+    && /^fetch failed[.!]?$/i.test(item.message?.trim() ?? ''));
+  const connection = requestTimeout || fetchFailed
+    || /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(`${code} ${text}`);
   const server = (typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599)
     || /\b(service_unavailable|server_error|overloaded|upstream_failure|bad_gateway|gateway_timeout)\b/.test(`${code} ${text}`);
   const existing = input.existingRuntimeError;
@@ -270,7 +277,7 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
   }
   if (hardQuota) addSignal(signals, { category: 'quota_blocked', source: httpStatus === null ? 'sdk' : 'http', confidence: 'high', reason: 'quota_blocked', code: 'quota_blocked', rank: 85 });
   if (auth) addSignal(signals, { category: 'authentication', source: httpStatus === null ? 'sdk' : 'http', confidence: 'high', reason: 'authentication_failed', code: 'authentication', rank: 80 });
-  if (configuration) addSignal(signals, { category: 'configuration', source: 'sdk', confidence: 'high', reason: 'configuration_invalid', code: 'configuration', rank: 75 });
+  if (configuration) addSignal(signals, { category: 'configuration', source: httpStatus === 400 ? 'http' : 'sdk', confidence: 'high', reason: 'configuration_invalid', code: 'configuration', rank: 75 });
   if (outputTruncated) addSignal(signals, { category: 'configuration', source: 'sdk', confidence: 'high', reason: 'model_output_truncated', code: 'model_output_truncated', rank: 76 });
   if (protocol) addSignal(signals, { category: 'protocol', source: 'protocol', confidence: 'high', reason: 'protocol_violation', code: 'protocol', rank: 70 });
   if (server) addSignal(signals, { category: 'transient_server', source: 'http', confidence: 'high', reason: 'temporary_server_failure', code: 'transient_server', rank: 60 });

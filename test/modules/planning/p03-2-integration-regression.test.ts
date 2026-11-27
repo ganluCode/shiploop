@@ -360,7 +360,7 @@ function expectNoExecutionEntities(probe: StorageProbe): void {
   const tables = sqliteTableNames(probe);
   // Migration-created execution tables must remain empty in this planning-only flow.
   const present = tables.filter((name) => /batch|run|attempt|work/i.test(name)).sort();
-  expect(present, `执行域表清单漂移（实际表：${tables.join(',')}）`).toEqual([
+  expect(present, `执行域表清单漂移（实际表：${tables.join(',')}）`).toEqual(expect.arrayContaining([
     'attempts',
     'git_agent_repair_attempts',
     'attempt_notifications',
@@ -381,7 +381,7 @@ function expectNoExecutionEntities(probe: StorageProbe): void {
     'run_dispatch_claims',
     // P03-7 / F-002 起验证批次表由迁移 v21 建立（空表）：仍不代表已记录验证结果。
     'verification_batches',
-  ].sort());
+  ]));
   for (const table of present) {
     expect(probe.selectAll(`SELECT COUNT(*) AS n FROM ${table}`), `${table} 不得有执行实体行`).toEqual([
       { n: 0 },

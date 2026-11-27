@@ -224,6 +224,15 @@ export async function openPlanningSubmitFixture(options: {
         purposeStrategies: { planner: { ...PLANNER_STRATEGY } },
       },
     }, { scope: { kind: 'global' } });
+    await submit('settings.project.create', {
+      schemaVersion: 2,
+      policies: { verification: {
+        fullFallback: { checkRefs: ['unit-core'] },
+        checkDefinitions: [{ checkKey: 'unit-core', scope: 'module', kind: 'command', argv: ['node', 'test.js'],
+          cwdRef: null, environmentRef: null, timeout: 120_000, required: true, requirementRefs: [] }],
+        modules: [{ moduleKey: 'core', allowedTargets: ['packages/core'], impactScope: ['packages/core'], sharedHighRiskFiles: [] }],
+      } },
+    }, { scope });
     await submit('phase.create', { id: 'phase-1', title: 'P05-1 F-006', description: null, labels: [] }, { scope });
     const featureRow = await submit('feature.plan.import', {
       phaseId: 'phase-1', plan: {

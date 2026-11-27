@@ -74,6 +74,9 @@ app retention cleanup --data-root <dataRoot> --json                             
   `diskMinFreePercent`（仅 global scope）。存在引用、身份不确定、磁盘观测未知、活动 operation
   的证据一律保守保留；最新一包备份始终保留；清理与备份互斥共享维护占用。清理在快照后
   复核新增引用（`reference_added_after_snapshot` 即保留），磁盘阈值触发不弱化任何保护。
+- `progressLogRetentionDays` 是可选的全局策略，只删除已结束 Batch 的过期 `.log.1`、`.log.2` 及对应 `.gz`。`progressLogCompressionDays` 可提前将已轮转的历史日志压成 `.gz`，同时满足删除条件时优先删除。当前 `.log` 和写入游标继续保留。压缩项的预览按零收益计，清理回执按原文件和压缩文件的实际字节差统计。读取已压缩日志可用 `gzip -dc`。
+- `orphanArtifactRetentionDays` 是可选的全局策略，只回收已知项目内没有制品登记也没有引用的规范正文。清理前按预览重新确认归属、引用和文件身份。引用分析按页续扫，扫描未完成时重新获取评估。数据库变化会使引用扫描重新开始，扫描范围受限会在评估中标记为部分覆盖。
+- `shiploop retention evaluation --json` 返回 `cleanupPreview` 时，可使用 `shiploop retention cleanup --preview-digest <digest> --json` 确认该批候选。过期预览返回 `retention_preview_stale`。同一请求重试时沿用摘要和 `--command-id`。
 - 受管 `backups/operations` 操作日志目录不是备份包：保留清点与磁盘观测均跳过该目录
   （F-016 修复；此前真实数据根上的清理会被误判 `backup_manifest_unreadable` 而全量保守）。
 

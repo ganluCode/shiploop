@@ -14,11 +14,13 @@
  * 5. 失败/失效通过既有 Run outcome 结算原子写入终态，不创建新 Run/Attempt，
  *    不启动 Runtime，不覆盖取消/暂停边界。
  */
+import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import type { ArtifactVerifyReport } from './artifact-verify.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
 import { isStorageError } from '../ports/errors.js';
 import type { ExecutionResumeFactsReader } from '../ports/execution-resume-facts.js';
 import type { ExecutionBatchRecord, RunRecord } from '../ports/execution-store.js';
+import { executionBatchIncludesFeature } from '../ports/execution-store.js';
 import { EXECUTION_RUN_PURPOSE } from '../ports/execution-start.js';
 import { FEATURE_VERIFICATION_OPERATION } from '../ports/feature-verification.js';
 import {
@@ -49,7 +51,7 @@ function stringArray(value: unknown): string[] | null {
   return [...value];
 }
 
-function readScope(run: RunRecord): FinalizationScopeSnapshot | null {
+export function readFinalizationScope(run: RunRecord): FinalizationScopeSnapshot | null {
   const raw = run.inputSnapshot['finalization'];
   if (!isObject(raw) || raw['schemaVersion'] !== 1 || raw['kind'] !== FINALIZATION_ONLY_RUN_KIND) return null;
   const revalidateTasks = raw['revalidateTasks'];
@@ -108,6 +110,10 @@ function readScope(run: RunRecord): FinalizationScopeSnapshot | null {
 }
 
 export interface FinalizationExecutionDeps {
+  readonly evidenceSources?: {
+    task(taskId: string, attemptId: string | null): { runId: string; attemptId: string; executionVersion: number } | null;
+    feature(): { runId: string; attemptId: string; executionVersion: number };
+  };
   readonly facts: ExecutionResumeFactsReader;
   readonly planner: { prepare(request: unknown): Promise<
     | { readonly status: 'eligible'; readonly plan: FinalizationRetryPlan }
@@ -198,8 +204,8 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
     if (!ACTIVE_RUN_STATUSES.has(run.status)) return `run_${run.status}`;
     if (batch.status !== 'queued' && batch.status !== 'running') return `batch_${batch.status}`;
     if (now() >= batch.deadlineAtUtcMs) return 'batch_deadline_exceeded';
-    const runDeadline = run.startedAtUtcMs === null ? null : run.startedAtUtcMs + run.runTimeLimitMs;
-    if (runDeadline !== null && now() >= runDeadline) return 'run_deadline_exceeded';
+    const runDeadline = runDeadlineUtcMs(run, now());
+    if (now() >= runDeadline) return 'run_deadline_exceeded';
     return null;
   }
 
@@ -255,6 +261,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
     kind: 'task' | 'feature',
     expectedKeys: readonly string[],
     evidence: FinalizationVerificationEvidence,
+    expectedTask?: { taskId: string; attemptId: string; executionVersion: number },
   ): Promise<Evaluation> {
     if (evidence.invalidated) return failed(evidence.reason ?? 'source_changed', true);
     if (evidence.status !== 'passed') return failed(`${kind}_verification_${evidence.status}`);
@@ -267,7 +274,9 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
       throw error;
     }
     if (batch.projectId !== projectId || batch.featureId !== featureId
-      || batch.runId !== evidenceRunId || batch.operation !== evidence.operation) {
+      || batch.runId !== evidenceRunId || batch.operation !== evidence.operation
+      || expectedTask !== undefined && (batch.taskId !== expectedTask.taskId || batch.attemptId !== expectedTask.attemptId
+        || batch.executionVersion !== expectedTask.executionVersion)) {
       return failed(`${kind}_verification_identity_mismatch`);
     }
     if (kind === 'feature' ? batch.operation !== FEATURE_VERIFICATION_OPERATION
@@ -323,7 +332,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
         throw error;
       }
       const historical = facts.target as RunRecord;
-      const historicalScope = readScope(historical);
+      const historicalScope = readFinalizationScope(historical);
       if (historicalScope === null) return current;
       if (historicalScope.historicalRunId === current) return null;
       current = historicalScope.historicalRunId;
@@ -351,9 +360,9 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
         throw error;
       }
       const run = fresh.run;
-      const scope = readScope(run);
+      const scope = readFinalizationScope(run);
       if (scope === null) return result('not_finalization_run', run, null, 'not_finalization_run');
-      if (run.featureId !== fresh.batch.featureId || run.batchId !== fresh.batch.id
+      if (!executionBatchIncludesFeature(fresh.batch, run.featureId) || run.batchId !== fresh.batch.id
         || scope.historicalBatchId !== run.batchId || run.purpose !== EXECUTION_RUN_PURPOSE) {
         return result('not_finalization_run', run, null, 'finalization_identity_mismatch');
       }
@@ -392,7 +401,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
         : {};
       const deadlineUtcMs = Math.min(
         fresh.batch.deadlineAtUtcMs,
-        run.startedAtUtcMs === null ? Number.MAX_SAFE_INTEGER : run.startedAtUtcMs + run.runTimeLimitMs,
+        runDeadlineUtcMs(run, now()),
       );
       const revalidatedTaskIds: string[] = [];
       let featureEvidence: FinalizationVerificationEvidence | null = null;
@@ -402,11 +411,15 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
         const current = readFacts(projectId, runId);
         const changed = controlReason(current.run, current.batch);
         if (changed !== null) return result('control_interrupted', current.run, scope, changed);
+        const source = deps.evidenceSources?.task(task.taskId,plan.tasks.find(item=>item.taskId===task.taskId)?.latestAttemptId ?? null);
+        if (deps.evidenceSources && !source) return markRunFailed(run,'task_source_invalid','finalization_task_source_invalid');
+        const taskEvidenceRunId = source?.runId ?? evidenceRunId;
         const input: FinalizationTaskRevalidationInput = {
           projectId,
           featureId: run.featureId,
           finalizationRunId: run.id,
-          historicalRunId: evidenceRunId,
+          historicalRunId: taskEvidenceRunId,
+          ...(source ? {attemptId:source.attemptId} : {}),
           planDigest: scope.planDigest,
           checkPolicyDigest: scope.checkPolicyDigest,
           codeDigest: scope.codeDigest,
@@ -424,7 +437,8 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
         } catch {
           return markRunFailed(run, 'task_verifier_error', 'finalization_task_verifier_error');
         }
-        const evaluation = await evaluateEvidence(projectId, run.featureId, scope, evidenceRunId, 'task', task.checkKeys, evidence);
+        const evaluation = await evaluateEvidence(projectId, run.featureId, scope, taskEvidenceRunId, 'task', task.checkKeys, evidence,
+          source ? {...source,taskId:task.taskId} : undefined);
         if (!evaluation.ok) {
           return evaluation.invalidated
             ? markRunFailed(run, 'task_invalidated', evaluation.reason, 'invalidated')
@@ -434,6 +448,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
       }
 
       if (plan.finalVerification.required) {
+        const featureEvidenceRunId = deps.evidenceSources?.feature().runId ?? evidenceRunId;
         if (signal?.aborted) return result('control_interrupted', run, scope, 'cancelled');
         const current = readFacts(projectId, runId);
         const changed = controlReason(current.run, current.batch);
@@ -445,7 +460,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
           projectId,
           featureId: run.featureId,
           finalizationRunId: run.id,
-          historicalRunId: evidenceRunId,
+          historicalRunId: featureEvidenceRunId,
           planDigest: scope.planDigest,
           checkPolicyDigest: scope.checkPolicyDigest,
           codeDigest: scope.codeDigest,
@@ -462,7 +477,7 @@ export function createFinalizationExecutionService(deps: FinalizationExecutionDe
           return markRunFailed(run, 'feature_verifier_error', 'finalization_feature_verifier_error');
         }
         const evaluation = await evaluateEvidence(
-          projectId, run.featureId, scope, evidenceRunId, 'feature', plan.finalVerification.checkKeys, featureEvidence,
+          projectId, run.featureId, scope, featureEvidenceRunId, 'feature', plan.finalVerification.checkKeys, featureEvidence,
         );
         if (!evaluation.ok) {
           return evaluation.invalidated

@@ -85,6 +85,12 @@ async function openCase(): Promise<void> {
   fixture = await openBindingFixture({
     confirmProjectProfile: true,
     secondTask: true, secondTaskDependsOnFirst: true,
+    verificationPolicy: {
+      checkDefinitions: [{ checkKey: 'local', scope: 'task', kind: 'command',
+        argv: [process.execPath, '--version'], cwdRef: null, environmentRef: null,
+        timeout: 5_000, required: true, requirementRefs: [] }],
+      fullFallback: { checkRefs: ['local'] }, featureChecks: ['local'],
+    },
     deliveryPolicy: {
       commitMode: 'task_and_feature',
       gitIdentity: { name: 'Confirmed User', email: 'confirmed@example.test', confirmed: true },
@@ -161,7 +167,7 @@ const failedObservation = (policyDigest: string) => ({
 /** 调度执行 t-1 到 verifying，再用真实定版失败批次收尾。 */
 async function runAndSettle(failures: Record<string, string>, ordinal: number) {
   const scan = await core!.workExecution.scan();
-  expect(scan.runs).toMatchObject([{ claimed: true }]);
+  expect(scan.runs, JSON.stringify(scan.runs)).toMatchObject([{ claimed: true }]);
   await expect.poll(() => core!.workExecution.activeAttemptIds(), { timeout: 10_000 }).toEqual([]);
   const attempt = verifyingAttempt('t-1');
   const { batchId, policyDigest } = await seedFailedBatch(attempt, ordinal);
@@ -369,6 +375,25 @@ describe('F-016 预算与失败链集成（正式装配入口）', () => {
     expect(['code_attempts_exhausted', 'run_control_blocked']).toContain(runAfterReopen.reason);
     const reopenedScan = await core!.workExecution.scan();
     expect(reopenedScan.runs).toMatchObject([{ claimed: false }]);
+
+    const task = query('SELECT revision, execution_config FROM tasks WHERE id=?', 't-1');
+    const sibling = query('SELECT revision, execution_config, code_attempts_used FROM tasks WHERE id=?', 't-2');
+    const batch = query('SELECT budget_revision, budget_snapshot, attempts_created FROM execution_batches WHERE id=?', batchId);
+    const run = query('SELECT revision, max_attempts_per_run, run_time_limit_ms FROM runs WHERE id=?', fixture!.runId);
+    const revised = await submit('task.strategy.update', {
+      taskId: 't-1', executionConfig: { ...JSON.parse(String(task.execution_config)), maxCodeAttempts: 4 },
+    }, { expectedRevision: task.revision });
+    expect(revised).toMatchObject({ status: 'completed' });
+    expect(query('SELECT revision, execution_config, code_attempts_used FROM tasks WHERE id=?', 't-2')).toEqual(sibling);
+    expect(query('SELECT budget_revision, budget_snapshot, attempts_created FROM execution_batches WHERE id=?', batchId)).toEqual(batch);
+    expect(query('SELECT revision, max_attempts_per_run, run_time_limit_ms FROM runs WHERE id=?', fixture!.runId)).toEqual(run);
+    expect(taskRow('t-1')).toMatchObject({ code_attempts_used: 3, attempt_counter: 3 });
+    const resumed = await submit('execution.resume', { runId: fixture!.runId, batchId: null },
+      { expectedRevision: run.revision });
+    expect(resumed, JSON.stringify(resumed)).toMatchObject({ status: 'completed' });
+    await core!.workExecution.scan();
+    await expect.poll(() => attemptCount('t-1'), { timeout: 15_000 }).toBe(4);
+    expect(attemptCount('t-2')).toBe(0);
   }, 90_000);
 
   it('基础设施错误不误扣代码额度：独立暂停分支，不自动进入代码返工循环', async () => {

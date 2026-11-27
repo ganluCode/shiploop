@@ -9,6 +9,8 @@ import { messageFromRow, manifestFromRow } from './work-recording-store.js';
 import { SESSION_COLUMNS, workSessionRecordFromRow } from './work-session-store.js';
 import { mapManagedWorkspaceRow, mapWorkspaceOperationRow } from './workspace.js';
 import { transactSqliteConsistentRead } from './state-store.js';
+import { WORK_RECORDING_RECOVERY_MAX_MESSAGES, WORK_RECORDING_RECOVERY_MAX_MANIFESTS,
+  WORK_RECORDING_RECOVERY_MAX_ARTIFACTS } from '../../application/work-recording-recovery.js';
 import type { SqliteStorageSession } from './session.js';
 import type { ArtifactRecord } from '../../ports/artifact-store.js';
 import { StorageError } from '../../ports/errors.js';
@@ -27,12 +29,12 @@ interface ArtifactRow {
 
 // Match the recording recovery bound: each event may publish both a content
 // artifact and attachments, plus progress manifests and event chunks.
-const ARTIFACT_LIMIT = 256;
+const ARTIFACT_LIMIT = WORK_RECORDING_RECOVERY_MAX_ARTIFACTS;
 const GIT_OPERATION_LIMIT = 16;
 const WORKSPACE_OPERATION_LIMIT = 16;
-const RECORDING_MESSAGE_LIMIT = 256;
-const RECORDING_MANIFEST_LIMIT = 64;
-const RECORDING_ARTIFACT_LIMIT = 256;
+const RECORDING_MESSAGE_LIMIT = WORK_RECORDING_RECOVERY_MAX_MESSAGES;
+const RECORDING_MANIFEST_LIMIT = WORK_RECORDING_RECOVERY_MAX_MANIFESTS;
+const RECORDING_ARTIFACT_LIMIT = WORK_RECORDING_RECOVERY_MAX_ARTIFACTS;
 
 function artifactFromRow(row: ArtifactRow, operation = 'WorkRecovery.artifacts'): ArtifactRecord {
   if (!['pending', 'ready', 'failed'].includes(row.status)) {
@@ -77,10 +79,15 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
   function loadArtifacts(projectId: string, ids: readonly string[]): ArtifactRecord[] {
     const unique = [...new Set(ids)].slice(0, ARTIFACT_LIMIT);
     if (unique.length === 0) return [];
-    const rows = db.prepare(`SELECT id, project_id, kind, media_type, status, expected_hash, content_hash,
+    const rows: ArtifactRow[] = [];
+    // Keep each SQL statement below SQLite's parameter limit.
+    for (let offset = 0; offset < unique.length; offset += 128) {
+      const page = unique.slice(offset, offset + 128);
+      rows.push(...db.prepare(`SELECT id, project_id, kind, media_type, status, expected_hash, content_hash,
       size_bytes, storage_locator, version, failure_reason, revision, created_at, updated_at
-      FROM artifacts WHERE project_id = ? AND id IN (${unique.map(() => '?').join(',')}) ORDER BY id`)
-      .all(projectId, ...unique) as ArtifactRow[];
+      FROM artifacts WHERE project_id = ? AND id IN (${page.map(() => '?').join(',')}) ORDER BY id`)
+      .all(projectId, ...page) as ArtifactRow[]);
+    }
     return rows.map(row => artifactFromRow(row));
   }
 
@@ -108,9 +115,10 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
     const manifestRows = db.prepare<[string, string], Record<string, string | number | null>>(
       `SELECT * FROM recording_manifests WHERE project_id = ? AND session_id = ? ORDER BY version LIMIT ${RECORDING_MANIFEST_LIMIT + 1}`,
     ).all(projectId, sessionId);
-    const recordingArtifactRows = db.prepare<[string, string], { id: string }>(
-      `SELECT id FROM artifacts WHERE project_id = ? AND storage_locator LIKE ? ORDER BY id LIMIT ${RECORDING_ARTIFACT_LIMIT + 1}`,
-    ).all(projectId, `sessions/${sessionId}/%`);
+    const recordingArtifactRows = db.prepare<[string, string, string], { id: string }>(
+      `SELECT id FROM artifacts WHERE project_id = ? AND storage_locator >= ? AND storage_locator < ?
+        ORDER BY storage_locator, id LIMIT ${RECORDING_ARTIFACT_LIMIT + 1}`,
+    ).all(projectId, `sessions/${sessionId}/`, `sessions/${sessionId}0`);
     const messages = [] as ReturnType<typeof messageFromRow>[];
     for (const row of messageRows.slice(0, RECORDING_MESSAGE_LIMIT)) {
       try { messages.push(messageFromRow(row)); } catch { indexGaps.push('recording_message_index_corrupt'); }
@@ -271,11 +279,13 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         }
         const failedRuntimeRetryEligible = canRecoverFailedRuntime(session, attempt)
           && pendingGitOperations.length === 0 && pendingWorkspace.length === 0 && verificationBatches.length === 0;
+        const failedVerificationRetryEligible = canRecoverFailedVerification(session, attempt)
+          && pendingGitOperations.length === 0 && pendingWorkspace.length === 0;
         if (!failedRuntimeRetryEligible && new Set(refs).size > ARTIFACT_LIMIT) verificationGaps.push('verification_artifact_limit');
         const artifacts = loadArtifacts(source.projectId, failedRuntimeRetryEligible
           ? [attempt.diagnosticRef, sessionRecord?.resultRef].filter((ref): ref is string => typeof ref === 'string') : refs);
         const dispatchLink = dispatch.link(dispatchAttempt(attempt));
-        const alreadyReconciled = pendingGitOperations.length === 0 && run.status === 'paused' && workspace?.status === 'retained'
+        const alreadyReconciled = !failedRuntimeRetryEligible && pendingGitOperations.length === 0 && run.status === 'paused' && workspace?.status === 'retained'
           && resources.leases.length === 0 && dispatchLink.gaps.length === 0
           && (dispatchLink.claim === null || dispatchLink.claim.state === 'released');
         const settledTaskCommitOperationIds = (db.prepare(
@@ -285,7 +295,8 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         return {
           verificationGaps, verificationCodeDigests: verificationBatches.map(batch => batch.codeDigest),
           recoveryFingerprint: workRecoveryFingerprint(session, attempt.id), dispatchGaps: dispatchLink.gaps,
-          attempt, runStatus: run.status, failedRuntimeRetryEligible, workspace, session: sessionRecord, recording,
+          attempt, runStatus: run.status, failedRuntimeRetryEligible, failedVerificationRetryEligible,
+          workspace, session: sessionRecord, recording,
           resources,
           artifacts,
           pendingGitOperations,
@@ -376,10 +387,11 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         if (release.mode === 'stopped') options.resources.releaseRecoveredStoppedInTransaction(resourceIdentity, release.token);
         else if (release.mode === 'unstarted') options.resources.releaseRecoveredUnstartedInTransaction(resourceIdentity);
         else if (options.resources.readForRecovery(resourceIdentity).leases.length > 0) fail('recovered_occupancy_still_held');
-        if (failedRuntime) {
+        if (failedRuntime || (failedVerification && attempt.errorKind === 'code_failure')) {
           const changed = db.prepare(`UPDATE tasks SET status='pending',revision=revision+1,updated_at=?
-            WHERE project_id=? AND id=? AND status='failed' AND execution_version=?`)
-            .run(timestamp, source.projectId, attempt.taskId, attempt.executionVersion);
+            WHERE project_id=? AND id=? AND status=? AND execution_version=?`)
+            .run(timestamp, source.projectId, attempt.taskId,
+              attempt.status === 'cancelled' ? 'cancelled' : 'failed', attempt.executionVersion);
           if (changed.changes !== 1) fail('stale_recovery_identity');
         }
         dispatch.releaseForAttempt(dispatchAttempt(attempt), timestamp);

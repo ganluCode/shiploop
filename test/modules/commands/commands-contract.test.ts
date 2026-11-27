@@ -33,6 +33,7 @@ import {
   PUBLIC_ERROR_CODES,
   PublicError,
   RECEIPT_RESULT_MAX_BYTES,
+  EXECUTION_PREVIEW_RESULT_MAX_BYTES,
   RECEIPT_STATUSES,
   RESULT_REF_PREFIX,
   WIRE_MESSAGE_SCHEMA_VERSION,
@@ -74,6 +75,16 @@ function envelope(overrides: EnvelopeInput = {}): EnvelopeInput {
 function resultRefOf(char: string): string {
   return `${RESULT_REF_PREFIX}${char.repeat(43)}`;
 }
+
+it('resolves the frozen input digest on the Host only for an integration reverification', () => {
+  const payload = { featureId: 'feature-1', runId: UUID_A, batchId: UUID_A, operationId: 'a'.repeat(64) };
+  const command = envelope({ operation: 'git.operation.start', scope: { kind: 'project', projectId: UUID_A },
+    expectedRevision: 3, payload });
+  const resolution = { expectedHead: 'b'.repeat(40), candidateCommit: 'c'.repeat(40), files: [], retryVerification: true };
+  expect(validateCommandEnvelope({ ...command, payload: { ...payload, resolution } }))
+    .toMatchObject({ operation: 'git.operation.start', payload: { ...payload, resolution } });
+  expectPublicError(() => validateCommandEnvelope(command), 'invalid_input', 'payload.inputDigest');
+});
 function expectPublicError(fn: () => unknown, code: string, field?: string): PublicError {
   try {
     fn();
@@ -130,6 +141,7 @@ describe('F-002 冻结版本、能力与命令白名单', () => {
       // P03-5 / F-010：人工丢弃受管工作区能力位（预览+确认共用；与自动清理
       // 授权互不通用）。
       'workspace.discard',
+      'workspace.cleanup',
       'data.backup',
       'data.restore',
       'project.lifecycle.write',
@@ -170,6 +182,7 @@ describe('F-002 冻结版本、能力与命令白名单', () => {
       'baseline.cancel',
       // P03-1 / F-004：Phase 创建（project scope + phase.write）。
       'execution.batch.finalize',
+      'execution.batch.repair.authorize',
       'phase.delivery.approve',
       'phase.create',
       'phase.metadata.update',
@@ -222,6 +235,7 @@ describe('F-002 冻结版本、能力与命令白名单', () => {
       // P03-5 / F-011：人工丢弃预览（project scope + workspace.discard 能力位；
       // 创建类；只读检查与证据发布在事务外，事务内只持久化 completed 回执）。
       'workspace.discard.preview',
+      'workspace.cleanup',
       'project.resource.import',
       'project.resource.enable',
       'project.resource.disable',
@@ -233,6 +247,7 @@ describe('F-002 冻结版本、能力与命令白名单', () => {
       'retention.cleanup.execute',
     ]);
     expect(COMMAND_OPERATION_SPECS).toEqual({
+      'execution.batch.repair.authorize': { scopeKind: 'project', mutation: 'update', capability: 'execution.start' },
       'execution.attempt.cancel': { scopeKind: 'project', mutation: 'create', capability: 'execution.start' },
       'execution.stop.manual': { scopeKind: 'project', mutation: 'update', capability: 'execution.start' },
       'execution.pause': { scopeKind: 'project', mutation: 'update', capability: 'execution.start' },
@@ -287,6 +302,7 @@ describe('F-002 冻结版本、能力与命令白名单', () => {
       'planning.candidate.decide': { scopeKind: 'project', mutation: 'update', capability: 'feature.plan.decide' },
       'workspace.discard': { scopeKind: 'project', mutation: 'create', capability: 'workspace.discard' },
       'workspace.discard.preview': { scopeKind: 'project', mutation: 'create', capability: 'workspace.discard' },
+      'workspace.cleanup': { scopeKind: 'project', mutation: 'create', capability: 'workspace.cleanup' },
       'project.resource.import': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
       'project.resource.enable': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
       'project.resource.disable': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
@@ -892,9 +908,12 @@ describe('F-002 回执形态与不变量', () => {
 
   it('allows bounded Phase preview summaries above the ordinary receipt limit', () => {
     const preview = { ...completedBase, operation: 'execution.preview' as const,
-      scope: { kind: 'project' as const, projectId: UUID_B }, result: { members: 'x'.repeat(32_000) } };
+      scope: { kind: 'project' as const, projectId: UUID_B }, result: { members: 'x'.repeat(96_000) } };
     expect(createCompletedReceipt(preview)).toMatchObject({ status: 'completed', result: preview.result });
-    expect(() => createCompletedReceipt({ ...preview, result: { members: 'x'.repeat(65_536) } })).toThrow(TypeError);
+    const overhead = Buffer.byteLength(JSON.stringify({ members: '' }));
+    const atLimit = { members: 'x'.repeat(EXECUTION_PREVIEW_RESULT_MAX_BYTES - overhead) };
+    expect(createCompletedReceipt({ ...preview, result: atLimit }).result).toEqual(atLimit);
+    expect(() => createCompletedReceipt({ ...preview, result: { members: atLimit.members + 'x' } })).toThrow(TypeError);
   });
 
   it('completed 回执非法摘要/resultRef/时间/scope 不匹配/commandId 均为编程错误', () => {

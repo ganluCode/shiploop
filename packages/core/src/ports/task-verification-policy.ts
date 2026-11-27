@@ -17,7 +17,10 @@ import type { ValidationContext } from './validation.js';
 
 export const TASK_CHECK_TIMEOUT_MIN_MS = 1;
 export const TASK_CHECK_TIMEOUT_MAX_MS = 3_600_000;
-export const TASK_CHECK_DEFINITIONS_MAX_COUNT = 128;
+/** Reference lists bound one execution selection, not the project-wide registry. */
+export const TASK_CHECK_REFERENCES_MAX_COUNT = 128;
+/** @deprecated Compatibility alias for reference-list bounds. */
+export const TASK_CHECK_DEFINITIONS_MAX_COUNT = TASK_CHECK_REFERENCES_MAX_COUNT;
 export const TASK_CHECK_MODULES_MAX_COUNT = 128;
 export const TASK_CHECK_TARGETS_MAX_COUNT = 256;
 export const TASK_CHECK_REQUIREMENT_REFS_MAX_COUNT = 64;
@@ -62,6 +65,8 @@ export interface VerificationFullFallback {
 }
 
 export interface ConfirmedTaskVerificationPolicy {
+  readonly taskChecksByFeature?: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
+  readonly inputPrerequisitesByTask?: Readonly<Record<string, readonly string[]>>;
   readonly phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
   /** Explicit Feature-local checks; never inferred from project fullFallback. */
   readonly featureChecks?: readonly string[];
@@ -73,7 +78,7 @@ export interface ConfirmedTaskVerificationPolicy {
   readonly fullFallback?: VerificationFullFallback;
 }
 
-const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks', 'featureChecksByFeature', 'phaseChecksByPhase'] as const;
+const POLICY_KEYS = ['requireChecksBeforeDone', 'checkDefinitions', 'modules', 'fullFallback', 'featureChecks', 'featureChecksByFeature', 'phaseChecksByPhase', 'inputPrerequisitesByTask', 'taskChecksByFeature'] as const;
 const CHECK_KEYS = [
   'checkKey',
   'scope',
@@ -197,8 +202,8 @@ function requireProjectScopedDefinitions(context: ValidationContext): void {
 
 function validateCheckDefinitions(value: unknown, context: ValidationContext, field: string): CheckDefinition[] {
   requireProjectScopedDefinitions(context);
-  if (!Array.isArray(value) || value.length < 1 || value.length > TASK_CHECK_DEFINITIONS_MAX_COUNT) {
-    throw fieldError(context, field, `必须是 1..${TASK_CHECK_DEFINITIONS_MAX_COUNT} 项定义数组`, value);
+  if (!Array.isArray(value) || value.length < 1) {
+    throw fieldError(context, field, '必须是非空检查定义数组', value);
   }
   const result: CheckDefinition[] = [];
   const seen = new Set<string>();
@@ -305,7 +310,7 @@ function validateFullFallback(
   requireProjectScopedDefinitions(context);
   const object = requirePlainObject(value, context, field);
   rejectUnknownKeys(object, FALLBACK_KEYS, context, field);
-  const checkRefs = validateReferenceList(object.checkRefs, context, `${field}.checkRefs`, TASK_CHECK_DEFINITIONS_MAX_COUNT);
+  const checkRefs = validateReferenceList(object.checkRefs, context, `${field}.checkRefs`, TASK_CHECK_REFERENCES_MAX_COUNT);
   const checkIds = new Set((checks ?? []).map((entry) => entry.checkKey));
   for (const [index, ref] of checkRefs.entries()) {
     if (!checkIds.has(ref)) {
@@ -334,6 +339,8 @@ export function validateConfirmedTaskVerificationPolicy(
   const object = requirePlainObject(value, context, field);
   rejectUnknownKeys(object, POLICY_KEYS, context, field);
   const result: {
+    taskChecksByFeature?: ConfirmedTaskVerificationPolicy['taskChecksByFeature'];
+    inputPrerequisitesByTask?: Readonly<Record<string, readonly string[]>>;
     phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
     featureChecks?: readonly string[];
     featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
@@ -342,6 +349,15 @@ export function validateConfirmedTaskVerificationPolicy(
     modules?: readonly VerificationModuleDefinition[];
     fullFallback?: VerificationFullFallback;
   } = {};
+  if (object.inputPrerequisitesByTask !== undefined) {
+    requireProjectScopedDefinitions(context);
+    const entries = requirePlainObject(object.inputPrerequisitesByTask, context, `${field}.inputPrerequisitesByTask`);
+    result.inputPrerequisitesByTask = Object.fromEntries(Object.entries(entries).map(([taskId, paths]) => {
+      validateReference(taskId, context, `${field}.inputPrerequisitesByTask`);
+      return [taskId, validateStringList(paths, context, `${field}.inputPrerequisitesByTask.${taskId}`,
+        { min: 1, max: TASK_CHECK_TARGETS_MAX_COUNT, path: true })];
+    }));
+  }
   if (object.requireChecksBeforeDone !== undefined) {
     if (typeof object.requireChecksBeforeDone !== 'boolean') {
       throw fieldError(context, `${field}.requireChecksBeforeDone`, '必须是布尔值', object.requireChecksBeforeDone);
@@ -356,7 +372,7 @@ export function validateConfirmedTaskVerificationPolicy(
     : validateModules(object.modules, context, `${field}.modules`);
   if (checks !== undefined) result.checkDefinitions = checks;
   if (object.featureChecks !== undefined) {
-    if (!Array.isArray(object.featureChecks) || object.featureChecks.length < 1 || object.featureChecks.length > TASK_CHECK_DEFINITIONS_MAX_COUNT) {
+    if (!Array.isArray(object.featureChecks) || object.featureChecks.length < 1 || object.featureChecks.length > TASK_CHECK_REFERENCES_MAX_COUNT) {
       throw fieldError(context, `${field}.featureChecks`, 'Feature checks must be a nonempty bounded list');
     }
     const refs = object.featureChecks.map((value, index) => validateCheckKey(value, context, `${field}.featureChecks[${index}]`));
@@ -375,7 +391,7 @@ export function validateConfirmedTaskVerificationPolicy(
     const entries = Object.entries(scopes).map(([id, value]) => {
       validateReference(id, context, `${field}.featureChecksByFeature`);
       const refs = validateStringList(value, context, `${field}.featureChecksByFeature.${id}`,
-        { min: 1, max: TASK_CHECK_DEFINITIONS_MAX_COUNT, path: false });
+        { min: 1, max: TASK_CHECK_REFERENCES_MAX_COUNT, path: false });
       if (refs.some(ref => !checks?.some(check => check.checkKey === ref && check.scope !== 'project'))) {
         throw fieldError(context, `${field}.featureChecksByFeature.${id}`, 'Feature scope must reference confirmed non-project checks');
       }
@@ -389,11 +405,32 @@ export function validateConfirmedTaskVerificationPolicy(
     if(!Object.keys(scopes).length || Object.keys(scopes).length>TASK_CHECK_MODULES_MAX_COUNT) throw fieldError(context,`${field}.phaseChecksByPhase`,'Phase scopes must be a nonempty bounded map');
     result.phaseChecksByPhase=Object.fromEntries(Object.entries(scopes).map(([id,value])=>{
       validateReference(id,context,`${field}.phaseChecksByPhase`);
-      const refs=validateStringList(value,context,`${field}.phaseChecksByPhase.${id}`,{min:1,max:TASK_CHECK_DEFINITIONS_MAX_COUNT,path:false});
+      const refs=validateStringList(value,context,`${field}.phaseChecksByPhase.${id}`,{min:1,max:TASK_CHECK_REFERENCES_MAX_COUNT,path:false});
       if(new Set(refs).size!==refs.length || refs.some(ref=>!checks?.some(check=>check.checkKey===ref && check.scope!=='project' && check.required))) {
         throw fieldError(context,`${field}.phaseChecksByPhase.${id}`,'Phase checks must reference unique required non-project checks');
       }
       return [id,refs];
+    }));
+  }
+  if (object.taskChecksByFeature !== undefined) {
+    requireProjectScopedDefinitions(context);
+    const scopeField = `${field}.taskChecksByFeature`;
+    const scopes = requirePlainObject(object.taskChecksByFeature, context, scopeField);
+    result.taskChecksByFeature = Object.fromEntries(Object.entries(scopes).map(([featureId, raw]) => {
+      validateReference(featureId, context, scopeField);
+      const tasks = requirePlainObject(raw, context, `${scopeField}.${featureId}`);
+      return [featureId, Object.fromEntries(Object.entries(tasks).map(([taskId, value]) => {
+        const taskField = `${scopeField}.${featureId}.${taskId}`;
+        validateReference(taskId, context, taskField);
+        const refs = validateStringList(value, context, taskField, { min: 1, max: TASK_CHECK_REFERENCES_MAX_COUNT, path: false });
+        if (refs.some(ref => !checks?.some(check => check.checkKey === ref && checkAvailableForTask(result, check, featureId, taskId)))) {
+          throw fieldError(context, taskField, 'Task bindings must reference eligible local checks');
+        }
+        if (!refs.some(ref => checks?.some(check => check.checkKey === ref && check.required))) {
+          throw fieldError(context, taskField, 'Task bindings must include a required check');
+        }
+        return [taskId, refs];
+      }))];
     }));
   }
   if (object.fullFallback !== undefined) {
@@ -416,21 +453,42 @@ export function validateConfirmedTaskVerificationPolicy(
 
 /** A configured map is authoritative: never substitute another Feature's checks. */
 export function featureCheckRefs(policy: ConfirmedTaskVerificationPolicy | undefined, featureId?: string): readonly string[] {
-  if (policy?.featureChecksByFeature !== undefined) {
-    return featureId && Object.hasOwn(policy.featureChecksByFeature, featureId)
-      ? policy.featureChecksByFeature[featureId] : [];
+  if (featureId && policy) {
+    const configured = policy.featureChecksByFeature === undefined ? policy.featureChecks ?? []
+      : Object.hasOwn(policy.featureChecksByFeature, featureId) ? policy.featureChecksByFeature[featureId] : [];
+    const bindings = taskCheckBindings(policy, featureId);
+    return bindings === undefined ? configured : [...new Set([...configured, ...Object.values(bindings).flat()])];
   }
-  return policy?.featureChecks ?? [];
+  return policy?.featureChecksByFeature === undefined ? policy?.featureChecks ?? [] : [];
+}
+
+export function taskCheckBindings(policy: ConfirmedTaskVerificationPolicy, featureId: string) {
+  const scopes = policy.taskChecksByFeature;
+  return scopes && Object.hasOwn(scopes, featureId) ? scopes[featureId] : undefined;
+}
+
+export function checkAvailableForTask(policy: ConfirmedTaskVerificationPolicy, check: CheckDefinition, featureId: string, taskId?: string): boolean {
+  if (check.scope === 'project' || check.requirementRefs.length > 0 && (!taskId || !check.requirementRefs.includes(taskId))) return false;
+  if (Object.values(policy.phaseChecksByPhase ?? {}).some(refs => refs.includes(check.checkKey))) return false;
+  const featureScopes = Object.entries(policy.featureChecksByFeature ?? {}).filter(([, refs]) => refs.includes(check.checkKey));
+  return featureScopes.length === 0 || featureScopes.some(([id]) => id === featureId);
 }
 
 export function featureOnlyCheckRefs(policy: ConfirmedTaskVerificationPolicy): ReadonlySet<string> {
   return new Set([...(policy.featureChecks ?? []), ...Object.values(policy.featureChecksByFeature ?? {}).flat(), ...Object.values(policy.phaseChecksByPhase ?? {}).flat()]);
 }
 
-export function localTaskChecks(policy: ConfirmedTaskVerificationPolicy, taskId?: string): readonly CheckDefinition[] {
+export function localTaskChecks(policy: ConfirmedTaskVerificationPolicy, taskId?: string, featureId?: string): readonly CheckDefinition[] {
+  const bindings = featureId ? taskCheckBindings(policy, featureId) : undefined;
+  if (bindings !== undefined) {
+    const refs = taskId && Object.hasOwn(bindings, taskId) ? bindings[taskId] : [];
+    return policy.checkDefinitions?.filter(check => refs.includes(check.checkKey)
+      && checkAvailableForTask(policy, check, featureId!, taskId)) ?? [];
+  }
   const featureChecks = featureOnlyCheckRefs(policy);
   return policy.checkDefinitions?.filter(check => check.scope !== 'project'
     && !(check.scope === 'module' && featureChecks.has(check.checkKey))
+    && (!featureId || checkAvailableForTask(policy, check, featureId, taskId))
     && (!taskId || !check.requirementRefs.length || check.requirementRefs.includes(taskId))) ?? [];
 }
 

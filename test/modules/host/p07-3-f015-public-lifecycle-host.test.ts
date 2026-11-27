@@ -185,7 +185,7 @@ describe('P07-3 F-015 public lifecycle flows (loopback Host)', () => {
         projectRevision: number; previewDigest: string; expiresAtUtcMs: number;
         confirmable: boolean; blockers: readonly string[];
       };
-      expect(page.confirmable).toBe(true);
+      expect(page.confirmable, JSON.stringify(page.blockers)).toBe(true);
       expect(page.blockers).toEqual([]);
 
       // 未归档项目删除确认一致拒绝（active 状态不进入删除；公开错误不折算回执）。
@@ -304,12 +304,17 @@ describe('P07-3 F-015 public lifecycle flows (loopback Host)', () => {
       await f.host.core.stateStore.createGlobalSettings({
         payload: { schemaVersion: 2, policies: { retentionPolicy: { evidenceRetentionDays: 30, backupRetentionDays: 30, maxBackupCount: 3 } } },
       });
-      const cleanup = await f.client.submitRetentionCleanup({});
+      const preview = (await f.client.getRetentionEvaluation()).cleanupPreview;
+      expect(preview).toMatchObject({ digest: expect.stringMatching(/^[a-f0-9]{64}$/), items: 0, bytes: 0 });
+      const stale = await f.client.submitRetentionCleanup({ previewDigest: '0'.repeat(64) });
+      expect(stale).toMatchObject({ status: 'rejected', error: { details: { reason: 'retention_preview_stale' } } });
+      const cleanup = await f.client.submitRetentionCleanup({ previewDigest: preview!.digest });
       expect(cleanup.status).toBe('completed');
       if (cleanup.status !== 'completed') throw new Error('unreachable');
       expect(cleanup.result).toMatchObject({ status: 'completed', itemsDeleted: 0 });
       const cleanupOriginal = await f.client.getReceipt(cleanup.commandId);
-      const cleanupReplay = await f.client.submitRetentionCleanup({ commandId: cleanup.commandId, issuedAt: cleanupOriginal.issuedAt });
+      const cleanupReplay = await f.client.submitRetentionCleanup({ commandId: cleanup.commandId,
+        issuedAt: cleanupOriginal.issuedAt, previewDigest: preview!.digest });
       expect(cleanupReplay.status).toBe('completed');
       if (cleanupReplay.status !== 'completed') throw new Error('unreachable');
       expect(cleanupReplay.replayed).toBe(true);

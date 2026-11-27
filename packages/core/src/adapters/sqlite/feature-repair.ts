@@ -15,6 +15,7 @@ import { observeWithin } from '../../application/execution-supervision.js';
 import { loadBuiltinPromptTemplates } from '../fs/prompt-templates.js';
 import { publishRuntimeDocumentContext } from '../runtime-document-context.js';
 import { integrationRepairReservedTokens } from './integration-repair-budget.js';
+import { WORK_TIMEOUT_MS_MAX } from '../../ports/settings-schema.js';
 
 type RepairPolicy = Extract<ResolvedFeatureAutoFixPolicy, { status: 'ready' }>;
 
@@ -46,8 +47,9 @@ export async function executeFeatureRepair(options: {
       WHERE r.project_id=? AND r.id=?`).get(o.projectId, o.runId) as
       { id: string; status: string; runtime_starts: number; budget_snapshot: string; deadline_at: number } | undefined;
     if (!parent || !['queued', 'running'].includes(parent.status)) throw new Error('feature_repair_parent_inactive');
-    const limits = JSON.parse(parent.budget_snapshot).batch as { maxRuntimeStarts: number; maxTokenTotal?: number; maxCostTotal?: number };
-    if (parent.runtime_starts >= limits.maxRuntimeStarts || parent.deadline_at <= o.now()) throw new Error('feature_repair_parent_budget');
+    const limits = JSON.parse(parent.budget_snapshot).batch as { maxRuntimeStarts: number | null; maxTokenTotal?: number; maxCostTotal?: number };
+    if ((limits.maxRuntimeStarts !== null && parent.runtime_starts >= limits.maxRuntimeStarts)
+      || parent.deadline_at <= o.now()) throw new Error('feature_repair_parent_budget');
     if (limits.maxCostTotal !== undefined) throw new Error('feature_repair_cost_budget_unconfirmed');
     if (limits.maxTokenTotal !== undefined) {
       let used = integrationRepairReservedTokens(o.session, o.projectId, parent.id);
@@ -98,6 +100,7 @@ export async function executeFeatureRepair(options: {
     locale: templates.locale, projectId: o.projectId, featureId: o.featureId, runId: o.runId, ordinal: o.ordinal,
     promptTemplates: templates.provenance(['repair/feature.md', 'runtime/reply-language.md']),
     productionLimits: { maxRequests: o.policy.maxTurns ?? 10000, tokenLimit }, prompt }));
+  const timeoutMs = Math.min(WORK_TIMEOUT_MS_MAX, Math.max(1000, deadline - o.now()));
   const request: RuntimeExecutionRequest = { schemaVersion: 1, projectId: o.projectId, featureId: o.featureId,
     sessionId: `repair-session-${id}`, executionVersion: o.ordinal,
     owner: { principalId: o.ownerId, hostInstanceId: o.hostInstanceId },
@@ -105,7 +108,7 @@ export async function executeFeatureRepair(options: {
     invocationId: `repair-invocation-${id}`, strategy: o.policy.strategy, prompt, inputManifest: manifest,
     cwd: { root: 'managed-work', relativePath: relative(o.dataRoot, o.cwd).split('\\').join('/') },
     permissions: { isolation: 'trusted_project', grants: [] },
-    limits: { timeoutMs: Math.max(1000, deadline - o.now()), toolTimeoutMs: Math.min(600000, Math.max(1000, deadline - o.now())),
+    limits: { timeoutMs, toolTimeoutMs: Math.min(600000, timeoutMs),
       maxEvents: 10000, maxOutputBytes: 8388608 }, recovery: { mode: 'new' } };
   const runtime = o.runtimeFactory({ capabilityCatalog: o.capabilityCatalog, workspaceRoots: { 'managed-work': o.dataRoot },
     publishDocumentContext: (request, content) => publishRuntimeDocumentContext(o.publisher, request, content),
@@ -133,13 +136,34 @@ export async function executeFeatureRepair(options: {
   const service = createRuntimeExecutionService({ configuration: o.capabilityCatalog,
     registry: createStaticRuntimeRegistry(runtime.entries, o.capabilityCatalog) });
   o.assertCurrent();
+  try {
+    // A pure preflight failure cannot have launched the adapter. Persist that
+    // distinction rather than leaving an unstarted reservation uncertain.
+    service.prepare(request);
+  } catch (error) {
+    const value = error as { kind?: unknown; code?: unknown; reason?: unknown; details?: { field?: unknown; reason?: unknown } };
+    const diagnostic = (item: unknown) => typeof item === 'string' && /^[a-zA-Z0-9_.-]{1,160}$/.test(item) ? item : null;
+    const record = await publish('preflight', 'feature-repair-preflight', JSON.stringify({ schemaVersion: 1,
+      projectId: o.projectId, runId: o.runId, ordinal: o.ordinal, invocationId: request.invocationId,
+      stage: 'preflight', adapterStarted: false, reason: diagnostic(value.reason ?? value.details?.reason),
+      field: diagnostic(value.details?.field), code: diagnostic(value.code ?? value.kind) }));
+    o.session.transactWrite('FeatureRepair.preflightFailed', () => {
+      const changed = db.prepare(`UPDATE feature_repair_attempts SET status='failed',stop_confirmed=1,result_ref=?
+        WHERE project_id=? AND run_id=? AND ordinal=? AND status='reserved' AND process_identity IS NULL`)
+        .run(record.artifactId, o.projectId, o.runId, o.ordinal);
+      if (changed.changes !== 1) throw new Error('feature_repair_preflight_changed');
+    });
+    return { stopped: true, repaired: false };
+  }
   const handle = await service.start(request);
   let terminate!: () => void;
   const terminating = new Promise<void>(resolve => { terminate = resolve; });
   const abort = () => { terminate(); void handle.cancel().catch(() => undefined); };
   o.signal.addEventListener('abort', abort, { once: true });
   if (o.signal.aborted) abort();
-  const timer = setTimeout(abort, Math.max(1, deadline - o.now()));
+  // The parent may have no deadline. Use the finite Runtime grant for both
+  // watchdogs; Node turns Infinity or delays above INT32_MAX into a 1 ms timer.
+  const timer = setTimeout(abort, Math.min(timeoutMs, Math.max(1, deadline - o.now())));
   const events: unknown[] = [];
   let bytes = 0;
   const drain = (async () => {

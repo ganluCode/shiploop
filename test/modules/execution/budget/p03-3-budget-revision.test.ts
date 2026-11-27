@@ -22,6 +22,10 @@ import { createCommandService } from '../../../../packages/core/src/application/
 import type { CommandService } from '../../../../packages/core/src/application/command-service.ts';
 import { createExecutionPreviewService } from '../../../../packages/core/src/application/execution-preview.ts';
 import { createExecutionStartService } from '../../../../packages/core/src/application/execution-start.ts';
+import { createExecutionResumeService, evaluateResumeBudget } from '../../../../packages/core/src/application/execution-resume.ts';
+import { createSqliteExecutionResumeFactsReader } from '../../../../packages/core/src/adapters/sqlite/execution-resume.ts';
+import { createSqliteTaskDagStore } from '../../../../packages/core/src/adapters/sqlite/task-dag-store.ts';
+import { createSqliteAttemptAccess } from '../../../../packages/core/src/adapters/sqlite/attempt-store.ts';
 import { createSqliteAtomicCommandStore } from '../../../../packages/core/src/adapters/sqlite/atomic-commands.ts';
 import { createSqliteExecutionAccess } from '../../../../packages/core/src/adapters/sqlite/execution-store.ts';
 import { createSqlitePlanAccess } from '../../../../packages/core/src/adapters/sqlite/plan-store.ts';
@@ -168,6 +172,11 @@ async function openVerticalHarness(options: { readonly taskStrategyGuardsActive?
     capabilityCatalog: box.capabilityCatalog,
     executionPreview: previewPort,
     executionStart: startPort,
+    executionResume: createExecutionResumeService({
+      facts: createSqliteExecutionResumeFactsReader(harness.session, { nowUtcMs }),
+      dag: createSqliteTaskDagStore(harness.session), attempts: createSqliteAttemptAccess(harness.session),
+      permissions: TRUSTED_PROJECT_PERMISSIONS_READER, nowMs: nowUtcMs,
+    }),
     ...(options.taskStrategyGuardsActive === true
       ? {
           taskStrategyEditGuards: {
@@ -310,6 +319,111 @@ async function openVerticalHarness(options: { readonly taskStrategyGuardsActive?
 }
 
 let openVertical: VerticalHarness | undefined;
+it('disables existing Batch count caps through the official budget command', async () => {
+  const h = await withVertical();
+  const batch = { ...VALID_BUDGET.batch, maxRuns: null, maxTotalAttempts: null,
+    maxRuntimeStarts: null, maxNoProgressRuns: null };
+  const read = () => h.db.prepare('SELECT budget_snapshot, budget_revision, attempts_created, runtime_starts, deadline_at FROM execution_batches WHERE id=?').get(h.batchId);
+  const before = read() as Record<string, unknown>;
+  expect(await h.revise({ payload: { batchId: h.batchId, reason: 'Disable count caps',
+    budget: { batch, run: { ...VALID_BUDGET.run, maxAttemptsPerRun: null } } } })).toMatchObject({
+    status: 'completed', result: { budgetRevision: 2 },
+  });
+  const { budget_snapshot, budget_revision, ...counters } = read() as Record<string, unknown>;
+  expect(budget_revision).toBe(2);
+  expect(counters).toEqual({ attempts_created: before.attempts_created,
+    runtime_starts: before.runtime_starts, deadline_at: before.deadline_at });
+  expect(JSON.parse(String(budget_snapshot))).toMatchObject({ batch, run: { maxAttemptsPerRun: null } });
+});
+
+it('switches an existing Run attempt cap off and back on without resetting usage', async () => {
+  const h = await withVertical();
+  const used = VALID_BUDGET.run.maxAttemptsPerRun;
+  h.db.prepare("UPDATE runs SET status='paused', reason='budget_exhausted', attempts_created=? WHERE id=?")
+    .run(used, h.runId);
+  const previousBatch = h.db.prepare('SELECT * FROM execution_batches WHERE id=?').get(h.batchId);
+  const revise = (maxAttemptsPerRun: number | null, expectedRevision: number) => h.revise({
+    expectedRevision,
+    payload: { batchId: h.batchId, runId: h.runId, reason: 'Switch the Run attempt cap',
+      budget: { ...VALID_BUDGET, run: { ...VALID_BUDGET.run, maxAttemptsPerRun } } },
+  });
+  expect(await revise(null, 1)).toMatchObject({ status: 'completed', result: { runRevision: 2 } });
+  const atomic = createSqliteAtomicCommandStore(h.session);
+  expect(atomic.transact('budget-test.resume-gate', tx => evaluateResumeBudget(
+    tx.getExecutionBatch(h.projectId, h.batchId), tx.getExecutionRun(h.projectId, h.runId), NOW))).toBe(true);
+  expect(await revise(used, 2)).toMatchObject({ status: 'rejected' });
+  expect(await revise(used + 1, 2)).toMatchObject({ status: 'completed', result: { runRevision: 3 } });
+  expect(h.db.prepare('SELECT attempts_created, max_attempts_per_run FROM runs WHERE id=?').get(h.runId))
+    .toEqual({ attempts_created: used, max_attempts_per_run: used + 1 });
+  expect(h.db.prepare('SELECT * FROM execution_batches WHERE id=?').get(h.batchId)).toEqual(previousBatch);
+});
+
+it('extends a paused Run with an audited CAS without changing the batch budget', async () => {
+  const h = await withVertical();
+  h.db.prepare("UPDATE runs SET status='paused', reason='budget_exhausted', attempts_created=? WHERE id=?")
+    .run(VALID_BUDGET.run.maxAttemptsPerRun, h.runId);
+  const before = h.db.prepare('SELECT * FROM execution_batches WHERE id=?').get(h.batchId);
+  const atomic = createSqliteAtomicCommandStore(h.session);
+  const canResume = () => atomic.transact('budget-test.resume-gate', tx => evaluateResumeBudget(
+    tx.getExecutionBatch(h.projectId, h.batchId), tx.getExecutionRun(h.projectId, h.runId), NOW));
+  expect(canResume()).toBe(false);
+  const payload = { batchId: h.batchId, runId: h.runId, reason: 'Recover the paused run',
+    budget: { ...VALID_BUDGET, run: { maxAttemptsPerRun: VALID_BUDGET.run.maxAttemptsPerRun + 1,
+      runTimeLimitMs: VALID_BUDGET.run.runTimeLimitMs + 1000 } } };
+  const receipt = await h.revise({ payload });
+  expect(receipt).toMatchObject({ status: 'completed', result: { runId: h.runId, runRevision: 2 } });
+  expect(canResume()).toBe(true);
+  expect(h.db.prepare('SELECT status, attempts_created, max_attempts_per_run, run_time_limit_ms FROM runs WHERE id=?').get(h.runId))
+    .toEqual({ status: 'paused', attempts_created: VALID_BUDGET.run.maxAttemptsPerRun,
+      max_attempts_per_run: payload.budget.run.maxAttemptsPerRun, run_time_limit_ms: payload.budget.run.runTimeLimitMs });
+  expect(await h.revise({ payload })).toMatchObject({ status: 'rejected', error: { details: { reason: 'budget_revision_stale' } } });
+  expect(h.db.prepare('SELECT * FROM execution_batches WHERE id=?').get(h.batchId)).toEqual(before);
+  const resumed = await h.submit(h.owner, { runId: h.runId, batchId: null }, 'execution.resume', {
+    scope: { kind: 'project', projectId: h.projectId }, expectedRevision: 2,
+  });
+  expect(resumed).toMatchObject({ status: 'completed', result: { resumed: true, runIds: [h.runId] } });
+});
+it.each([
+  { reason: 'parent_deadline', expired: true, manual: false, allowed: true },
+  { reason: 'parent_deadline', expired: false, manual: false, allowed: false },
+  { reason: 'category_not_switchable', expired: true, manual: false, allowed: true },
+  { reason: 'category_not_switchable', expired: false, manual: false, allowed: false },
+  { reason: 'category_not_switchable', expired: true, manual: true, allowed: false },
+  { reason: 'user_pause', expired: true, manual: true, allowed: true },
+  { reason: 'user_pause', expired: false, manual: true, allowed: false },
+])('checks eligibility for an explicit Run deadline extension (%j)', async ({ reason, expired, manual, allowed }) => {
+  const h = await withVertical();
+  h.db.prepare("UPDATE runs SET status='running', started_at=? WHERE id=?")
+    .run(NOW - VALID_BUDGET.run.runTimeLimitMs - 120_000, h.runId);
+  h.db.prepare("UPDATE runs SET status='paused', reason=?, updated_at=?, pause_requested_at=? WHERE id=?")
+    .run(reason, NOW - (expired ? 119_000 : 180_000), manual ? NOW : null, h.runId);
+  const receipt = await h.revise({ payload: { batchId: h.batchId, runId: h.runId,
+    reason: 'Extend the Run deadline', budget: { ...VALID_BUDGET,
+      run: { ...VALID_BUDGET.run, runTimeLimitMs: VALID_BUDGET.run.runTimeLimitMs + 60_000 } } } });
+  expect(receipt).toMatchObject(allowed
+    ? { status: 'completed', result: { runId: h.runId, runRevision: 2 } }
+    : { status: 'rejected', error: { details: { reason: 'run_budget_not_revisable' } } });
+});
+it('freezes the Run budget across pause and queue and continues charging the next active segment', async () => {
+  const h = await withVertical();
+  const update = h.db.prepare("UPDATE runs SET status=?, updated_at=? WHERE id=?");
+  h.db.prepare("UPDATE runs SET status='running', started_at=?, updated_at=? WHERE id=?")
+    .run(NOW, NOW, h.runId);
+  update.run('paused', NOW + 600_000, h.runId);
+  const atomic = createSqliteAtomicCommandStore(h.session);
+  const readClock = () => atomic.transact('budget-test.run-clock', tx => tx.getExecutionRun(h.projectId, h.runId));
+  const canResume = (at: number) => atomic.transact('budget-test.resume-clock', tx => evaluateResumeBudget(
+    tx.getExecutionBatch(h.projectId, h.batchId), tx.getExecutionRun(h.projectId, h.runId), at));
+  expect(readClock()).toMatchObject({ startedAtUtcMs: NOW, activeTimeMs: 600_000, activeSinceUtcMs: null });
+  const restartAt = NOW + 1_800_000;
+  update.run('queued', restartAt - 30_000, h.runId);
+  expect(readClock()).toMatchObject({ activeTimeMs: 600_000, activeSinceUtcMs: null });
+  expect(canResume(restartAt)).toBe(true);
+  update.run('running', restartAt, h.runId);
+  expect(readClock()).toMatchObject({ activeTimeMs: 600_000, activeSinceUtcMs: restartAt });
+  update.run('paused', restartAt + 300_000, h.runId);
+  expect(readClock()).toMatchObject({ startedAtUtcMs: NOW, activeTimeMs: 900_000, activeSinceUtcMs: null });
+});
 afterEach(() => {
   openVertical?.close();
   openVertical = undefined;

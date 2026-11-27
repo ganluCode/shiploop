@@ -45,7 +45,7 @@ export function createSqliteGitIntegrationJournal(session: SqliteStorageSession,
       try { return validateIntegrationObservation(JSON.parse(row.observation), operation.intent); }
       catch { throw new StorageError('corrupt', 'GitIntegrationJournal.read', 'Invalid integration observation'); }
     },
-    append(tx, projectId, operationId, expectedRevision, observation) {
+    append(tx, projectId, operationId, expectedRevision, observation, reconciled) {
       active();
       const operation = tx.getGitOperation(projectId, operationId);
       if (operation.status !== 'pending' || operation.revision !== expectedRevision) fail('operation_fenced');
@@ -57,7 +57,9 @@ export function createSqliteGitIntegrationJournal(session: SqliteStorageSession,
           && value.steps.length > previous.steps.length
           && ['merging', 'pending_verification'].includes(value.outcome)
           && value.steps[previous.steps.length]?.parentBefore === previous.workspace?.currentHead;
-        if ((!resolvedConflict && previous.outcome !== 'merging') || value.steps.length < previous.steps.length
+        const resolvedUnknown = reconciled === true && previous.outcome === 'unknown'
+          && ['merging', 'pending_verification'].includes(value.outcome);
+        if ((!resolvedConflict && !resolvedUnknown && previous.outcome !== 'merging') || value.steps.length < previous.steps.length
           || !isDeepStrictEqual(previous.steps, value.steps.slice(0, previous.steps.length))) fail('observation_conflict');
       }
       const row = db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM git_integration_observations WHERE project_id = ? AND operation_id = ?')

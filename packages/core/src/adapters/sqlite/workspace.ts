@@ -151,7 +151,9 @@ export function createSqliteWorkspaceAccess(session: SqliteStorageSession, optio
     const occupied = options.resources.read(input.identity);
     if ((!trustedFinalization(input.kind) || occupied.leases.length !== 0)
       && !occupied.leases.some(lease => lease.resourceKind === 'workspace' && lease.resourceKey === resourceKey)) fail('ownership', 'workspace path does not match held resource');
-    if (input.kind === 'retain' && db.prepare('SELECT id FROM workspace_leases WHERE owner_id <> ? LIMIT 1').get(input.identity.attemptId)) fail('conflict', 'another execution occupies work resources');
+    if (input.kind === 'retain' && db.prepare("SELECT id FROM workspace_leases WHERE resource_kind='workspace' AND resource_key=? AND owner_id<>? AND state IN ('held','quarantined') LIMIT 1")
+      .get(`workspace:${createHash('sha256').update(JSON.stringify([input.baseline.repoIdentity, input.baseline.canonicalPath])).digest('hex')}`,
+        input.identity.attemptId)) fail('conflict', 'another execution occupies work resources');
     const existing = db.prepare(`SELECT ${WORKSPACE_COLUMNS} FROM managed_workspaces WHERE project_id = ? AND feature_id = ?`).get(input.identity.projectId, input.featureId) as WorkspaceRow | undefined;
     if (existing && input.kind === 'prepare' && input.expectedWorkspaceRevision === null) fail('conflict', 'Feature already has a managed workspace');
     if (existing && input.kind === 'prepare' && !['ready', 'retained', 'quarantined'].includes(String(existing.status))) fail('conflict', 'workspace cannot be prepared again');

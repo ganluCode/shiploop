@@ -24,11 +24,65 @@ import { createSqliteNotificationDeliveryStore } from '../../../packages/core/sr
 import { migrateSqliteStorage } from '../../../packages/core/src/adapters/sqlite/migrator.ts';
 import { openSqliteStorageSession, type SqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
 import { createMaintenanceWriteGate } from '../../../packages/core/src/ports/data-maintenance.ts';
-import { isStorageError } from '../../../packages/core/src/ports/errors.ts';
+import { isStorageError, StorageError } from '../../../packages/core/src/ports/errors.ts';
 import type { NotificationChannel } from '../../../packages/core/src/ports/notification-delivery.ts';
 import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
 
 const NOW = 1_900_800_000_000;
+
+it('exposes a blocked notification stage and clears its current error after recovery', async () => {
+  const f = await openRuntimeFixture('shiploop-notification-health-');
+  let unavailable = true;
+  let clock = NOW;
+  const projection = createNotificationProjectionService({ store: f.store });
+  const runtime = createNotificationRuntime({
+    projection: { ...projection, runProjectionRound() {
+      if (unavailable) throw new StorageError('corrupt', 'Notification.project', 'private raw error',
+        { details: { reason: 'event_mapping_failed', sequence: 23 } });
+      return projection.runProjectionRound();
+    } },
+    delivery: createNotificationDeliveryService({ store: f.store }), nowUtcMs: () => clock,
+  });
+  try {
+    await runtime.runOnce();
+    await runtime.runOnce();
+    expect(runtime.state()).toMatchObject({ health: 'degraded', consecutiveFailures: 2,
+      lastFailureStage: 'projection', blockedSequence: 23, lastSuccessfulRoundAtUtcMs: null });
+    expect(JSON.stringify(runtime.state())).not.toContain('private raw error');
+    unavailable = false; clock += 1000;
+    await runtime.runOnce();
+    expect(runtime.state()).toMatchObject({ health: 'healthy', consecutiveFailures: 0,
+      lastFailureStage: null, blockedSequence: null, lastSuccessfulRoundAtUtcMs: clock, lastError: null });
+  } finally { runtime.close(); f.close(); f.sandbox.cleanup(); }
+});
+
+it('keeps delivery degraded during retry backoff and clears it after a successful send', async () => {
+  const f = await openRuntimeFixture('shiploop-notification-delivery-health-');
+  let clock = NOW;
+  let unavailable = true;
+  const store = createSqliteNotificationDeliveryStore({ session: f.session, nowUtcMs: () => clock });
+  const channel: NotificationChannel = { channelId: 'local-results', async send() {
+    if (unavailable) throw new Error('private channel error');
+    return {};
+  } };
+  const runtime = createNotificationRuntime({ projection: createNotificationProjectionService({ store }),
+    delivery: createNotificationDeliveryService({ store, channels: [channel] }), nowUtcMs: () => clock });
+  try {
+    const projectId = projectUuid(19);
+    seedProject(f.session.database, projectId);
+    seedTerminalEvent(f.session.database, { id: randomUUID(), sequence: 1, projectId, payload: terminalPayload() });
+    expect(await runtime.runOnce()).toMatchObject({ deliveriesClaimed: 1 });
+    expect(runtime.state()).toMatchObject({ health: 'degraded', consecutiveFailures: 1,
+      lastFailureStage: 'delivery', lastSuccessfulRoundAtUtcMs: null, lastError: { reason: 'channel_failed' } });
+    expect(await runtime.runOnce()).toMatchObject({ deliveriesClaimed: 0 });
+    expect(runtime.state()).toMatchObject({ health: 'degraded', consecutiveFailures: 1 });
+    unavailable = false;
+    clock += 3_600_000;
+    expect(await runtime.runOnce()).toMatchObject({ deliveriesClaimed: 1 });
+    expect(runtime.state()).toMatchObject({ health: 'healthy', consecutiveFailures: 0,
+      lastSuccessfulRoundAtUtcMs: clock, lastError: null });
+  } finally { runtime.close(); f.close(); f.sandbox.cleanup(); }
+});
 /** 项目 ID 必须是 UUID v4（mapStateEvent 公开契约校验 event.projectId）。 */
 function projectUuid(index: number): string {
   const suffix = String(index).padStart(12, '0');

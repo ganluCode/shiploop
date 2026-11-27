@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { PiSubmissionToolDefinition } from './pi-adapter.js';
 import { getRuntimePromptTemplates } from './prompt-templates.js';
 
-export async function productionFilePath(cwd: string, value: unknown, createParents: boolean): Promise<string> {
+export async function productionFilePath(cwd: string, value: unknown, createParents: boolean, allowReadHardlinks = false): Promise<string> {
   if (typeof value !== 'string' || !value || isAbsolute(value) || value.includes('\0')
     || value.split(/[\\/]/).some(part => part === '..' || part === '.git')) throw new Error('file_path_rejected');
   const target = resolve(cwd, value), rel = relative(cwd, target);
@@ -23,11 +23,25 @@ export async function productionFilePath(cwd: string, value: unknown, createPare
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)) throw new Error('file_path_rejected');
+  if (stat && (!stat.isFile() || stat.isSymbolicLink() || (!allowReadHardlinks && stat.nlink !== 1))) throw new Error('file_path_rejected');
   return target;
 }
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+// Resolve dependency links for reads only; the canonical target must stay inside the worktree.
+async function productionReadPath(cwd: string, value: string, directory = false): Promise<string> {
+  if (typeof value !== 'string' || !value || isAbsolute(value) || value.includes('\0')
+    || value.split(/[\\/]/).some(part => part === '..' || part === '.git')) throw new Error('file_path_rejected');
+  if (!value.split('/').includes('node_modules')) {
+    return productionFilePath(cwd, directory ? `${value}/.shiploop-list-placeholder` : value, false);
+  }
+  const root = await realpath(cwd);
+  const target = await realpath(resolve(root, value));
+  const rel = relative(root, target);
+  if (!rel || rel.startsWith('../') || isAbsolute(rel) || rel.split('/').includes('.git')) throw new Error('file_path_rejected');
+  return productionFilePath(root, directory ? `${rel}/.shiploop-list-placeholder` : rel, false, true);
+}
 
 /** Reads only AGENTS.md files applicable to an explicit target, bounded by the worktree root. */
 export async function loadProductionInstructions(cwd: string, target = '.') {
@@ -56,9 +70,9 @@ export async function loadProductionInstructions(cwd: string, target = '.') {
   return records;
 }
 
-/** GitAgent gets file operations only, with no live instruction discovery or command capability. */
+/** GitAgent reads applicable workspace instructions; writes remain restricted to exact authorized paths. */
 export function createProductionGitAgentTools(options: Parameters<typeof createProductionFileTools>[0] & { writablePaths: readonly string[] }): PiSubmissionToolDefinition[] {
-  return createProductionFileTools(options).filter(tool => tool.name !== 'read_project_instructions');
+  return createProductionFileTools(options);
 }
 
 export function createProductionFileTools(options: { cwd: string; deadline: number; signal?: AbortSignal; promptTemplates?: import('shiploop-core').PromptTemplateCatalog; writablePaths?: readonly string[] }): PiSubmissionToolDefinition[] {
@@ -74,29 +88,36 @@ export function createProductionFileTools(options: { cwd: string; deadline: numb
       const check = () => { if (options.signal?.aborted || toolSignal?.aborted || Date.now() >= options.deadline) throw new Error('tool_cancelled'); };
       check();
       const p = params as { path: string; content?: string; oldText?: string; newText?: string; expectedHash?: string };
-      if (name === 'read_project_instructions') return { content: [{ type: 'text', text: JSON.stringify(await loadProductionInstructions(options.cwd, p.path)) }], details: {} };
+      if (name === 'read_project_instructions') {
+        if (options.writablePaths && !options.writablePaths.includes(p.path)) throw new Error('git_agent_path_not_authorized');
+        return { content: [{ type: 'text', text: JSON.stringify(await loadProductionInstructions(options.cwd, p.path)) }], details: {} };
+      }
       if (name === 'list_files') {
         const placeholder = p.path === '.' ? join(options.cwd, '.shiploop-list-placeholder')
-          : await productionFilePath(options.cwd, `${p.path}/.shiploop-list-placeholder`, false);
+          : await productionReadPath(options.cwd, p.path, true);
         const entries = await readdir(dirname(placeholder), { withFileTypes: true });
         return { content: [{ type: 'text', text: entries.filter(e => e.name !== '.git').sort((a, b) => a.name.localeCompare(b.name))
           .slice(0, 200).map(e => e.name + (e.isDirectory() ? '/' : '')).join('\n') }], details: {} };
       }
       const writing = name === 'write_file' || name === 'edit_file';
       if (writing && options.writablePaths && !options.writablePaths.includes(p.path)) throw new Error('git_agent_path_not_authorized');
-      const target = await productionFilePath(options.cwd, p.path, name === 'write_file');
+      const target = writing ? await productionFilePath(options.cwd, p.path, name === 'write_file')
+        : await productionReadPath(options.cwd, p.path);
       const file = await open(target, (writing ? constants.O_RDWR : constants.O_RDONLY)
         | (name === 'write_file' ? constants.O_CREAT : 0) | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o644);
       try {
         const stat = await file.stat();
-        if (!stat.isFile() || stat.nlink !== 1) throw new Error('file_path_rejected');
+        if (!stat.isFile() || (writing && stat.nlink !== 1)) throw new Error('file_path_rejected');
         if (stat.size > (writing ? 1048576 : 262144)) throw new Error('file_size_limit');
         const before = await file.readFile();
         let content: string;
-        if (name === 'read_file') return { content: [{ type: 'text', text: new TextDecoder('utf8', { fatal: true }).decode(before) }], details: { sha256: hash(before) } };
+        if (name === 'read_file') return { content: [
+          { type: 'text', text: new TextDecoder('utf8', { fatal: true }).decode(before) },
+          { type: 'text', text: JSON.stringify({ sha256: hash(before) }) },
+        ], details: { sha256: hash(before) } };
         if (name === 'edit_file') {
           if (typeof p.oldText !== 'string' || !p.oldText || typeof p.newText !== 'string') throw new Error('edit_invalid');
-          if (p.expectedHash !== undefined && p.expectedHash !== hash(before)) throw new Error('edit_content_changed');
+          if (p.expectedHash !== undefined && p.expectedHash !== '' && p.expectedHash !== hash(before)) throw new Error('edit_content_changed');
           const text = new TextDecoder('utf8', { fatal: true }).decode(before);
           const index = text.indexOf(p.oldText);
           if (index < 0) throw new Error('edit_match_missing');

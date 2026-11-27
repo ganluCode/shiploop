@@ -14,6 +14,7 @@
  *
  * 本模块不创建 Attempt/Run/Session，不启动 Runtime，不 push/PR，不 reset 代码。
  */
+import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import type { AtomicCommandStore, CommandTransaction } from '../ports/atomic-commands.js';
 import type { AttemptStore } from '../ports/attempt-store.js';
 import {
@@ -22,6 +23,7 @@ import {
 } from '../ports/execution-budget.js';
 import type { ExecutionResumeFactsReader } from '../ports/execution-resume-facts.js';
 import type { ExecutionBatchRecord, RunRecord } from '../ports/execution-store.js';
+import { executionBatchIncludesFeature } from '../ports/execution-store.js';
 import { EXECUTION_RUN_PURPOSE } from '../ports/execution-start.js';
 import {
   FINALIZATION_COMPLETION_OPERATION,
@@ -127,8 +129,8 @@ function controlReason(run: RunRecord, batch: ExecutionBatchRecord, nowMs: numbe
   if (!ACTIVE_RUN_STATUSES.has(run.status)) return `run_${run.status}`;
   if (batch.status !== 'queued' && batch.status !== 'running') return `batch_${batch.status}`;
   if (nowMs >= batch.deadlineAtUtcMs) return 'batch_deadline_exceeded';
-  const runDeadline = run.startedAtUtcMs === null ? null : run.startedAtUtcMs + run.runTimeLimitMs;
-  if (runDeadline !== null && nowMs >= runDeadline) return 'run_deadline_exceeded';
+  const runDeadline = runDeadlineUtcMs(run, nowMs);
+  if (nowMs >= runDeadline) return 'run_deadline_exceeded';
   return null;
 }
 
@@ -181,6 +183,7 @@ export interface FinalizationCompletionDeps {
   };
   readonly atomic: Pick<AtomicCommandStore, 'transact'>;
   readonly delivery: FinalizationDeliveryPort;
+  readonly confirmDelivery?: (operationId: string, assertCurrent: () => void) => Promise<void>;
   readonly attempts: Pick<AttemptStore, 'getAttempt'>;
   /** 可信交付政策/身份读取；缺失时提交轴不可用（返回 commit_failed）。 */
   readonly readDeliveryConfig?: (projectId: string, featureId: string) => FinalizationDeliveryConfig | null;
@@ -393,6 +396,14 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
     featureBefore: FeatureRecord,
     assertCurrent?: () => void,
   ): Promise<FinalizationCompletionResult> {
+    if (operation !== null && deps.confirmDelivery !== undefined) {
+      try {
+        assertCurrent?.();
+        await deps.confirmDelivery(operation.operationId, () => assertCurrent?.());
+      } catch (error) {
+        return failCommit(run, plan, operation, errorReason(error), 'pending', featureBefore, 'reconcile_required', assertCurrent);
+      }
+    }
     const settled = settle(run, run.featureId, 'completed', 'succeeded', 'feature_finalized', operation?.operationId ?? null, assertCurrent);
     if (!settled.ok) {
       return result('control_interrupted', run, featureBefore, settled.reason,
@@ -414,8 +425,9 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
     deliveryStatus: 'failed' | 'pending',
     featureBefore: FeatureRecord,
     status: FinalizationCompletionStatus = 'commit_failed',
+    assertCurrent?: () => void,
   ): Promise<FinalizationCompletionResult> {
-    const settled = settle(run, run.featureId, 'partial', deliveryStatus, reason, operation?.operationId ?? null);
+    const settled = settle(run, run.featureId, 'partial', deliveryStatus, reason, operation?.operationId ?? null, assertCurrent);
     if (!settled.ok) {
       return result('control_interrupted', run, featureBefore, settled.reason,
         { missingSteps: ['commit'], approval: approvalAxis(plan), commit: commitAxis(plan, operation, false) });
@@ -452,7 +464,7 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
       const scope = readScope(run);
       const featureBefore = readFeature(projectId, run.featureId);
       if (scope === null) return result('not_finalization_run', run, featureBefore, 'not_finalization_run');
-      if (run.featureId !== fresh.batch.featureId || run.batchId !== fresh.batch.id
+      if (!executionBatchIncludesFeature(fresh.batch, run.featureId) || run.batchId !== fresh.batch.id
         || scope.historicalBatchId !== run.batchId || run.purpose !== EXECUTION_RUN_PURPOSE) {
         return result('not_finalization_run', run, featureBefore, 'finalization_identity_mismatch');
       }

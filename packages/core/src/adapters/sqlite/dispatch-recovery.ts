@@ -108,8 +108,46 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
     if (slot?.state === 'released' && claim?.state !== 'released') gaps.push('dispatch_slot_not_retained');
     return { claim, gaps };
   }
+  function releaseSettledCodeFailure(attempt: Attempt, timestamp: number): boolean {
+    assertWrite();
+    const result = link(attempt);
+    if (!result.claim || result.claim.state === 'released' || result.gaps.length > 0) return false;
+    const stopped = db.prepare(`SELECT w.id FROM attempts a
+      JOIN runs r ON r.project_id=a.project_id AND r.id=a.run_id
+      JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
+      JOIN sessions s ON s.project_id=a.project_id AND s.attempt_id=a.id
+      JOIN managed_workspaces w ON w.project_id=a.project_id AND w.feature_id=a.feature_id
+      WHERE a.project_id=? AND a.id=? AND a.status='failed' AND a.ended_at IS NOT NULL
+        AND a.error_kind='code_failure' AND a.execution_stage='verification'
+        AND r.status='paused' AND r.reason='code_attempts_exhausted' AND r.pause_requested_at IS NULL
+        AND t.status='failed' AND t.execution_version=a.execution_version
+        AND s.status='stopped' AND s.stopped_at IS NOT NULL AND s.result_ref=a.diagnostic_ref
+        AND s.recording_watermark IS NOT NULL AND (s.recording_gaps IS NULL OR s.recording_gaps='[]')
+        AND w.status='ready'
+        AND NOT EXISTS (SELECT 1 FROM attempts n WHERE n.project_id=a.project_id AND n.feature_id=a.feature_id
+          AND n.id<>a.id AND (n.status IN ('preparing','executing','verifying')
+            OR (n.task_id=a.task_id AND n.execution_version>=a.execution_version)))
+        AND NOT EXISTS (SELECT 1 FROM workspace_leases l JOIN attempts n ON n.id=l.owner_id
+          WHERE n.project_id=a.project_id AND n.feature_id=a.feature_id)
+        AND NOT EXISTS (SELECT 1 FROM run_dispatch_claims c
+          WHERE c.project_id=a.project_id AND c.feature_id=a.feature_id AND c.id<>? AND c.state IN ${active})
+        AND NOT EXISTS (SELECT 1 FROM verification_batches b
+          WHERE b.project_id=a.project_id AND b.feature_id=a.feature_id AND b.status='running')
+        AND NOT EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id=a.project_id AND g.feature_id=a.feature_id
+          AND (g.status IN ('pending','unknown') OR g.delivery_status='pending'))
+        AND NOT EXISTS (SELECT 1 FROM workspace_operations o WHERE o.workspace_id=w.id AND o.status='pending')`)
+      .get(attempt.project_id, attempt.id, result.claim.id) as { id: string } | undefined;
+    if (!stopped) return false;
+    const writer = readCurrentWorkspaceWriter(session, attempt.project_id, stopped.id);
+    if (!writer || writer.attempt_id !== attempt.id || writer.run_id !== attempt.run_id
+      || writer.owner_id !== attempt.owner_id || writer.host_instance_id !== attempt.host_instance_id
+      || writer.execution_version !== attempt.execution_version) return false;
+    release(result.claim, timestamp, 'settled_code_failure');
+    return true;
+  }
   return {
     link,
+    releaseSettledCodeFailure,
     resumeBlocked(runId: string, timestamp: number): boolean {
       const current = claims(runId).find(row => row.state !== 'released');
       const occupied = db.prepare<[string], Slot>(`SELECT * FROM execution_slot_claims WHERE run_id = ? AND state IN ${active} LIMIT 1`).get(runId);
@@ -135,6 +173,33 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
       for (const claim of rows.slice(0, LIMIT)) {
         const attempts = db.prepare<[string], Attempt>(`SELECT * FROM attempts WHERE run_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ${LIMIT + 1}`).all(claim.run_id);
         if (attempts.length === 0) {
+          // Integration GitAgent writers have their own immutable Attempt and process census.
+          const repair = db.prepare(`SELECT a.stopped_at,a.output,a.runtime_request,a.process_identity,p.stopped,json_extract(a.request,'$.source.failureKind') AS failure_kind FROM integration_repair_attempts a
+            JOIN integration_execution_claims c ON c.project_id=a.project_id AND c.operation_id=a.operation_id
+            LEFT JOIN integration_processes p ON p.project_id=a.project_id AND p.operation_id=a.operation_id
+              AND p.process_identity=a.process_identity
+            WHERE a.project_id=? AND a.run_id=? AND a.owner_id=? AND a.host_instance_id=?
+              AND c.owner_id=a.owner_id AND c.admission='owned'
+              AND json_extract(a.request,'$.featureId')=?
+              AND json_extract(a.dispatch,'$.claimId')=? AND json_extract(a.dispatch,'$.claimVersion')=?
+              AND EXISTS(SELECT 1 FROM execution_slot_claims s WHERE s.id=json_extract(a.dispatch,'$.slotId')
+                AND s.project_id=a.project_id AND s.run_id=a.run_id AND s.claim_id=? AND s.claim_version=?
+                AND s.owner_id=a.owner_id AND s.host_instance_id=a.host_instance_id AND s.feature_id=?)`)
+            .get(claim.project_id,claim.run_id,claim.owner_id,claim.host_instance_id,claim.feature_id,
+              claim.id,claim.claim_version,claim.id,claim.claim_version,claim.feature_id) as
+              { stopped_at: number | null; output: string | null; runtime_request: string | null; process_identity: string | null;
+                stopped: number | null; failure_kind: string } | undefined;
+          if (repair) {
+            // No launch is legal before binding; retain this admission for the repair consumer.
+            if (repair.runtime_request === null && repair.process_identity === null && repair.output === null
+              && repair.stopped_at === null && claim.state === 'held') continue;
+            const status = repair.output === null ? null : JSON.parse(repair.output).status;
+            if (repair.stopped_at !== null && repair.stopped === 1 && (status === 'failed'
+              || status === 'no_change' && repair.failure_kind === 'conflict')) release(claim, timestamp, 'integration_repair_stopped');
+            else if (repair.stopped_at !== null && repair.stopped === 1 && status === 'modified') continue;
+            else blocked = true;
+            continue;
+          }
           // No Attempt means no trusted launch could have occurred. Reject contradictory durable facts.
           const invalidSlot = slots(claim.id).some(slot => slot.project_id !== claim.project_id
             || slot.run_id !== claim.run_id || slot.feature_id !== claim.feature_id || slot.claim_version !== claim.claim_version
@@ -175,6 +240,7 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
         }
         // The latest Attempt in this generation owns the recovery decision. Also census any retained older groups.
         const target = related[0]!;
+        if (releaseSettledCodeFailure(target, timestamp)) continue;
         const result = link(target);
         const workspace = db.prepare('SELECT id FROM managed_workspaces WHERE project_id=? AND feature_id=?')
           .get(target.project_id, target.feature_id) as { id: string } | undefined;
@@ -186,8 +252,14 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
           JOIN sessions s ON s.attempt_id = a.id
           JOIN managed_workspaces w ON w.project_id = a.project_id AND w.feature_id = a.feature_id
           WHERE a.id = ? AND a.status IN ('succeeded', 'failed', 'cancelled')
-            AND s.status = 'stopped' AND s.recording_watermark IS NOT NULL
-            AND (s.recording_gaps IS NULL OR s.recording_gaps = '[]')
+            AND s.status = 'stopped'
+            AND ((s.recording_watermark IS NOT NULL AND (s.recording_gaps IS NULL OR s.recording_gaps = '[]'))
+              OR EXISTS (SELECT 1 FROM execution_stop_operations stop JOIN runs r ON r.id=a.run_id
+                WHERE stop.project_id=a.project_id AND stop.batch_id=r.batch_id
+                  AND stop.status='stopped' AND stop.stop_confirmed=1 AND stop.evidence_ref IS NOT NULL
+                  AND ((stop.target_kind='run' AND stop.target_id=a.run_id)
+                    OR stop.target_kind='batch'
+                    OR (stop.target_kind='feature' AND stop.target_id=a.feature_id))))
             AND (w.status = 'retained' OR (w.status = 'ready' AND a.status = 'succeeded'
               AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.status='passed' AND t.execution_version=a.execution_version)
               AND EXISTS (SELECT 1 FROM attempt_notifications n WHERE n.attempt_id=a.id
@@ -228,7 +300,7 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
       }
       release(result.claim, timestamp);
     },
-    releaseForRun(runId: string, timestamp: number) {
+    releaseForRun(runId: string, timestamp: number, reason = 'planning_cancelled') {
       assertWrite();
       const currentAttempts = db.prepare<[string], { status: string }>(
         'SELECT status FROM attempts WHERE run_id = ? ORDER BY created_at, rowid',
@@ -240,7 +312,7 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
         'SELECT id FROM workspace_leases WHERE owner_id IN (SELECT id FROM attempts WHERE run_id = ?) LIMIT 1',
       ).get(runId)) recoveryConflict('dispatch_occupancy_unresolved');
       for (const claim of claims(runId)) {
-        if (claim.state !== 'released') release(claim, timestamp, 'planning_cancelled');
+        if (claim.state !== 'released') release(claim, timestamp, reason);
       }
     },
   };

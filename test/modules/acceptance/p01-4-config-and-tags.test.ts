@@ -284,7 +284,7 @@ describe('F-006 当前配置检查组（P01-FR2-CONFIG）', () => {
 
         // —— 普通脱敏导出：引用原样保留、无执行就绪标记、无合成秘密 ——
         const exported = await app.configurationService.exportSettings(projectIdRef.id);
-        expect(exported.exportFormatVersion).toBe(1);
+        expect(exported.exportFormatVersion).toBe(2);
         expect(exported.scope).toBe('project');
         expect(exported.projectId).toBe(projectIdRef.id);
         expect(exported.current.revision).toBe(1);
@@ -362,7 +362,7 @@ describe('F-006 当前配置检查组（P01-FR2-CONFIG）', () => {
         });
         expect(globalAfter.schemaVersion).toBe(2);
         expect(globalAfter.revision).toBe(1);
-        expect(globalAfter.payload).toEqual(GLOBAL_PAYLOAD);
+        expect(globalAfter.payload).toEqual({ ...GLOBAL_PAYLOAD, locale: 'en-US' });
 
         const projectAfter = await reopened.configurationService.getCurrentSettings({
           kind: 'project',
@@ -676,6 +676,12 @@ describe('F-006 当前配置检查组（P01-FR2-CONFIG）', () => {
       expect(tables).toEqual(
         [
           'artifacts',
+          'batch_delivery_processes', 'batch_delivery_repair_authorizations', 'batch_repair_events',
+          'entity_display_codes', 'feature_document_sources', 'feature_repair_attempts', 'git_pushes',
+          'integration_execution_claims', 'integration_processes', 'integration_repair_attempts',
+          'integration_repair_authorizations', 'integration_repair_candidate_holds',
+          'integration_repair_contexts', 'integration_repair_verifications', 'integration_reverification_attempts',
+          'managed_document_sources', 'run_execution_baselines', 'verification_policy_snapshots',
           // P02-2 / F-006：幂等命令回执表（迁移 v3）。
           'command_receipts',
           'global_settings',

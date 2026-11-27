@@ -268,6 +268,12 @@ export function createSqliteAtomicCommandStore(
           listTaskApprovalItems: guarded(plan.listTaskApprovalItemsInTransaction),
           decideTaskApprovalItem: guarded(plan.decideTaskApprovalItemInTransaction),
           updateTaskStrategy: guarded(plan.updateTaskStrategyInTransaction),
+          requeueCancelledExecutionTasks: guarded((projectId: string, featureId: string, taskIds: readonly string[]) => {
+            const update = session.database.prepare(`UPDATE tasks SET status = 'pending', revision = revision + 1, updated_at = ?
+              WHERE project_id = ? AND feature_id = ? AND id = ? AND kind = 'coding' AND status = 'cancelled'`);
+            const now = (options.nowUtcMs ?? Date.now)();
+            for (const taskId of taskIds) update.run(now, projectId, featureId, taskId);
+          }),
           // P03-2 / F-002：计划批准/拒绝决策事务内原语（重复决策重核、决策
           // 记录插入与 Feature plan_status CAS 更新），同一 BEGIN IMMEDIATE 内
           // 原子生效。
@@ -281,6 +287,7 @@ export function createSqliteAtomicCommandStore(
           insertExecutionBatch: guarded(executions.insertExecutionBatchInTransaction),
           insertBatchBudgetRevision: guarded(executions.insertBatchBudgetRevisionInTransaction),
           reviseBatchBudget: guarded(executions.reviseBatchBudgetInTransaction),
+          reviseRunBudget: guarded(executions.reviseRunBudgetInTransaction),
           canReviseFailedFinalizationBudget: guarded(executions.canReviseFailedFinalizationBudgetInTransaction),
           getExecutionBatch: guarded(executions.getExecutionBatchInTransaction),
           listExecutionBatchMemberFeatureIds: guarded(executions.listExecutionBatchMemberFeatureIdsInTransaction),

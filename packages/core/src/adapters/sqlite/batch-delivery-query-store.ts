@@ -113,7 +113,7 @@ function budgetView(row: BatchRow, projectId: string, nowUtcMs: number): { reado
       runsCreated: integer(row.runs_created, 'runs_created'),
       attemptsCreated: integer(row.attempts_created, 'attempts_created'),
       runtimeStarts: integer(row.runtime_starts, 'runtime_starts'),
-      deadlineAtUtcMs: integer(row.deadline_at, 'deadline_at', false),
+      deadlineAtUtcMs: row.deadline_at === Infinity ? Infinity : integer(row.deadline_at, 'deadline_at', false),
       tokenUsed: null,
       costUsed: null,
     },
@@ -272,9 +272,9 @@ export function createSqliteBatchDeliveryQueryStore(
         const nextId = visible.length > request.limit ? page[page.length - 1]?.featureId ?? null : null;
         const summary = Object.fromEntries(BATCH_DELIVERY_STATUSES.map(status => [status, allRecords.filter(record => record.status === status).length])) as Record<BatchDeliveryFeatureRecord['status'], number>;
         const activeRunIds = new Set(runs.filter(run => ['running', 'pausing', 'cancelling'].includes(run.status)).map(run => run.runId));
-        const candidate=session.database.prepare(`SELECT id,revision,status,integration,verification FROM phase_delivery_candidates
+        const candidate=session.database.prepare(`SELECT id,revision,status,integration,verification,verification_scope FROM phase_delivery_candidates
           WHERE project_id=? AND batch_id=? ORDER BY updated_at DESC,created_at DESC,rowid DESC LIMIT 1`).get(projectId,batchId) as
-          {id:string;revision:number;status:NonNullable<BatchDeliveryView['finalization']>['status'];integration:string|null;verification:string|null}|undefined;
+          {id:string;revision:number;status:NonNullable<BatchDeliveryView['finalization']>['status'];integration:string|null;verification:string|null;verification_scope:string}|undefined;
         let finalization:BatchDeliveryView['finalization'];
         if(candidate) {
           const integration=candidate.integration===null?null:parseObject(candidate.integration,'candidate.integration',projectId,batchId);
@@ -284,12 +284,16 @@ export function createSqliteBatchDeliveryQueryStore(
           const authorization=session.database.prepare('SELECT authorization_id FROM batch_delivery_repair_authorizations WHERE project_id=? AND candidate_id=?')
             .get(projectId,candidate.id) as {authorization_id:string}|undefined;
           finalization={candidateId:candidate.id,candidateRevision:candidate.revision,status:candidate.status,
+            integrationCommitSha: (integration?.commitSha ?? null) as string | null,
+            verificationScope: parseArray(candidate.verification_scope,'candidate.verificationScope',projectId,batchId) as string[],
+            reverifyAvailable: candidate.status === 'blocked' && integration?.status === 'succeeded'
+              && !!integration.commitSha && !!verification && ['failed','inconclusive'].includes(String(verification.status)),
             reason:(verification?.reason ?? integration?.reason ?? null) as string|null,
             integrationOperationId:operation?.id ?? null,repairAuthorizationId:authorization?.authorization_id ?? operation?.repair_authorization_id ?? null};
         }
         return {
           ...(finalization===undefined?{}:{finalization}),
-          batch: { id: batchId, projectId, phaseId: row.phase_id, status: row.status as BatchDeliveryView['batch']['status'], revision: integer(row.revision, 'revision', false), featureIds, maxConcurrentFeatures, concurrencySource, deadlineAtUtcMs: integer(row.deadline_at, 'deadline_at', false), budget: batchBudget },
+          batch: { id: batchId, projectId, phaseId: row.phase_id, status: row.status as BatchDeliveryView['batch']['status'], revision: integer(row.revision, 'revision', false), featureIds, maxConcurrentFeatures, concurrencySource, deadlineAtUtcMs: batchBudget.deadlineAtUtcMs ?? Infinity, budget: batchBudget },
           records: page, nextId, summary, currentRunningCount: activeRunIds.size, readyCount: runs.filter(run => run.status === 'queued').length, resourceWaitingCount: resourceWaitingFeatures.size, stopOperations, integrations,
         };
       };

@@ -91,9 +91,9 @@ export function superviseExecution(input: {
     reason = value;
     if (fact !== undefined) timeout = fact;
     // Abort only this Attempt's collection; cancellation remains independent of stop evidence.
-    // A failed result still has a final event watermark to drain and persist.
-    // Other control paths interrupt collection immediately; failure uses the same finite drain deadline.
-    if (value !== 'runtime_failed') input.controller.abort(value);
+    // A terminal failure or cancellation can still have a final event watermark to drain.
+    // Control requests interrupt collection immediately.
+    if (value !== 'runtime_failed' && value !== 'runtime_cancelled') input.controller.abort(value);
     void Promise.resolve().then(() => input.runtime.cancel()).then(
       receipt => { cancel = receipt.accepted ? 'accepted' : 'rejected'; },
       () => { cancel = 'failed'; },

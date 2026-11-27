@@ -224,10 +224,10 @@ describe('F-014 帮助与范围说明', () => {
     const coreManifest = JSON.parse(readFileSync(join(repoRoot, 'packages/core/package.json'), 'utf8')) as {
       dependencies: Record<string, string>;
     };
-    expect(Object.keys(coreManifest.dependencies).sort()).toEqual(['better-sqlite3', 'drizzle-orm']);
+    expect(Object.keys(coreManifest.dependencies).sort()).toEqual(['@streamparser/json', 'better-sqlite3', 'drizzle-orm']);
     const cliManifest = JSON.parse(readFileSync(join(repoRoot, 'packages/cli/package.json'), 'utf8')) as {
       dependencies: Record<string, string>;
     };
-    expect(Object.keys(cliManifest.dependencies)).toEqual(['shiploop-host']);
+    expect(cliManifest.dependencies).toEqual({ 'shiploop-host': '0.0.0', yaml: '2.9.0' });
   });
 });

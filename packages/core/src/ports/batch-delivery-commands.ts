@@ -6,9 +6,26 @@ export const BATCH_DELIVERY_COMMAND_OPERATIONS = ['execution.batch.finalize', 'p
 export type BatchDeliveryCommandOperation = (typeof BATCH_DELIVERY_COMMAND_OPERATIONS)[number];
 
 export interface BatchDeliveryCommandPayload {
+  readonly reverification?: BatchReverification;
   readonly repairAuthorizationId?: string;
   readonly phaseId: string;
   readonly batchId: string;
+}
+export interface BatchReverification {
+  readonly candidateId: string;
+  readonly expectedCandidateRevision: number;
+  readonly candidateCommitSha: string;
+}
+export function validateBatchReverification(value: unknown): BatchReverification {
+  const ctx = { operation: 'BatchReverification.validate' };
+  const raw = requirePlainObject(value, ctx, 'reverification');
+  rejectUnknownKeys(raw, ['candidateId', 'expectedCandidateRevision', 'candidateCommitSha'], ctx, 'reverification');
+  if (!Number.isSafeInteger(raw.expectedCandidateRevision) || Number(raw.expectedCandidateRevision) < 1
+    || typeof raw.candidateCommitSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(raw.candidateCommitSha)) {
+    throw new StorageError('validation', ctx.operation, 'Invalid Batch reverification');
+  }
+  return { candidateId: validateStableId(raw.candidateId, ctx, 'candidateId'),
+    expectedCandidateRevision: raw.expectedCandidateRevision as number, candidateCommitSha: raw.candidateCommitSha };
 }
 export interface PhaseDeliveryApprovePayload extends Omit<BatchDeliveryCommandPayload,'repairAuthorizationId'> {
   readonly candidateId: string;

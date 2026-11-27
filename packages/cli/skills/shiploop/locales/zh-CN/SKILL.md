@@ -90,6 +90,7 @@ shiploop execution result-diagnostics --project "$PROJECT_ID" --run "$RUN_ID" --
 - 生产工具、连续重试、Feature 自动修复、auto_push 和飞书：[references/production-runtime.md](references/production-runtime.md)。先核对预算和开关；不因配置存在就自动发送真实请求。
 - 启动、停止、幂等：[references/execution.md](references/execution.md)。
 - 排障与验收：[references/diagnostics.md](references/diagnostics.md)。
+- Run Debug 开关、活动操作与链路排障：[references/debug.md](references/debug.md)。
 - 规划、审批、资源、Git、备份及全部命令参数：[references/cli.md](references/cli.md)。先搜索命令，再读取对应段，不必全量加载。
 - Host/桌面端接入：[references/host.md](references/host.md)。
 

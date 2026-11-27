@@ -17,6 +17,34 @@ export function batchDeliveryFailure(reason: string): never {
   throw new StorageError('conflict', 'BatchDelivery', reason, { details: { reason } });
 }
 
+export interface BatchDeliveryDependency {
+  readonly featureId: string;
+  readonly dependsOnId: string;
+}
+
+export function selectBatchDeliveryScope(
+  batchFeatureIds: readonly string[],
+  currentEdges: readonly BatchDeliveryDependency[],
+  frozenEdges?: readonly BatchDeliveryDependency[],
+): { readonly featureIds: string[]; readonly edges: BatchDeliveryDependency[] } {
+  const edges = frozenEdges ?? currentEdges;
+  const selected = new Set(batchFeatureIds);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const edge of edges) {
+      if (selected.has(edge.featureId) && !selected.has(edge.dependsOnId)) {
+        selected.add(edge.dependsOnId);
+        changed = true;
+      }
+    }
+  }
+  return {
+    featureIds: [...selected].sort(),
+    edges: edges.filter(edge => selected.has(edge.featureId) && selected.has(edge.dependsOnId)),
+  };
+}
+
 /** Current facts only; filesystem, process and Artifact checks belong outside this transaction. */
 export function createSqliteBatchDeliveryContext(session: SqliteStorageSession) {
   const atomic = createSqliteAtomicCommandStore(session);
@@ -35,19 +63,21 @@ export function createSqliteBatchDeliveryContext(session: SqliteStorageSession) 
       .all(projectId, phase.id) as { id: string }[]).map(row => row.id);
     const phaseEdges = (session.database.prepare('SELECT feature_id,depends_on_id FROM feature_dependencies WHERE project_id=? AND phase_id=? ORDER BY feature_id,depends_on_id')
       .all(projectId, phase.id) as { feature_id: string; depends_on_id: string }[]).map(row => ({ featureId: row.feature_id, dependsOnId: row.depends_on_id }));
-    const selected = new Set(batchFeatureIds);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const edge of phaseEdges) {
-        if (selected.has(edge.featureId) && !selected.has(edge.dependsOnId)) {
-          selected.add(edge.dependsOnId);
-          changed = true;
-        }
-      }
+    const scopeSnapshot = batch.scopeSnapshot;
+    const frozenEdges = scopeSnapshot.dependencies;
+    if (frozenEdges !== undefined && (!Array.isArray(frozenEdges)
+      || frozenEdges.some(edge => typeof edge !== 'object' || edge === null
+        || typeof (edge as { featureId?: unknown }).featureId !== 'string'
+        || typeof (edge as { dependsOnId?: unknown }).dependsOnId !== 'string'))) {
+      batchDeliveryFailure('invalid_batch_dependency_snapshot');
     }
-    const featureIds = [...selected].sort();
-    const edges = phaseEdges.filter(edge => selected.has(edge.featureId) && selected.has(edge.dependsOnId));
+    const selectedScope = selectBatchDeliveryScope(
+      batchFeatureIds,
+      phaseEdges,
+      frozenEdges as readonly BatchDeliveryDependency[] | undefined,
+    );
+    const featureIds = selectedScope.featureIds;
+    const edges = selectedScope.edges;
     const leaves = enumeratePhaseDeliveryLeaves(featureIds, edges);
     if (leaves.length < 1) batchDeliveryFailure('no_batch_leaf_set');
     // The candidate must cover upstream Features delivered in earlier Batches too.

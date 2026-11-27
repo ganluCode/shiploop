@@ -168,7 +168,7 @@ describe('F-001 契约文档与仓库基线一致', () => {
     );
     const cliPkg = readJson('packages/cli/package.json');
     expect(cliPkg.bin).toEqual({ shiploop: './dist/bin.js' });
-    expect(cliPkg.dependencies).toEqual({ 'shiploop-host': '0.0.0' });
+    expect(cliPkg.dependencies).toEqual({ 'shiploop-host': '0.0.0', yaml: '2.9.0' });
     // F-012 增量事实必须与契约 §1.5 同步。
     expect(contractDoc).toContain('F-012 增量');
     expect(contractDoc).toContain('runHostCli');
@@ -273,7 +273,7 @@ describe('F-001 契约文档与仓库基线一致', () => {
     expect(listTs(runtimeDir).length).toBeGreaterThanOrEqual(3);
     for (const file of listTs(runtimeDir)) {
       const source2 = readText(file);
-      const boundedSource = basename(file) === 'mcp-stdio.ts'
+      const boundedSource = ['mcp-stdio.ts', 'production-command-tools.ts', 'production-project-documents.ts'].includes(basename(file))
         ? source2.replace(/from ['"]node:child_process['"]/g, "from 'managed-mcp-process'") : source2;
       expect(boundedSource, file).not.toMatch(
         /\b(?:import|export)[^;]*?\bfrom\s+['"]node:(?:net|https|dgram|tls|child_process|cluster|worker_threads)['"]|\bimport\s+['"]node:(?:net|https|dgram|tls|child_process|cluster|worker_threads)['"]/,
@@ -288,7 +288,8 @@ describe('F-001 契约文档与仓库基线一致', () => {
       const codeOnly = source2
         .replaceAll(/\/\*[\s\S]*?\*\//g, '')
         .replaceAll(/^\s*\/\/.*$/gm, '');
-      expect(codeOnly, file).not.toContain('process.argv');
+      if (basename(file) !== 'production-pi-runner.ts') expect(codeOnly, file).not.toContain('process.argv');
+      else expect(codeOnly).toContain('fileURLToPath(import.meta.url)');
     }
 
     // F-009 client 面允许 node:http（仅回环）与 node:crypto，但禁止文件系统
@@ -302,7 +303,7 @@ describe('F-001 契约文档与仓库基线一致', () => {
       expect(source2, file).not.toMatch(
         /\b(?:import|export)[^;]*?\bfrom\s+['"]node:(?:fs|os|net|https|dgram|tls|child_process|cluster|worker_threads|readline|path)['"]|\bimport\s+['"]node:(?:fs|os|net|https|dgram|tls|child_process|cluster|worker_threads|readline|path)['"]/,
       );
-      expect(source2, file).not.toMatch(
+      expect(source2.replace(/^\s*import\s+type\b[^;]*;/gm, ''), file).not.toMatch(
         /from\s+['"](?:shiploop-core|better-sqlite3|drizzle-orm|@earendil-works\/pi-coding-agent|electron|express|fastify|koa|hono)['"]/,
       );
       const codeOnly = source2

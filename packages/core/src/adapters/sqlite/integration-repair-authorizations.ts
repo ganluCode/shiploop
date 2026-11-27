@@ -16,6 +16,7 @@ import { createSqliteGitIntegrationJournal } from './git-integration-journal.js'
 import { computeGitOperationIntentDigest, validateGitOperationRegisterInput } from '../../ports/git-operations.js';
 import type { SqliteStorageSession } from './session.js';
 import type { IntegrationClaimRow } from './dag-integration-context.js';
+import { prepareIntegrationRepairRetry } from './integration-repair-retry.js';
 
 const OP = 'IntegrationRepairAuthorization';
 const hash = (value: unknown) => createHash('sha256').update(stableStringify(value)).digest('hex');
@@ -25,7 +26,7 @@ const fail = (reason: string, kind: 'conflict' | 'ownership' | 'not_found' | 'co
 interface Row { project_id: string; repair_id: string; operation_id: string; run_id: string; command_id: string;
   command_digest: string; request: string; fence: string; receipt: string }
 
-/** No queue, model, process, Git, budget reset or resource release. The caller owns the transaction. */
+/** No queue, model, process, Git or budget reset. Stopped retry dispatch is settled in the admitting transaction. */
 export function createSqliteIntegrationRepairAuthorizations(session: SqliteStorageSession, options: { nowUtcMs?: () => number } = {}) {
   const db = session.database, now = options.nowUtcMs ?? Date.now;
   const resources = createSqliteFeatureResourceAccess(session, options);
@@ -69,8 +70,8 @@ export function createSqliteIntegrationRepairAuthorizations(session: SqliteStora
         if (previous.command_digest !== digest) return fail('command_digest_conflict');
         return decode(previous).receipt;
       }
-      if (db.prepare('SELECT repair_id FROM integration_repair_authorizations WHERE project_id=? AND (repair_id=? OR operation_id=?)')
-        .get(request.projectId, request.repairId, request.source.operationId)) return fail('repair_identity_conflict');
+      if (db.prepare('SELECT repair_id FROM integration_repair_authorizations WHERE project_id=? AND repair_id=?')
+        .get(request.projectId, request.repairId)) return fail('repair_identity_conflict');
       const run = tx.getExecutionRun(request.projectId, request.runId), batch = tx.getExecutionBatch(request.projectId, request.parentBatchId);
       const source = tx.getGitOperation(request.projectId, request.source.operationId), binding = tx.getRepositoryBinding(request.projectId);
       const claim = db.prepare('SELECT * FROM integration_execution_claims WHERE project_id=? AND operation_id=?')
@@ -100,8 +101,8 @@ export function createSqliteIntegrationRepairAuthorizations(session: SqliteStora
       if (!db.prepare("SELECT id FROM command_receipts WHERE project_id=? AND operation='execution.start' AND status='accepted' AND operation_id=?")
         .get(request.projectId, batch.id)) return fail('committed_authorization_required');
       if (db.prepare('SELECT id FROM attempts WHERE project_id=? AND run_id=?').get(request.projectId, run.id)
-        || db.prepare('SELECT run_id FROM run_execution_baselines WHERE project_id=? AND run_id=?').get(request.projectId, run.id)
-        || db.prepare("SELECT id FROM run_dispatch_claims WHERE project_id=? AND run_id=? AND state<>'released'").get(request.projectId, run.id)) return fail('coding_or_dispatch_already_started');
+        || db.prepare('SELECT run_id FROM run_execution_baselines WHERE project_id=? AND run_id=?').get(request.projectId, run.id)) return fail('coding_or_dispatch_already_started');
+      const releaseRetryDispatch = prepareIntegrationRepairRetry(session, request, now);
       const stopped = db.prepare('SELECT stopped FROM integration_processes WHERE project_id=? AND operation_id=?')
         .all(request.projectId, source.intent.operationId) as { stopped: number }[];
       if (stopped.length === 0 || stopped.some(p => p.stopped !== 1)) return fail('integration_stop_unconfirmed');
@@ -130,6 +131,7 @@ export function createSqliteIntegrationRepairAuthorizations(session: SqliteStora
       assertIntegrationResourceFence({ projectId: request.projectId, integrationId: request.workspace.workspaceId, ownerId: identity.ownerId,
         ownerVersion: identity.ownerVersion, resourceSet, leases: resources.listProjectInTransaction(request.projectId) }, now());
       authorizeCurrent?.();
+      releaseRetryDispatch();
       const receipt: IntegrationRepairAuthorizationReceipt = { projectId: request.projectId, repairId: request.repairId, runId: run.id,
         operationId: source.intent.operationId, authorizationDigest: request.authorizationDigest, ownerId: identity.ownerId,
         ownerVersion: identity.ownerVersion, admittedRevision: identity.expectedRevision + 1 };

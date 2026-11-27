@@ -28,6 +28,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { request as httpRequest, type Server } from 'node:http';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { createHostClientApplication } from '../../../packages/host/src/client/app-client.ts';
 import {
   createHostLifecycleServer,
   createHostStopController,
@@ -37,6 +38,7 @@ import {
   type LifecycleState,
 } from '../../../packages/host/src/index.ts';
 import type { CommandReceipt } from '../../../packages/core/src/index.ts';
+import { createCompletedReceipt, createResultRef } from '../../../packages/core/src/index.ts';
 import type { CoreApplication } from '../../../packages/core/src/adapters/composition.ts';
 import {
   createCommandsTestFixture,
@@ -197,6 +199,61 @@ const GLOBAL_PAYLOAD = {
   strategies: { defaultStrategy: { runtime: 'pi', provider: 'anthropic', model: 'claude-sonnet' } },
   policies: { verification: { requireChecksBeforeDone: true } },
 };
+
+it('round-trips project settings above 64KiB through submission, client query and receipt lookup', async () => {
+  const s = await setup();
+  const registered = receiptOf(await s.post('/v1/commands', s.registerEnvelope(s.box.repoDirA, 'Large settings')));
+  if (registered.status !== 'completed') throw new Error('Project registration failed');
+  const projectId = (registered.result as { project: { id: string } }).project.id;
+  const checkDefinitions = Array.from({ length: 172 }, (_, index) => ({
+    checkKey: `phase-check-${index}`, scope: 'module', kind: 'command',
+    argv: ['node', '-e', '// ' + 'x'.repeat(300)], cwdRef: null, environmentRef: null,
+    timeout: 1000, required: true, requirementRefs: [],
+  }));
+  const commandId = randomUUID();
+  const body = { schemaVersion: 5, commandId, issuedAt: NOW_ISO,
+    operation: 'settings.project.create', scope: { kind: 'project', projectId },
+    payload: { schemaVersion: 2, policies: { verification: { requireChecksBeforeDone: true,
+      checkDefinitions, fullFallback: { checkRefs: ['phase-check-0'] } } } } };
+  expect(Buffer.byteLength(JSON.stringify(body))).toBeGreaterThan(65_536);
+  const response = await loopbackRequest({ port: s.server.port, method: 'POST', path: '/v1/commands',
+    token: STUB_TOKEN, body, maxResponseBytes: 1_114_112 });
+  expect(response.statusCode).toBe(200);
+  const client = createHostClientApplication({ port: s.server.port, token: STUB_TOKEN,
+    connectMs: 1000, appRequestMs: 5000, submitBudgetMs: 10000,
+    assertOpen() {}, registerSubscription() {}, unregisterSubscription() {} });
+  const current = await client.getProjectSettings(projectId);
+  expect(current.payload.policies?.verification?.checkDefinitions).toHaveLength(172);
+  expect(await client.getReceipt(commandId)).toMatchObject({ status: 'completed', operation: 'settings.project.create' });
+});
+
+it('serves a large preview receipt on submit, receipt lookup and result resolution', async () => {
+  const box = createCommandsTestFixture();
+  fixture = box;
+  const app = await box.openApplication();
+  const projectId = randomUUID();
+  const receipt = createCompletedReceipt({
+    commandId: randomUUID(), principalId: 'local-owner', operation: 'execution.preview',
+    scope: { kind: 'project', projectId }, requestDigest: 'a'.repeat(64),
+    issuedAt: NOW_ISO, completedAt: NOW_ISO, result: { members: 'x'.repeat(96_000) },
+    resultRef: createResultRef(randomBytes(32)),
+  });
+  const server = await startAppServer({ ...app,
+    commandService: { ...app.commandService, submit: async () => receipt },
+    commandReceiptsService: { ...app.commandReceiptsService,
+      getReceipt: async () => receipt, resolveResult: async () => receipt },
+  }, box.localOwner());
+  const posted = await loopbackRequest({ port: server.port, method: 'POST', path: '/v1/commands', token: STUB_TOKEN, maxResponseBytes: 1_114_112,
+    body: { schemaVersion: 5, commandId: receipt.commandId, issuedAt: NOW_ISO,
+      operation: 'execution.preview', scope: { kind: 'project', projectId }, payload: { featureIds: [randomUUID()], budget: {} } } });
+  expect(posted.statusCode).toBe(200);
+  expect(posted.json()).toEqual(receipt);
+  for (const path of [`/v1/receipts/${receipt.commandId}`, `/v1/results/${receipt.resultRef}`]) {
+    const response = await loopbackRequest({ port: server.port, method: 'GET', path, token: STUB_TOKEN, maxResponseBytes: 1_114_112 });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual(receipt);
+  }
+});
 
 describe('F-011 命令路由：注册/元数据/配置纵向（真实 HTTP + SQLite + Git）', () => {
   it('注册命令 200 completed：回执/事件/项目原子提交，resultRef 可授权解析', async () => {
@@ -730,6 +787,7 @@ describe('F-011 传输纪律与版本门禁', () => {
         'baseline.run',
         'baseline.cancel',
         'execution.batch.finalize',
+        'execution.batch.repair.authorize',
         'phase.delivery.approve',
         // P03-1 / F-004：Phase 创建随 Core 白名单进入接线宣告。
         'phase.create',
@@ -1031,6 +1089,9 @@ describe('F-011 握手升版与真实 startHost 端到端装配', () => {
         'baseline.run',
         'baseline.cancel',
         // P03-1 / F-004：Phase 创建经既有 /v1/commands 通用路由接线。
+        'execution.batch.finalize',
+        'execution.batch.repair.authorize',
+        'phase.delivery.approve',
         'phase.create',
         // P05-2 / F-007：已接线能力必须同时在握手中宣告。
         'phase.metadata.update',

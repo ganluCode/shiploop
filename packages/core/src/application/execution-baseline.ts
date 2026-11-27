@@ -40,7 +40,8 @@ function compare(left: string, right: string): number {
 
 function authoritativePlan(input: ExecutionBaselineResolutionInput): PersistedIntegrationPlan | null {
   const candidates = input.integrationPlans.filter((plan) =>
-    plan.projectId === input.projectId && plan.phaseId === input.phaseId && plan.successorFeatureId === input.featureId);
+    typeof plan.strategySummary.finalizationCandidateId !== 'string'
+    && plan.projectId === input.projectId && plan.phaseId === input.phaseId && plan.successorFeatureId === input.featureId);
   let selected: PersistedIntegrationPlan | undefined;
   for (const candidate of candidates) {
     if (selected === undefined || candidate.updatedAtUtcMs > selected.updatedAtUtcMs

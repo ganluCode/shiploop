@@ -58,6 +58,8 @@ export interface PlanningSnapshotWorktreePreparer {
     readonly featureId: string;
     readonly headCommit: string;
     readonly admit?: () => void;
+    readonly recordProcess?: (identity: CommandProcessIdentity) => void;
+    readonly recordStop?: (identity: CommandProcessIdentity) => void;
   }): Promise<{ readonly canonicalPath: string }>;
 }
 
@@ -71,7 +73,7 @@ export function createPlanningSnapshotWorktreePreparer(options: {
 }): PlanningSnapshotWorktreePreparer {
   const processes = options.commandProcess ?? createCommandProcessAdapter();
   return {
-    async ensure({ binding, featureId, headCommit, admit }) {
+    async ensure({ binding, featureId, headCommit, admit, recordProcess, recordStop }) {
       if (!/^[0-9a-f]{40}$|^[0-9a-f]{64}$/.test(headCommit)) {
         throw new PlanningSnapshotWorkspaceError('base_commit_mismatch', 'planning headCommit 形态非法');
       }
@@ -96,7 +98,7 @@ export function createPlanningSnapshotWorktreePreparer(options: {
             GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' },
           maxInputBytes: 65_536, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024,
           timeoutMs: options.timeoutMs ?? 30_000 },
-          async identity => options.confirmProcessIdentity(identity));
+          async identity => { recordProcess?.(identity); return options.confirmProcessIdentity(identity); });
         const chunks: Buffer[] = [];
         let outputFailed = false;
         try {
@@ -109,6 +111,7 @@ export function createPlanningSnapshotWorktreePreparer(options: {
         if (!completed.stop.confirmed || !(await handle.stopped).confirmed) {
           throw new PlanningSnapshotWorkspaceError('stop_unconfirmed', 'Git 进程停止未确认');
         }
+        recordStop?.(handle.identity);
         const exitCode = completed.exitCode ?? -1;
         if (outputFailed || completed.reason !== null || completed.droppedOutputBytes !== 0 || completed.signal !== null
           || !allowed.includes(exitCode)) {

@@ -49,7 +49,7 @@ function probeExec(command: string, args: readonly string[]): string {
   if (key === 'git status --porcelain') return '';
   if (key === 'git rev-parse HEAD^{tree}') return 'b'.repeat(40);
   if (key === 'git branch --show-current') return 'feat/p04/p04-dispatch-foundation';
-  if (command === 'node') return process.version;
+  if (command === 'node') return 'v22.19.0';
   if (command === 'npm') return '10.9.3';
   return 'probe-value';
 }

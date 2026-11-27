@@ -31,6 +31,7 @@
  * 预占/结算写路径（F-006..F-008）、修订 CAS（F-009）与查询（F-010）。
  */
 import { StorageError } from './errors.js';
+import { runElapsedMs, type RunClock } from './execution-time-limits.js';
 import { isPlainObject } from './validation.js';
 import type { ValidationContext } from './validation.js';
 
@@ -315,12 +316,19 @@ const BATCH_BUDGET_KEYS = [
 ] as const;
 const RUN_LIMIT_KEYS = ['maxAttemptsPerRun', 'runTimeLimitMs'] as const;
 
+// JSON null is an explicitly disabled limit. Keep omission invalid here so
+// damaged legacy snapshots or incomplete explicit budgets fail closed.
+function budgetLimit(value: unknown, context: ValidationContext, field: string, min: number, max: number, normalized: boolean): number {
+  return value === null || (normalized && value === Infinity)
+    ? Infinity : requireFiniteSafeInteger(value, context, field, min, max);
+}
+
 /**
  * Batch 层有限预算校验（纯函数，输入边界 unknown）：
  * 必需计数上限与绝对 UTC deadline 缺失/非有限/非安全整数/越界一律结构化拒绝；
  * 可选 token/cost 总额上限同样必须有限为正（token 须安全整数；cost 允许小数）。
  */
-export function validateBatchBudgetLimits(value: unknown, context: ValidationContext): BatchBudgetLimits {
+export function validateBatchBudgetLimits(value: unknown, context: ValidationContext, normalized = false): BatchBudgetLimits {
   const object = requireBudgetObject(value, context, 'budget');
   rejectBudgetUnknownKeys(object, BATCH_BUDGET_KEYS, context, 'budget');
   const result: {
@@ -332,34 +340,38 @@ export function validateBatchBudgetLimits(value: unknown, context: ValidationCon
     maxTokenTotal?: number;
     maxCostTotal?: number;
   } = {
-    maxRuns: requireFiniteSafeInteger(object.maxRuns, context, 'budget.maxRuns', BATCH_MAX_RUNS_MIN, BATCH_MAX_RUNS_MAX),
-    maxTotalAttempts: requireFiniteSafeInteger(
+    maxRuns: budgetLimit(object.maxRuns, context, 'budget.maxRuns', BATCH_MAX_RUNS_MIN, BATCH_MAX_RUNS_MAX, normalized),
+    maxTotalAttempts: budgetLimit(
       object.maxTotalAttempts,
       context,
       'budget.maxTotalAttempts',
       BATCH_MAX_TOTAL_ATTEMPTS_MIN,
       BATCH_MAX_TOTAL_ATTEMPTS_MAX,
+      normalized,
     ),
-    maxRuntimeStarts: requireFiniteSafeInteger(
+    maxRuntimeStarts: budgetLimit(
       object.maxRuntimeStarts,
       context,
       'budget.maxRuntimeStarts',
       BATCH_MAX_RUNTIME_STARTS_MIN,
       BATCH_MAX_RUNTIME_STARTS_MAX,
+      normalized,
     ),
-    maxNoProgressRuns: requireFiniteSafeInteger(
+    maxNoProgressRuns: budgetLimit(
       object.maxNoProgressRuns,
       context,
       'budget.maxNoProgressRuns',
       BATCH_MAX_NO_PROGRESS_RUNS_MIN,
       BATCH_MAX_NO_PROGRESS_RUNS_MAX,
+      normalized,
     ),
-    deadlineUtcMs: requireFiniteSafeInteger(
+    deadlineUtcMs: budgetLimit(
       object.deadlineUtcMs,
       context,
       'budget.deadlineUtcMs',
       BATCH_DEADLINE_UTC_MS_MIN,
       Number.MAX_SAFE_INTEGER,
+      normalized,
     ),
   };
   const maxTokenTotal = optionalFiniteSafeInteger(
@@ -380,23 +392,25 @@ export function validateBatchBudgetLimits(value: unknown, context: ValidationCon
 }
 
 /** Run 层上限校验（纯函数，输入边界 unknown）：尝试上限与时间上限均为必需有限安全整数。 */
-export function validateRunBudgetLimits(value: unknown, context: ValidationContext): RunBudgetLimits {
+export function validateRunBudgetLimits(value: unknown, context: ValidationContext, normalized = false): RunBudgetLimits {
   const object = requireBudgetObject(value, context, 'run');
   rejectBudgetUnknownKeys(object, RUN_LIMIT_KEYS, context, 'run');
   return {
-    maxAttemptsPerRun: requireFiniteSafeInteger(
+    maxAttemptsPerRun: budgetLimit(
       object.maxAttemptsPerRun,
       context,
       'run.maxAttemptsPerRun',
       RUN_MAX_ATTEMPTS_MIN,
       RUN_MAX_ATTEMPTS_MAX,
+      normalized,
     ),
-    runTimeLimitMs: requireFiniteSafeInteger(
+    runTimeLimitMs: budgetLimit(
       object.runTimeLimitMs,
       context,
       'run.runTimeLimitMs',
       RUN_TIME_LIMIT_MS_MIN,
       RUN_TIME_LIMIT_MS_MAX,
+      normalized,
     ),
   };
 }
@@ -427,7 +441,7 @@ export function validateExecutionBudgetProposal(
   const batch = validateBatchBudgetLimits(object.batch, context);
   const run = validateRunBudgetLimits(object.run, context);
 
-  if (batch.maxNoProgressRuns > batch.maxRuns) {
+  if (Number.isFinite(batch.maxNoProgressRuns) && batch.maxNoProgressRuns > batch.maxRuns) {
     throw budgetError(
       context,
       'budget.maxNoProgressRuns',
@@ -435,7 +449,7 @@ export function validateExecutionBudgetProposal(
       `maxNoProgressRuns（${batch.maxNoProgressRuns}）不得超过 maxRuns（${batch.maxRuns}；无进展 Run 是 Run 的子集）`,
     );
   }
-  if (batch.maxTotalAttempts < batch.maxRuns) {
+  if (Number.isFinite(batch.maxRuns) && batch.maxTotalAttempts < batch.maxRuns) {
     throw budgetError(
       context,
       'budget.maxTotalAttempts',
@@ -443,7 +457,7 @@ export function validateExecutionBudgetProposal(
       `总尝试上限（${batch.maxTotalAttempts}）低于 Run 上限（${batch.maxRuns}；每个获准 Run 至少预算一次尝试）`,
     );
   }
-  if (batch.maxRuntimeStarts < batch.maxRuns) {
+  if (Number.isFinite(batch.maxRuns) && batch.maxRuntimeStarts < batch.maxRuns) {
     throw budgetError(
       context,
       'budget.maxRuntimeStarts',
@@ -451,7 +465,7 @@ export function validateExecutionBudgetProposal(
       `Runtime 启动上限（${batch.maxRuntimeStarts}）低于 Run 上限（${batch.maxRuns}；每个获准 Run 至少预算一次启动）`,
     );
   }
-  if (run.maxAttemptsPerRun > batch.maxTotalAttempts) {
+  if (Number.isFinite(run.maxAttemptsPerRun) && run.maxAttemptsPerRun > batch.maxTotalAttempts) {
     throw budgetError(
       context,
       'run.maxAttemptsPerRun',
@@ -511,9 +525,9 @@ export function validateExecutionBudgetSnapshot(
   }
   const snapshotContext: ValidationContext = { operation: context.operation, entity: context.entity };
   const batch = validateWithFieldPrefix('budgetSnapshot.batch', () =>
-    validateBatchBudgetLimits(object.batch, snapshotContext));
+    validateBatchBudgetLimits(object.batch, snapshotContext, true));
   const run = validateWithFieldPrefix('budgetSnapshot.run', () =>
-    validateRunBudgetLimits(object.run, snapshotContext));
+    validateRunBudgetLimits(object.run, snapshotContext, true));
   return { schemaVersion: BUDGET_SNAPSHOT_SCHEMA_VERSION, batch, run };
 }
 
@@ -734,7 +748,7 @@ export function evaluateBatchBudgetReservation(
  */
 export function evaluateRunBudgetReservation(
   limits: RunBudgetLimits,
-  state: { attemptsCreated: number; startedAtUtcMs: number | null },
+  state: RunClock & { attemptsCreated: number },
   nowUtcMs: number,
 ): RunBudgetReservationDecision {
   const context: ValidationContext = { operation: EXECUTION_BUDGET_VALIDATION_OPERATION };
@@ -763,7 +777,7 @@ export function evaluateRunBudgetReservation(
       used: attempts,
     });
   }
-  const elapsed = startedAtUtcMs === null ? null : now - startedAtUtcMs;
+  const elapsed = runElapsedMs(state, now);
   const timeExhausted = elapsed === null ? null : elapsed >= limits.runTimeLimitMs;
   if (timeExhausted === true) {
     reasons.push({
@@ -856,7 +870,7 @@ export interface BatchBudgetRevisionEvaluationInput {
 /**
  * 预算修订纯判定（F-009：仅增额或延期，单调不回退）：
  * - 计数维度（maxRuns/maxTotalAttempts/maxRuntimeStarts/maxNoProgressRuns）与
- *   绝对 deadline：proposed ≥ current（延期即 deadline 增大或不变）；
+ *   绝对 deadline：proposed ≥ current（计数上限可显式关闭，deadline 仅可延期）；
  * - Run 层上限（maxAttemptsPerRun/runTimeLimitMs）同样只增不减（新 Run 上限
  *   随预算快照演进，旧 Run 派发冻结上限不受影响）；
  * - 可选资源总额（maxTokenTotal/maxCostTotal）：不可中途引入或移除——只在
@@ -897,6 +911,11 @@ export function evaluateBatchBudgetRevision(
     proposedLimit: number,
     used: number | null,
   ): void => {
+    if ((dimension === 'deadlineUtcMs' || dimension === 'runTimeLimitMs')
+        && Number.isFinite(proposedLimit) !== Number.isFinite(previousLimit)) {
+      violations.push({ dimension, reason: 'not_increased', previousLimit, proposedLimit });
+      return;
+    }
     if (proposedLimit < previousLimit) {
       violations.push({ dimension, reason: 'not_increased', previousLimit, proposedLimit });
       return;

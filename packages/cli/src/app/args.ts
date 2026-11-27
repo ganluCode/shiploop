@@ -167,6 +167,7 @@ export type AppCliCommandId =
   | 'execution.pause'
   | 'execution.resume'
   | 'execution.retry-final'
+  | 'execution.reverify-integration'
   | 'execution.control'
   | 'execution.batch-control'
   | 'execution.recovery'
@@ -309,6 +310,7 @@ export const APP_CLI_COMMAND_IDS: readonly AppCliCommandId[] = Object.freeze([
   'execution.pause',
   'execution.resume',
   'execution.retry-final',
+  'execution.reverify-integration',
   'execution.control',
   'execution.batch-control',
   'execution.recovery',
@@ -1194,7 +1196,7 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
   'project.delete-confirm': { command: 'project', commandId: 'project.delete-confirm', valueFlags: ['--revision', '--preview-digest', '--expires-at-ms', '--cursor', '--command-id'], boolFlags: ['--confirm'], repeatableFlags: [], minPositionals: 1, maxPositionals: 1, positionalFields: ['projectId'] },
   'project.delete-operation': { command: 'project', commandId: 'project.delete-operation', valueFlags: [], boolFlags: [], repeatableFlags: [], minPositionals: 1, maxPositionals: 1, positionalFields: ['operationId'] },
   'retention.evaluation': { command: 'retention', commandId: 'retention.evaluation', valueFlags: [], boolFlags: [], repeatableFlags: [], minPositionals: 0, maxPositionals: 0, positionalFields: [] },
-  'retention.cleanup': { command: 'retention', commandId: 'retention.cleanup', valueFlags: ['--command-id'], boolFlags: [], repeatableFlags: [], minPositionals: 0, maxPositionals: 0, positionalFields: [] },
+  'retention.cleanup': { command: 'retention', commandId: 'retention.cleanup', valueFlags: ['--command-id', '--preview-digest'], boolFlags: [], repeatableFlags: [], minPositionals: 0, maxPositionals: 0, positionalFields: [] },
 
   /* P07-4 / F-009 本地通知与 delivery 发送状态查询（实际 Host 公共契约
    * notifications.list / notifications.get 的参数映射；实体 Task/Run/Feature
@@ -1402,7 +1404,7 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
   'execution.revise': {
     command: 'execution',
     commandId: 'execution.revise',
-    valueFlags: ['--project', '--revision', '--reason', '--input', '--command-id'],
+    valueFlags: ['--project', '--revision', '--reason', '--input', '--command-id', '--run'],
     boolFlags: [],
     repeatableFlags: [],
     minPositionals: 1,
@@ -1432,7 +1434,7 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
   'execution.finalize': {
     command: 'execution',
     commandId: 'execution.finalize',
-    valueFlags: ['--project', '--phase', '--revision', '--command-id', '--repair-authorization'],
+    valueFlags: ['--project', '--phase', '--revision', '--command-id', '--repair-authorization', '--reverify-candidate', '--candidate-revision', '--candidate-commit'],
     boolFlags: ['--confirm'],
     repeatableFlags: [],
     minPositionals: 1,
@@ -1602,11 +1604,17 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
     command: 'execution',
     commandId: 'execution.resume',
     valueFlags: ['--project', '--run', '--batch', '--revision', '--command-id'],
-    boolFlags: [],
+    boolFlags: ['--recovery-only'],
     repeatableFlags: [],
     minPositionals: 0,
     maxPositionals: 0,
     positionalFields: [],
+  },
+  'execution.reverify-integration': {
+    command: 'execution', commandId: 'execution.reverify-integration',
+    valueFlags: ['--project', '--feature', '--run', '--batch', '--revision', '--expected-head', '--candidate-commit', '--command-id'],
+    boolFlags: ['--confirm'], repeatableFlags: [], minPositionals: 1, maxPositionals: 1,
+    positionalFields: ['operationId'],
   },
   'execution.retry-final': {
     command: 'execution',
@@ -1879,6 +1887,7 @@ const SUBCOMMAND_TO_ID: Readonly<Record<AppCliCommand, Readonly<Record<string, A
       pause: 'execution.pause',
       resume: 'execution.resume',
       'retry-final': 'execution.retry-final',
+      'reverify-integration': 'execution.reverify-integration',
       control: 'execution.control',
       'batch-control': 'execution.batch-control',
       recovery: 'execution.recovery',
@@ -3332,7 +3341,7 @@ export interface ParsedExecutionPreview {
   readonly featureIds: readonly string[];
   /** Legacy positional single Feature identity, retained for compatibility. */
   readonly featureId?: string;
-  readonly inputFile: string;
+  readonly inputFile?: string;
   readonly explicitCommandId?: string;
 }
 
@@ -3679,6 +3688,7 @@ export interface ParsedExecutionResume extends ParsedExecutionControlTarget {
   readonly startTimeoutMs: number;
   readonly dataRoot?: string;
   readonly projectId: string;
+  readonly recoveryOnly?: true;
   readonly explicitCommandId?: string;
 }
 
@@ -3741,6 +3751,7 @@ export interface ParsedExecutionBatchDelivery {
 
 /** P05-9 Batch finalization: explicit CAS and confirmation are required. */
 export interface ParsedExecutionFinalize {
+  readonly reverification?: { readonly candidateId: string; readonly expectedCandidateRevision: number; readonly candidateCommitSha: string };
   readonly repairAuthorizationId?: string;
   readonly kind: 'command';
   readonly command: 'execution';
@@ -3904,6 +3915,7 @@ export interface ParsedExecutionRevise {
   readonly dataRoot?: string;
   readonly projectId: string;
   readonly batchId: string;
+  readonly runId?: string;
   readonly revision: number;
   readonly reason: string;
   readonly inputFile: string;
@@ -4301,6 +4313,7 @@ export interface ParsedRetentionCleanup {
   readonly startTimeoutMs: number;
   readonly dataRoot?: string;
   readonly explicitCommandId?: string;
+  readonly previewDigest?: string;
 }
 
 export type ParsedAppCliCommand =
@@ -4386,6 +4399,11 @@ export type ParsedAppCliCommand =
   | ParsedExecutionBatchControl
   | ParsedExecutionBatchDelivery
   | ParsedExecutionFinalize
+  | (Omit<ParsedExecutionFinalize, 'commandId' | 'operation' | 'phaseId' | 'repairAuthorizationId'> & {
+      readonly commandId: 'execution.reverify-integration';
+      readonly featureId: string; readonly runId: string; readonly operationId: string;
+      readonly expectedHead: string; readonly candidateCommit?: string;
+    })
   | ParsedExecutionRepairAuthorize
   | ParsedPhaseDeliveryApprove
   | ParsedExecutionRecovery
@@ -4551,10 +4569,12 @@ function buildRetention(scan: ScanResult, state: ParseState, spec: AppCommandSpe
   if (spec.commandId === 'retention.evaluation') {
     return { ...base, command: 'retention', commandId: 'retention.evaluation' };
   }
+  const previewDigest = optionalSha256Option(scan, '--preview-digest', state, 'preview-digest');
   return {
     ...base,
     command: 'retention',
     commandId: 'retention.cleanup',
+    ...(previewDigest === undefined ? {} : { previewDigest }),
     ...(optionalCommandId(scan, state) === undefined ? {} : { explicitCommandId: optionalCommandId(scan, state) }),
   };
 }
@@ -5141,9 +5161,12 @@ function requireSessionId(raw: string, state: ParseState): string {
 }
 
 /** 执行预算文件（缺失即缺少预算；形态校验在 app/execution.ts 纯层）。 */
-function requireBudgetFile(scan: ScanResult, state: ParseState): string {
+function requireBudgetFile(scan: ScanResult, state: ParseState): string;
+function requireBudgetFile(scan: ScanResult, state: ParseState, optional: true): string | undefined;
+function requireBudgetFile(scan: ScanResult, state: ParseState, optional?: true): string | undefined {
   const raw = takeOption(scan, '--input');
   if (raw === undefined) {
+    if (optional) return undefined;
     fail(state, 'missing_budget', 'input');
   }
   if (raw.length === 0 || raw.includes('\0')) {
@@ -5193,7 +5216,7 @@ function buildExecution(
         operation: 'execution.preview',
         projectId: requireProjectId(requireOption(scan, '--project', state, 'project'), state),
         ...selector,
-        inputFile: requireBudgetFile(scan, state),
+        inputFile: requireBudgetFile(scan, state, true),
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
       };
     }
@@ -5231,7 +5254,7 @@ function buildExecution(
         operation: 'execution.start',
         projectId,
         ...selector,
-        inputFile: requireBudgetFile(scan, state),
+        inputFile: requireBudgetFile(scan, state, true),
         previewDigest: requirePreviewDigest(scan, state),
         confirm: true,
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
@@ -5249,6 +5272,7 @@ function buildExecution(
     }
     case 'execution.revise': {
       const explicitCommandId = optionalCommandId(scan, state);
+      const runId = takeOption(scan, '--run');
       return {
         ...base,
         command: 'execution',
@@ -5258,6 +5282,7 @@ function buildExecution(
         batchId: requireBatchId(scan.positionals[0] as string, state),
         revision: requireRevision(scan, state),
         reason: requireReason(scan, state),
+        ...(runId === undefined ? {} : { runId: requireRunId(runId, state) }),
         inputFile: requireBudgetFile(scan, state),
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
       };
@@ -5276,10 +5301,19 @@ function buildExecution(
     case 'execution.finalize': {
       if (!scan.bools.has('--confirm')) fail(state, 'confirmation_required', 'confirm');
       const explicitCommandId = optionalCommandId(scan, state);
+      const reverify = scan.options.has('--reverify-candidate');
+      if ((scan.options.has('--candidate-revision') || scan.options.has('--candidate-commit')) && !reverify) fail(state, 'conflicting_options', 'reverify-candidate');
+      if (reverify && scan.options.has('--repair-authorization')) fail(state, 'conflicting_options', 'repair-authorization');
+      const candidateRevision = reverify ? requireOption(scan, '--candidate-revision', state, 'candidateRevision') : undefined;
+      const candidateCommit = reverify ? requireOption(scan, '--candidate-commit', state, 'candidateCommit') : undefined;
+      if (reverify && (!/^[1-9][0-9]*$/.test(candidateRevision!) || !Number.isSafeInteger(Number(candidateRevision)))) fail(state, 'invalid_revision', 'candidateRevision');
+      if (reverify && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(candidateCommit!)) fail(state, 'invalid_digest', 'candidateCommit');
       return {
         ...base,
         command: 'execution',
         commandId: 'execution.finalize',
+        ...(reverify ? { reverification: { candidateId: requirePlanIdOption(scan, '--reverify-candidate', state, 'candidateId'),
+          expectedCandidateRevision: Number(candidateRevision), candidateCommitSha: candidateCommit! } } : {}),
         ...(scan.options.get('--repair-authorization')===undefined?{}:{repairAuthorizationId:requirePlanIdOption(scan,'--repair-authorization',state,'repairAuthorizationId')}),
         operation: 'execution.batch.finalize',
         projectId: requireProjectId(requireOption(scan, '--project', state, 'project'), state),
@@ -5558,6 +5592,13 @@ function buildExecution(
         fail(state, 'missing_control_target');
       }
       const explicitCommandId = optionalCommandId(scan, state);
+      const recoveryOnly = scan.bools.has('--recovery-only');
+      if (recoveryOnly && spec.commandId === 'execution.pause') {
+        fail(state, 'conflicting_options', 'recovery-only');
+      }
+      if (recoveryOnly && runId === undefined) {
+        fail(state, 'conflicting_options', 'recovery-only');
+      }
       const shared = {
         ...base,
         command: 'execution' as const,
@@ -5567,10 +5608,32 @@ function buildExecution(
           : { targetKind: 'batch' as const, targetId: requireBatchId(batchId as string, state) }),
         expectedRevision: requireRevision(scan, state),
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
+        ...(recoveryOnly ? { recoveryOnly: true as const } : {}),
       };
       return spec.commandId === 'execution.pause'
         ? { ...shared, commandId: 'execution.pause', operation: 'execution.pause' }
         : { ...shared, commandId: 'execution.resume', operation: 'execution.resume' };
+    }
+    case 'execution.reverify-integration': {
+      if (!scan.bools.has('--confirm')) fail(state, 'confirmation_required', 'confirm');
+      const explicitCommandId = optionalCommandId(scan, state);
+      const operationId = scan.positionals[0] as string;
+      if (!isUuidV4(operationId) && !/^[a-f0-9]{64}$/.test(operationId)) fail(state, 'invalid_digest', 'operationId');
+      const expectedHead = requireOption(scan, '--expected-head', state, 'expectedHead');
+      const candidateCommit = scan.options.get('--candidate-commit')?.[0];
+      const isCommit = (sha: string) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha);
+      if (!isCommit(expectedHead)) fail(state, 'invalid_digest', 'expectedHead');
+      if (candidateCommit !== undefined && (!isCommit(candidateCommit) || candidateCommit === expectedHead)) {
+        fail(state, 'invalid_digest', 'candidateCommit');
+      }
+      return { ...base, command: 'execution', commandId: 'execution.reverify-integration', confirm: true,
+        projectId: requireProjectId(requireOption(scan, '--project', state, 'project'), state),
+        featureId: requirePlanIdOption(scan, '--feature', state, 'featureId'),
+        runId: requireRunId(requireOption(scan, '--run', state, 'runId'), state),
+        batchId: requireBatchId(requireOption(scan, '--batch', state, 'batchId'), state),
+        revision: requireRevision(scan, state), operationId, expectedHead,
+        ...(candidateCommit === undefined ? {} : { candidateCommit }),
+        ...(explicitCommandId === undefined ? {} : { explicitCommandId }) };
     }
     case 'execution.retry-final': {
       const explicitCommandId = optionalCommandId(scan, state);

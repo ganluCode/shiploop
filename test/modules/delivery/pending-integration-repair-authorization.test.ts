@@ -20,7 +20,7 @@ import { createArtifactFileStore } from '../../../packages/core/src/adapters/fs/
 import { createArtifactPublisher } from '../../../packages/core/src/application/artifact-publish.ts';
 import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src/ports/runtime-capabilities.ts';
 import type { WorkspaceInspection } from '../../../packages/core/src/ports/workspace-inspector.ts';
-import { createIntegrationRepairRuntimeAuthority, integrationRepairCandidatePaths } from '../../../packages/core/src/adapters/integration-repair-runtime.ts';
+import { createIntegrationRepairRuntimeAuthority, integrationRepairCandidatePaths, assertIntegrationRepairRetryWorkspace } from '../../../packages/core/src/adapters/integration-repair-runtime.ts';
 import { createProductionPiGitAgentDriver } from '../../../packages/host/src/runtime/production-pi-git-agent.ts';
 import { createPiRuntimeDescriptor } from '../../../packages/host/src/runtime/pi-adapter.ts';
 import type { WorkRuntimeFactory } from '../../../packages/core/src/adapters/composition.ts';
@@ -32,6 +32,8 @@ import { gitAgentIntegrationCommitPlan, gitAgentIntegrationCommitResult } from '
 import { gitOperationCommitMessage } from '../../../packages/core/src/ports/controlled-git-commit.ts';
 import type { GitCommitAuthorization } from '../../../packages/core/src/ports/controlled-git-commit.ts';
 import type { GitOperationRecord } from '../../../packages/core/src/ports/git-operations.ts';
+import { createSqliteGitAgentRepairQueryStore } from '../../../packages/core/src/adapters/sqlite/git-agent-repair-query-store.ts';
+import { createSqliteDispatchRecovery } from '../../../packages/core/src/adapters/sqlite/dispatch-recovery.ts';
 
 const hash = (value: unknown) => createHash('sha256').update(stableStringify(value)).digest('hex');
 const repairLaunch = '96bd4415-efba-420a-82ec-875c2599659a';
@@ -208,6 +210,51 @@ async function consumerFixture(tokenGrant = 100, maxRuns = BUDGET.batch.maxRuns)
   return { ...x, attempts, identity, transact, runtime, store, consumer, starts: () => starts, candidates: () => candidates };
 }
 
+function unboundRuntimeRequest(x: Awaited<ReturnType<typeof consumerFixture>>) {
+  const { attempt } = x.store.claim();
+  const { schemaVersion: _s, authorizationDigest: _a, commandDigest: _c, ...body } = attempt.request;
+  return createGitAgentRuntimeRequest({ authorization: createGitAgentRepairRequest({ ...body, budget: {
+    remainingAttempts: 1, remainingTokens: attempt.maxTokens, remainingRuntimeMs: attempt.maxRuntimeMs,
+    deadlineUtcMs: attempt.deadlineUtcMs,
+  } }, { nowUtcMs: NOW + 2 }), claim: { ...x.identity, authorizationVersion: x.identity.executionVersion },
+    invocationId: `${x.identity.attemptId}-invocation`, executionVersion: x.identity.executionVersion });
+}
+
+it('continues the same durable unbound admission without another reservation or Attempt', async () => {
+  const x = await consumerFixture();
+  const before = x.store.claim().attempt;
+  expect(await x.consumer().consume()).toMatchObject({ outcome: 'candidate', attempt: { attemptId: before.attemptId } });
+  expect(x.starts()).toBe(1);
+  expect(x.counts()).toMatchObject({ attempts_created: 1, runtime_starts: 1 });
+});
+
+it.each([1, 1001])('binds against the absolute deadline rather than elapsed milliseconds; delay=%s', async delay => {
+  const x = await consumerFixture();
+  const request = unboundRuntimeRequest(x);
+  const attempts = createSqliteIntegrationRepairAttempts(x.f.box.session, { nowUtcMs: () => NOW + 2 + delay });
+  const bind = () => x.transact(tx => attempts.bind(tx, x.identity, request));
+  if (delay === 1) expect(bind().attempt.runtimeRequest).toEqual(request);
+  else expect(bind).toThrow(expect.objectContaining({ details: { reason: 'budget_exhausted' } }));
+});
+
+it('retains a provably unbound integration dispatch for its own consumer across startup', async () => {
+  const x = await consumerFixture();
+  x.store.claim();
+  const recovery = createSqliteDispatchRecovery(x.f.box.session, { nowUtcMs: () => NOW + 3 });
+  expect(x.transact(() => recovery.fence(NOW + 3))).toMatchObject({ blocked: false });
+  expect(x.db.prepare('SELECT state FROM run_dispatch_claims').all()).toEqual([{ state: 'held' }]);
+  expect(x.db.prepare('SELECT state FROM execution_slot_claims').all()).toEqual([{ state: 'held' }]);
+});
+
+it.each(['candidate', 'unknown'])('startup keeps the repair dispatch for %s and blocks only uncertain execution', async kind => {
+  const x = await consumerFixture();
+  if (kind === 'candidate') await x.consumer().consume();
+  else x.store.bind(unboundRuntimeRequest(x));
+  const recovery = createSqliteDispatchRecovery(x.f.box.session, { nowUtcMs: () => NOW + 3 });
+  expect(x.transact(() => recovery.fence(NOW + 3))).toMatchObject({ blocked: kind === 'unknown' });
+  expect(x.db.prepare('SELECT state FROM run_dispatch_claims').all()).toEqual([{ state: 'held' }]);
+});
+
 it('[case:integration-repair-durable-consume] commits one admission before Runtime and replays candidate without another start', async () => {
   const x = await consumerFixture();
   expect(await x.consumer().consume()).toMatchObject({ outcome: 'candidate', replayed: false });
@@ -219,6 +266,114 @@ it('[case:integration-repair-durable-consume] commits one admission before Runti
   expect(x.db.prepare('SELECT status,started_at FROM runs WHERE id=?').get(x.run.id)).toEqual({ status: 'queued', started_at: null });
   expect(x.db.prepare('SELECT count(*) AS n FROM attempts').get()).toEqual({ n: 0 });
   expect(x.f.operations.getGitOperation(x.request.projectId, x.intent.operationId)).toEqual(x.failed);
+});
+
+async function failedConsumerFixture(noChange = false, partial = false) {
+  const x = await consumerFixture();
+  const runtime: GitAgentRuntimeAdapter = { async start(request) {
+    x.transact(tx => x.attempts.confirmProcess(tx, x.identity, {
+      launchId: repairLaunch, pid: 12345, processGroupId: 12345, startTime: 'test-start',
+    }));
+    return { result: Promise.resolve({ schemaVersion: 1, repairId: request.authorization.repairId,
+      execution: request.execution, terminal: noChange ? 'no_change' : 'failed', changedPaths: partial ? ['src/conflict.ts'] : [],
+      verification: { strategyId: request.authorization.verification.strategyId,
+        strategyDigest: request.authorization.verification.digest, outputDigest: null, exitCode: null },
+      usage: { consumedTokens: 0, runtimeMs: 10 },
+      failure: noChange ? null : { classification: 'runtime', code: 'connection_interrupted' }, stop: { confirmed: true, detail: null } }),
+      stopped: Promise.resolve({ confirmed: true, detail: null }), cancel: async () => ({ accepted: true, reason: null }) };
+  } };
+  expect(await x.consumer(runtime).consume()).toMatchObject(noChange ? { outcome: 'candidate' }
+    : { outcome: 'blocked', reason: 'connection_interrupted' });
+  const { schemaVersion: _s, authorizationDigest: _a, commandDigest: _c, ...body } = x.request;
+  const request = createGitAgentRepairRequest({ ...body, repairId: randomUUID(), commandId: randomUUID() }, { nowUtcMs: NOW });
+  return { ...x, retryRequest: request, retryFence: { ...x.fence, expectedRevision: 2 } };
+}
+
+it.each([false, true])('reauthorizes a stopped unsuccessful repair without erasing evidence or resetting usage; no_change=%s', async noChange => {
+  const x = await failedConsumerFixture(noChange);
+  const old = x.store.read(), counts = x.counts();
+  const receipt = x.authorize(x.retryFence, x.retryRequest);
+  expect(x.authorize(x.retryFence, x.retryRequest)).toEqual(receipt);
+  expect(x.counts()).toEqual(counts);
+  expect(x.store.read()).toEqual(old);
+  expect(x.db.prepare('SELECT state FROM run_dispatch_claims').all()).toEqual([{ state: 'released' }]);
+  const next = { ...x.identity, repairId: x.retryRequest.repairId, attemptId: randomUUID() };
+  const admission = x.transact(tx => x.attempts.claim(tx, next));
+  expect(admission.attempt.dispatch.claimVersion).toBe(2);
+  expect(x.transact(tx => x.attempts.claim(tx, next)).fresh).toBe(false);
+  expect(x.counts()).toMatchObject({ runs_created: 2, attempts_created: 2, runtime_starts: 2 });
+  expect(x.db.prepare('SELECT state,origin,resumed_from_claim_id FROM run_dispatch_claims ORDER BY claim_version').all())
+    .toEqual([{ state: 'released', origin: 'dispatch', resumed_from_claim_id: null },
+      { state: 'held', origin: 'resume', resumed_from_claim_id: old.dispatch.claimId }]);
+  expect(x.db.prepare('SELECT count(*) AS n FROM integration_repair_authorizations').get()).toEqual({ n: 2 });
+  expect(x.db.pragma('foreign_key_check')).toEqual([]);
+});
+
+it('retains a stopped partial repair and authorizes another attempt within the same exact paths', async () => {
+  const x = await failedConsumerFixture(false, true);
+  const before = x.store.read();
+  expect(before.output?.changedPaths).toEqual(['src/conflict.ts']);
+  x.authorize(x.retryFence, x.retryRequest);
+  expect(x.store.read()).toEqual(before);
+  expect(x.counts()).toMatchObject({ attempts_created: 1, runtime_starts: 1 });
+});
+
+it.each(['unstarted', 'active', 'candidate'])('rejects repair reauthorization for %s and keeps the old dispatch', async reason => {
+  const x = await consumerFixture();
+  if (reason !== 'unstarted' && reason !== 'active') await x.consumer().consume();
+  if (reason === 'active') x.store.claim();
+  const { schemaVersion: _s, authorizationDigest: _a, commandDigest: _c, ...body } = x.request;
+  const request = createGitAgentRepairRequest({ ...body, repairId: randomUUID(), commandId: randomUUID() }, { nowUtcMs: NOW });
+  const counts = x.counts(), claims = x.db.prepare('SELECT * FROM run_dispatch_claims').all();
+  expect(() => x.authorize({ ...x.fence, expectedRevision: 2 }, request)).toThrow(expect.objectContaining({
+    details: { reason: reason === 'candidate' ? 'repair_retry_not_safe' : 'repair_stop_unconfirmed' },
+  }));
+  expect(x.counts()).toEqual(counts);
+  expect(x.db.prepare('SELECT * FROM run_dispatch_claims').all()).toEqual(claims);
+  expect(x.db.prepare('SELECT count(*) AS n FROM integration_repair_authorizations').get()).toEqual({ n: 1 });
+});
+
+it.each(['wrong_owner', 'budget', 'recheck', 'unknown_process'])('rolls back failed repair retry for %s', async reason => {
+  const x = await failedConsumerFixture();
+  if (reason === 'budget') x.setClock(NOW + 20000);
+  if (reason === 'unknown_process') x.db.prepare("INSERT INTO integration_processes VALUES(?,?,?,'{}',0,?)")
+    .run(x.request.projectId, x.intent.operationId, 'unconfirmed-writer', NOW);
+  const counts = x.counts(), claims = x.db.prepare('SELECT * FROM run_dispatch_claims').all();
+  expect(() => x.transact(tx => x.service().authorize(tx, x.retryRequest,
+    reason === 'wrong_owner' ? { ...x.retryFence, ownerId: 'someone-else' } : x.retryFence,
+    () => { if (reason === 'recheck') throw new Error('approval changed'); }))).toThrow(reason === 'recheck' ? 'approval changed'
+      : expect.objectContaining({ details: { reason: reason === 'wrong_owner' ? 'integration_owner_or_revision_changed'
+        : reason === 'budget' ? 'budget_exhausted' : 'integration_stop_unconfirmed' } }));
+  expect(x.counts()).toEqual(counts);
+  expect(x.db.prepare('SELECT * FROM run_dispatch_claims').all()).toEqual(claims);
+  expect(x.store.read().output?.failureCode).toBe('connection_interrupted');
+  expect(x.db.prepare('SELECT count(*) AS n FROM integration_repair_authorizations').get()).toEqual({ n: 1 });
+});
+
+it('exposes pending integration repairs and stopped failure evidence through the public query store', async () => {
+  const x = await failedConsumerFixture();
+  const query = createSqliteGitAgentRepairQueryStore(x.f.box.session);
+  const view = query.readGitAgentRepair(x.request.projectId, x.request.repairId);
+  expect(view).toMatchObject({ request: x.request, receipt: { runId: x.run.id },
+    attempts: [{ id: x.identity.attemptId, stoppedAtUtcMs: NOW + 2,
+      output: { status: 'failed', failureCode: 'connection_interrupted' } }] });
+  expect(query.listGitAgentRepairs(x.request.projectId, { limit: 1, afterId: null }).records).toEqual([view]);
+  expect(query.readGitAgentRepair('another-project', x.request.repairId)).toBeUndefined();
+});
+
+it.each(['held', 'quarantined', 'no_change'])('reconciles %s dispatch of a stopped unsuccessful integration repair without releasing its integration resources', async state => {
+  const x = await failedConsumerFixture(state === 'no_change');
+  if (state === 'quarantined') {
+    x.db.prepare("UPDATE run_dispatch_claims SET state='quarantined',reason='dispatch_unstarted_evidence_incomplete',settled_at=?").run(NOW + 3);
+    x.db.prepare("UPDATE execution_slot_claims SET state='quarantined',reason='dispatch_unstarted_evidence_incomplete'").run();
+  }
+  const attempt = x.store.read();
+  const recovery = createSqliteDispatchRecovery(x.f.box.session, { nowUtcMs: () => NOW + 3 });
+  expect(x.transact(() => recovery.fence(NOW + 3))).toMatchObject({ blocked: false, attemptIds: [] });
+  expect(x.db.prepare('SELECT state FROM run_dispatch_claims').all()).toEqual([{ state: 'released' }]);
+  expect(x.db.prepare('SELECT state FROM execution_slot_claims').all()).toEqual([{ state: 'released' }]);
+  expect(x.db.prepare('SELECT DISTINCT state FROM feature_resource_leases').all()).toEqual([{ state: 'held' }]);
+  expect(x.store.read()).toEqual(attempt);
 });
 
 it('[case:integration-repair-candidate-view] maps the original queued Run and stopped Attempt into the existing finalizer view without writing execution state', async () => {
@@ -250,7 +405,7 @@ it('[case:integration-repair-candidate-hold] persists the first finalizer hold a
 
 it('[case:integration-repair-finalizer-unknown-stop] a durable but unobserved writer is not handed to the finalizer or restarted', async () => {
   const x = await consumerFixture();
-  x.store.claim();
+  x.store.bind(unboundRuntimeRequest(x));
   const finalize = vi.fn();
   const consumer = createIntegrationRepairFinalizationConsumer({store:x.store,runtime:x.runtime,
     assertCurrent:async()=>{},candidates:{finalize},nowUtcMs:()=>NOW+2});
@@ -261,7 +416,7 @@ it('[case:integration-repair-finalizer-unknown-stop] a durable but unobserved wr
 
 it('[case:integration-repair-crash-no-restart] durable unobserved admission is held without another model or candidate', async () => {
   const x = await consumerFixture();
-  x.store.claim();
+  x.store.bind(unboundRuntimeRequest(x));
   expect(await x.consumer().consume()).toMatchObject({ outcome: 'blocked', reason: 'stop_unconfirmed' });
   expect(x.starts()).toBe(0);
   expect(x.candidates()).toBe(0);
@@ -479,6 +634,35 @@ it.each(['refs','outside','mode','index','deleted'] as const)('[case:integration
     tracked:after.contents.tracked.map(entry=>({...entry,...(change === 'mode' ? {mode:493} : {indexObject:'b'.repeat(40)})}))}};
   if (change === 'deleted') after = {...after,contents:{...after.contents,tracked:[]}};
   expect(() => integrationRepairCandidatePaths(before,after,['src/conflict.ts'])).toThrow();
+});
+
+it('freezes current refs for an explicitly reauthorized retry while keeping active runtime refs immutable', async () => {
+  const x = await contextFixture();
+  await x.service().prepare(x.request.projectId, x.request.repairId);
+  const { before } = await x.service().read(x.request.projectId, x.request.repairId);
+  const after = { ...before, refsDigest: hash('another-feature-ref') };
+  expect(() => assertIntegrationRepairRetryWorkspace(before, after)).not.toThrow();
+  expect(() => integrationRepairCandidatePaths(before, after, [])).toThrow();
+  for (const changed of [
+    { ...after, codeDigest: hash('changed') },
+    { ...after, statusPorcelainBase64: '' },
+    { ...after, repository: { ...after.repository, headCommit: 'a'.repeat(40) } },
+    { ...after, contents: { ...after.contents, tracked: [] } },
+  ]) expect(() => assertIntegrationRepairRetryWorkspace(before, changed)).toThrow();
+});
+
+it('preserves partial edits inside the original retry scope and rejects protected or index changes', async () => {
+  const x = await contextFixture();
+  await x.service().prepare(x.request.projectId, x.request.repairId);
+  const { before } = await x.service().read(x.request.projectId, x.request.repairId);
+  const after = { ...before, codeDigest: hash('partial'), contents: { ...before.contents,
+    tracked: before.contents.tracked.map(entry => ({ ...entry, digest: hash('partial-file'), sizeBytes: 15 })) } };
+  expect(() => assertIntegrationRepairRetryWorkspace(before, after, ['src/conflict.ts'])).not.toThrow();
+  expect(() => assertIntegrationRepairRetryWorkspace(before, after, [])).toThrow();
+  expect(() => assertIntegrationRepairRetryWorkspace(before, { ...after, contents: { ...after.contents,
+    untracked: [{ ...before.contents.tracked[0], path: 'outside.md', protection: 'preserve' }] } }, ['src/conflict.ts'])).toThrow();
+  expect(() => assertIntegrationRepairRetryWorkspace(before, { ...after, contents: { ...after.contents,
+    tracked: after.contents.tracked.map(entry => ({ ...entry, indexObject: 'f'.repeat(40) })) } }, ['src/conflict.ts'])).toThrow();
 });
 
 it.each(['success','policy-drift','verification-failure','finalizer-success','publication-failure'] as const)('[case:integration-repair-production-authority-consume-%s] production Pi bridge uses frozen context and returns only a stopped candidate', async scenario => {

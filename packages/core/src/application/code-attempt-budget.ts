@@ -10,7 +10,7 @@ import { StorageError } from '../ports/errors.js';
 import type { StoredVerificationAggregationInput } from './verification-aggregate-service.js';
 import { aggregateMachineVerification } from './verification-aggregate.js';
 
-export type CheckFailureKind = 'code' | 'authentication' | 'configuration' | 'protocol' | 'timeout'
+export type CheckFailureKind = 'code' | 'required_test_missing' | 'authentication' | 'configuration' | 'protocol' | 'timeout'
   | 'environment' | 'recording' | 'unknown';
 
 /** Adapter-verified failure kinds, never inferred from output text or a nonzero exit alone. */
@@ -31,6 +31,7 @@ export function classifyCodeAttempt(
       || (check.status === 'failed' ? check.exitCode! <= 0 : check.exitCode !== 0)) return nonCode('process_uncertain');
     if (check.status === 'failed') {
       const count = input.testCounts?.[check.checkKey];
+      if (failures[check.checkKey] === 'required_test_missing' && count === undefined && check.exitCode === 1) continue;
       if (failures[check.checkKey] !== 'code') return nonCode('failure_not_code');
       if (!Number.isSafeInteger(count) || count! < 1) return nonCode('test_collection_unconfirmed');
     }

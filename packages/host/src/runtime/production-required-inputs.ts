@@ -40,7 +40,8 @@ export function createRequiredInputTools(options:{refs:readonly ExecutionInputRe
       signal?.throwIfAborted();const ref=find(params);const text=await options.read(ref);
       const content=Buffer.from(text,'utf8');
       if(content.length!==ref.sizeBytes||createHash('sha256').update(content).digest('hex')!==ref.contentHash) throw new Error('required_input_integrity');
-      return{content:[{type:'text',text}],details:{purpose:ref.purpose,artifactId:ref.artifactId,sha256:ref.contentHash,sizeBytes:ref.sizeBytes,verified:true}};
+      const verification={purpose:ref.purpose,artifactId:ref.artifactId,sha256:ref.contentHash,sizeBytes:ref.sizeBytes,verified:true};
+      return{content:[{type:'text',text:JSON.stringify(verification)},{type:'text',text}],details:verification};
     },
   },{
     name:'report_input_blocked',label:'report_input_blocked',executionMode:'sequential',

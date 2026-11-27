@@ -60,6 +60,41 @@ test('[case:all-tasks-read-only] complete report preserves all Tasks and indepen
   expect(passed.outcome.status).not.toBe('completed');
 });
 
+test('historical primary model is recovered only from verified same-task frozen input', async () => {
+  const f = await fixture();
+  const runId = (await f.start()).runId!;
+  const body = { projectId: f.projectId, featureId: f.featureId, taskId: 't-1',
+    task: { executionConfig: { runtime: 'fake', provider: 'historic-provider', model: 'historic-model' } } };
+  const attempt = reportAttempt(f, { id: 'historical-model', runId, snapshotBody: body });
+  reportSettlement(f, attempt);
+  const foreign = reportAttempt(f, { id: 'foreign-model', taskId: 't-2', runId, snapshotBody: body });
+  reportSettlement(f, foreign);
+  const before = reportDatabaseSnapshot(f);
+  const report = await queries(f).getFeatureReport(f.owner, { projectId: f.projectId, featureId: f.featureId });
+  expect(report.tasks.find(t => t.current.taskId === 't-1')?.attempts[0]?.resultEvidence?.routing?.selected)
+    .toEqual({ runtime: 'fake', provider: 'historic-provider', model: 'historic-model', source: 'input_snapshot' });
+  expect(report.tasks.find(t => t.current.taskId === 't-2')?.attempts[0]?.resultEvidence?.routing?.selected).toBeFalsy();
+  expect(report.usage.dimensions.some(item => item.model === 'historic-model')).toBe(true);
+  expect(reportDatabaseSnapshot(f)).toEqual(before);
+});
+
+test('[case:artifact-prefix-index] locator ranges use a covering scope index and preserve exact evidence ownership', async () => {
+  const f = await fixture();
+  const runId = (await f.start()).runId!;
+  const attempt = reportAttempt(f, { id: 'prefix-a', runId });
+  reportArtifact(f, 'owned-locator', `attempts/${attempt.id}/owned.json`);
+  reportArtifact(f, 'neighbor-locator', `attempts/${attempt.id}0/foreign.json`);
+  const prefix = `attempts/${attempt.id}/`;
+  const plan = f.session.database.prepare(`EXPLAIN QUERY PLAN SELECT * FROM artifacts
+    WHERE project_id = ? AND storage_locator >= ? AND storage_locator < ?`).all(
+      f.projectId, prefix, prefix.slice(0, -1) + '0');
+  expect(plan.map(row => (row as {detail: string}).detail).join(' ')).toMatch(
+    /artifacts_project_locator_index.*storage_locator>\?.*storage_locator<\?/);
+  const report = await queries(f).getFeatureReport(f.owner, { projectId: f.projectId, featureId: f.featureId });
+  expect(report.evidence.some(row => row.artifactId === 'owned-locator')).toBe(true);
+  expect(report.evidence.some(row => row.artifactId === 'neighbor-locator')).toBe(false);
+});
+
 test('[case:history-evidence-timing] cross-Run histories, overlapping Sessions, operations and partial metrics stay independent', async () => {
   const f = await fixture();
   const firstRun = (await f.start()).runId!;

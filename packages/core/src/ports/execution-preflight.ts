@@ -4,6 +4,7 @@ export interface ExecutionPreflightIssue {
   readonly kind: 'execution_preflight';
   readonly featureId: string;
   readonly taskId?: string;
+  readonly inputPath?: string;
   readonly stage: string;
   readonly reason: string;
 }

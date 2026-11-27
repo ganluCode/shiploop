@@ -42,6 +42,21 @@ const OWNER = createLocalOwnerPrincipal();
 const NOW = 1_900_000_000_000;
 const GIB = 1024 ** 3;
 
+it('does not follow managed area roots or database symlinks and never exceeds the entry budget', async () => {
+  const box = createTempSandbox('shiploop-usage-links-');
+  const outside = createTempSandbox('shiploop-usage-outside-');
+  try {
+    writeFileSync(join(outside.path, 'private'), 'secret');
+    symlinkSync(outside.path, join(box.path, 'projects'));
+    symlinkSync(join(outside.path, 'private'), join(box.path, 'core.sqlite'));
+    const scan = await createManagedAreaScanner({ dataRoot: box.path }).scan(1);
+    expect(scan.areas.find(area => area.area === 'projects')).toMatchObject({ status: 'unknown', reason: 'symlink_rejected' });
+    expect(scan.areas.find(area => area.area === 'database')).toMatchObject({ status: 'unknown', reason: 'symlink_rejected' });
+    expect(scan.entriesExamined).toBeLessThanOrEqual(1);
+    await expect(createManagedAreaScanner({ dataRoot: box.path }).scan(0)).rejects.toThrow();
+  } finally { box.cleanup(); outside.cleanup(); }
+});
+
 function restrictedWithoutGlobalRead(): TrustedPrincipal {
   return {
     principalId: '0a1b2c3d-4e5f-4678-9abc-def012345678',
@@ -255,7 +270,8 @@ describe('P07-3 / F-012 保留评估服务', () => {
     });
     const failed = await failing.evaluate(OWNER);
     expect(failed.managedUsage.areas.every(area => area.status === 'unknown')).toBe(true);
-    expect(failed.managedUsage.areas.map(area => area.reason)).toEqual(['EIO', 'EIO', 'EIO', 'EIO']);
+    expect(failed.managedUsage.areas).toHaveLength(6);
+    expect(failed.managedUsage.areas.every(area => area.reason === 'EIO')).toBe(true);
   });
 
   it('授权：local-owner 可评估；缺 settings.global.read 的受限主体 forbidden', async () => {
@@ -299,6 +315,10 @@ describe('P07-3 / F-012 受控数据根只读观测适配器（真实文件系�
       mkdirSync(join(root, 'backups', 'bk1'), { recursive: true });
       writeFileSync(join(root, 'backups', 'bk1', 'manifest.json'), '{}');
       writeFileSync(join(root, 'core.sqlite'), 'd'.repeat(200));
+      mkdirSync(join(root, 'logs', 'batches'), { recursive: true });
+      writeFileSync(join(root, 'logs', 'batches', 'active.log'), 'l'.repeat(90));
+      mkdirSync(join(root, 'cache'));
+      writeFileSync(join(root, 'cache', 'entry'), 'c'.repeat(20));
       // 符号链接：计入预算但不计字节、不跟随目标。
       symlinkSync(join(root, 'staging'), join(root, 'projects', 'p1', 'link-to-staging'));
 
@@ -310,6 +330,8 @@ describe('P07-3 / F-012 受控数据根只读观测适配器（真实文件系�
       expect(byArea.get('staging')).toMatchObject({ status: 'observed', bytes: 30, files: 1 });
       expect(byArea.get('backups')).toMatchObject({ status: 'observed', bytes: 2, files: 1 });
       expect(byArea.get('database')).toMatchObject({ status: 'observed', bytes: 200, files: 1 });
+      expect(byArea.get('logs')).toMatchObject({ status: 'observed', bytes: 90, files: 1 });
+      expect(byArea.get('cache')).toMatchObject({ status: 'observed', bytes: 20, files: 1 });
 
       // 预算耗尽：projects 目录项数超过预算 → partial + budgetExhausted。
       const exhausted = await scanner.scan(3);

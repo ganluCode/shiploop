@@ -31,6 +31,8 @@ import { createWorkResourceStopVerifier } from '../../../packages/core/src/appli
 import { NOW } from '../../helpers/p03-3/budget-fixture.ts';
 import { openClaimFixture } from '../../helpers/p03-4/task-claim-fixture.ts';
 import { git } from '../../helpers/git-repo.ts';
+import { verifyFeaturePlanApprovalInTransaction } from '../../../packages/core/src/application/plan-approval-verification.ts';
+import {createWorkspaceCleanupJournal} from '../../../packages/core/src/adapters/sqlite/workspace-cleanup-journal.ts';
 
 
 function resultReason(done: { receipt: { status: string; result?: unknown } }): unknown {
@@ -118,10 +120,27 @@ async function fixture(edges: string[][] = [[]]) {
     tick: () => { clock = NOW + 2000; } };
 }
 
+it('cleans delivered work against its frozen approval after current verification policy changes',async()=>{
+  const f=await fixture();try{
+    const a=f.assemble();await f.succeed();
+    const db=f.box.session.database;
+    db.prepare("UPDATE features SET status='completed',delivery_status='succeeded' WHERE id=?").run(f.box.featureId);
+    db.prepare("UPDATE tasks SET status='passed' WHERE feature_id=?").run(f.box.featureId);
+    db.prepare('INSERT INTO project_settings(id,created_at,project_id,revision,updated_at,schema_version,payload) VALUES(?,?,?,1,?,2,?)')
+      .run(randomUUID(),NOW,f.ids.projectId,NOW,JSON.stringify({schemaVersion:2,policies:{verification:{requireChecksBeforeDone:false}}}));
+    expect(f.box.atomic.transact('test.policy',tx=>verifyFeaturePlanApprovalInTransaction(tx,f.ids.projectId,f.box.featureId)).validity.valid).toBe(false);
+    const exp=await f.expected(a);
+    const done=await a.cleanerService.clean(f.cleanInput(exp));
+    expect(done.workspace.status).toBe('cleaned');
+    expect(existsSync(f.token.canonicalPath)).toBe(false);
+  }finally{f.box.close();}
+},60_000);
+
 it('automatically cleans a delivered and pushed Feature through the production coordinator, preserving its branch', async () => {
   const f=await fixture();
   try {
     const a=f.assemble();await f.succeed();
+    mkdirSync(join(f.token.canonicalPath,'docs/revisions/empty/options'),{recursive:true});
     const exp=await f.expected(a), db=f.box.session.database;
     db.prepare("UPDATE attempts SET status='succeeded' WHERE id=?").run(f.identity.attemptId);
     db.prepare("UPDATE tasks SET status='passed' WHERE id=?").run(f.ids.taskId);
@@ -131,15 +150,47 @@ it('automatically cleans a delivered and pushed Feature through the production c
       VALUES(?,?,?,'feature','origin',?,?,?,'succeeded',?,?)`).run(randomUUID(),f.ids.projectId,f.ids.runId,'d'.repeat(64),f.baseline.branch,exp.headCommit,NOW,NOW);
     const errors:unknown[]=[];
     const service=createSqliteFeatureWorkspaceCleanup({session:f.box.session,policy:async()=>({enabled:true}),onError:error=>errors.push(error),
+      confirmPush:async()=>true,journal:createWorkspaceCleanupJournal(f.box.session,()=>NOW),
       workspace:(p,id)=>a.workspaces.readWorkspace(p,id),inspector:async()=>a.inspector,
       publishEvidence:a.publishEvidence,clean:input=>a.cleanerService.clean(input),nowUtcMs:()=>NOW});
-    const outcome=await service.cleanFeature(f.ids.projectId,f.box.featureId);
+    const target={workspaceId:f.prepared.workspace.id,expectedWorkspaceRevision:a.workspaces.readWorkspace(f.ids.projectId,f.box.featureId)!.revision};
+    expect((await service.cleanFeature(f.ids.projectId,f.box.featureId,{...target,workspaceId:'other'})).reason).toBe('workspace_identity_changed');
+    expect((await service.cleanFeature(f.ids.projectId,f.box.featureId,{...target,expectedWorkspaceRevision:target.expectedWorkspaceRevision+1})).reason).toBe('stale_workspace_revision');
+    const outcome=await service.cleanFeature(f.ids.projectId,f.box.featureId,target);
     expect(errors).toEqual([]);
     expect(outcome).toEqual({status:'cleaned',reason:'cleanup_succeeded'});
     expect(existsSync(f.token.canonicalPath)).toBe(false);
     expect(git(['rev-parse',`refs/heads/${f.baseline.branch}`],f.box.box.repoDirA).trim()).toBe(exp.headCommit);
     expect(a.workspaces.readWorkspace(f.ids.projectId,f.box.featureId)!.status).toBe('cleaned');
     expect(service.list()).toEqual([]);
+    expect(await service.cleanFeature(f.ids.projectId,f.box.featureId,target)).toEqual({status:'already_cleaned',reason:'workspace_already_cleaned'});
+  }finally{f.box.close();}
+},60_000);
+
+it('recovers coordinator cleanup after deletion before the result receipt is saved',async()=>{
+  const f=await fixture();try{
+    const a=f.assemble();await f.succeed();
+    const exp=await f.expected(a),db=f.box.session.database;
+    db.prepare("UPDATE attempts SET status='succeeded' WHERE id=?").run(f.identity.attemptId);
+    db.prepare("UPDATE tasks SET status='passed' WHERE id=?").run(f.ids.taskId);
+    db.prepare("UPDATE features SET status='completed',delivery_status='succeeded' WHERE id=?").run(f.box.featureId);
+    db.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(f.ids.runId);
+    db.prepare(`INSERT INTO git_pushes(operation_id,project_id,run_id,boundary,remote,remote_digest,branch,commit_sha,status,created_at,updated_at)
+      VALUES(?,?,?,'feature','origin',?,?,?,'succeeded',?,?)`).run(randomUUID(),f.ids.projectId,f.ids.runId,'d'.repeat(64),f.baseline.branch,exp.headCommit,NOW,NOW);
+    let failOnce=true;
+    const cleaner=createWorkspaceCleanerService({store:{...a.cleanerStore,finish(...args){
+      if(failOnce){failOnce=false;throw new Error('injected_result_save_interruption');}
+      return a.cleanerStore.finish(...args);
+    }},gitLock:createGitPublicMetadataLock(),cleaner:createFeatureWorktreeCleaner({inspector:a.inspector,confirmProcessIdentity:async id=>({launchId:id.launchId})}),publishEvidence:a.publishEvidence});
+    const options={session:f.box.session,policy:async()=>({enabled:true}),confirmPush:async()=>true,
+      journal:createWorkspaceCleanupJournal(f.box.session,()=>NOW),workspace:(p:string,id:string)=>a.workspaces.readWorkspace(p,id),
+      inspector:async()=>a.inspector,publishEvidence:a.publishEvidence,clean:(input:WorkspaceCleanerInput)=>cleaner.clean(input),nowUtcMs:()=>NOW};
+    const target={workspaceId:f.prepared.workspace.id,expectedWorkspaceRevision:a.workspaces.readWorkspace(f.ids.projectId,f.box.featureId)!.revision};
+    expect((await createSqliteFeatureWorkspaceCleanup(options).cleanFeature(f.ids.projectId,f.box.featureId,target)).status).toBe('retained');
+    expect(existsSync(f.token.canonicalPath)).toBe(false);
+    expect((await createSqliteFeatureWorkspaceCleanup(options).cleanFeature(f.ids.projectId,f.box.featureId,target)).status).toBe('cleaned');
+    expect(a.workspaces.readWorkspace(f.ids.projectId,f.box.featureId)!.status).toBe('cleaned');
+    expect(git(['rev-parse',`refs/heads/${f.baseline.branch}`],f.box.box.repoDirA).trim()).toBe(exp.headCommit);
   }finally{f.box.close();}
 },60_000);
 
@@ -208,16 +259,34 @@ it('cleans a safe successful worktree non-forcibly inside the Git lock, preservi
   } finally { f.box.close(); }
 }, 60_000);
 
-it('retains dependency directories skipped by source scans, including ones created after authorization', async () => {
+it.each(['node_modules', 'release'])('rechecks generated %s directories created after authorization', async directory => {
   const f=await fixture();
   try {
     const a=f.assemble();await f.succeed();const exp=await f.expected(a);
+    writeFileSync(join(f.baseline.gitCommonDir,'info','exclude'),`${directory}/\n`);
+    mkdirSync(join(f.token.canonicalPath,directory));
+    writeFileSync(join(f.token.canonicalPath,directory,'local-data.txt'),'preserve');
+    const inspection=await a.inspector.inspect(f.baseline);
+    expect(directory==='release'?inspection.excludedGeneratedPaths:inspection.excludedDependencyPaths).toContain(directory);
+    const done=await a.cleanerService.clean(f.cleanInput(exp));
+    expect(done.operation.status).toBe(directory==='release'?'failed':'succeeded');
+    if(directory==='release') {
+      expect(resultReason(done)).toBe('generated_content_protected');
+      expect(readFileSync(join(f.token.canonicalPath,directory,'local-data.txt'),'utf8')).toBe('preserve');
+    }else{
+      expect(existsSync(f.token.canonicalPath)).toBe(false);
+      expect(git(['rev-parse',`refs/heads/${f.baseline.branch}`],f.workspace.binding.canonicalPath).trim()).toBe(exp.headCommit);
+    }
+  }finally{f.box.close();}
+},60_000);
+
+it('retains an unignored dependency directory even though source scanning excludes its contents', async()=>{
+  const f=await fixture();try{
+    const a=f.assemble();await f.succeed();const exp=await f.expected(a);
     mkdirSync(join(f.token.canonicalPath,'node_modules'));
     writeFileSync(join(f.token.canonicalPath,'node_modules','local-data.txt'),'preserve');
-    expect((await a.inspector.inspect(f.baseline)).excludedDependencyPaths).toContain('node_modules');
     const done=await a.cleanerService.clean(f.cleanInput(exp));
     expect(done.operation.status).toBe('failed');
-    expect(resultReason(done)).toBe('dependency_content_protected');
     expect(readFileSync(join(f.token.canonicalPath,'node_modules','local-data.txt'),'utf8')).toBe('preserve');
   }finally{f.box.close();}
 },60_000);

@@ -10,7 +10,7 @@ import { openBudgetFixture, NOW, type BudgetFixture } from '../../helpers/p03-3/
 import { createRestrictedPrincipal } from '../../helpers/p02-2/principals.ts';
 import type { FeatureDeliveryDependencies } from '../../../packages/core/src/application/feature-delivery-commands.ts';
 import { hostCapabilitiesForDelivery, validateHandshakeResponse } from '../../../packages/host/src/contract/index.ts';
-import { CURRENT_SCHEMA_VERSION } from '../../../packages/host/src/contract/constants.ts';
+import { CURRENT_HANDSHAKE_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION } from '../../../packages/host/src/contract/constants.ts';
 
 const CODE = 'ab'.repeat(32);
 
@@ -80,6 +80,45 @@ async function fixture() {
 }
 
 describe('F-008 Feature delivery commands', () => {
+  it('forwards and replays a committed candidate only in verification retry mode', async () => {
+    const box = await openBudgetFixture(); boxes.push(box);
+    const ids = await box.start();
+    const payload = { featureId: box.featureId, runId: ids.runId, batchId: ids.batchId,
+      operationId: 'a'.repeat(64), inputDigest: CODE,
+      resolution: { expectedHead: 'b'.repeat(40), candidateCommit: 'c'.repeat(40), files: [], retryVerification: true } };
+    const input = { ...envelope(box.projectId, box.featureId, ids.runId, ids.batchId, payload.operationId, 'git.operation.start'), payload };
+    const resolve = vi.fn(async (_input: unknown) => ({ outcome: 'resolved', runtimeCalled: false }));
+    const service = createCommandService({ atomicStore: box.atomic, nowUtcMs: () => NOW, integrationResolution: resolve });
+    expect(await service.submit(box.owner, input)).toMatchObject({ status: 'completed' });
+    expect(await service.submit(box.owner, input)).toMatchObject({ replayed: true });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(resolve.mock.calls[0]![0]).toMatchObject({ resolution: payload.resolution });
+    for (const change of [{ candidateCommit: payload.resolution.expectedHead }, { candidateCommit: 'HEAD' },
+      { retryVerification: undefined, gitAgent: true }]) {
+      expect(() => validateCommandEnvelope({ ...input, payload: { ...payload,
+        resolution: { ...payload.resolution, ...change } } })).toThrow();
+    }
+  });
+
+  it('admits a scoped GitAgent integration repair once through the public command', async () => {
+    const box = await openBudgetFixture(); boxes.push(box);
+    const ids = await box.start();
+    const input = { ...envelope(box.projectId, box.featureId, ids.runId, ids.batchId, 'a'.repeat(64), 'git.operation.start'),
+      payload: { featureId: box.featureId, runId: ids.runId, batchId: ids.batchId, operationId: 'a'.repeat(64),
+        inputDigest: CODE, resolution: { expectedHead: 'b'.repeat(40), files: [], gitAgent: true } } };
+    const resolve = vi.fn(async (_input: unknown) => ({ outcome: 'repair_authorized', runtimeCalled: false, repairId: 'repair' }));
+    const service = createCommandService({ atomicStore: box.atomic, nowUtcMs: () => NOW, integrationResolution: resolve });
+    const [first, replay] = await Promise.all([service.submit(box.owner, input), service.submit(box.owner, input)]);
+    expect(first).toMatchObject({ status: 'completed', result: { outcome: 'repair_authorized', runtimeCalled: false } });
+    expect(replay.replayed).toBe(true);
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(resolve.mock.calls[0]![0]).toMatchObject({ commandId: input.commandId, resolution: input.payload.resolution });
+    for (const change of [{ gitAgent: false }, { gitAgent: true, retryVerification: true },
+      { gitAgent: true, files: [{ path: 'src/conflict.ts', contentHash: CODE }] }]) {
+      expect(() => validateCommandEnvelope({ ...input, payload: { ...input.payload,
+        resolution: { ...input.payload.resolution, ...change } } })).toThrow();
+    }
+  });
   it('authorizes digest-bound manual integration resolution once and replays its receipt', async () => {
     const box = await openBudgetFixture(); boxes.push(box);
     const ids = await box.start();
@@ -234,7 +273,7 @@ describe('F-008 Feature delivery commands', () => {
     hosts.push(host);
     const client = await connectToHost({ canonicalRoot: f.box.box.dataRoot });
     try {
-      expect(client.handshake.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+      expect(client.handshake.schemaVersion).toBe(CURRENT_HANDSHAKE_SCHEMA_VERSION);
       expect(client.handshake.capabilities.application.commands.includes(operations[1])).toBe(available);
     } finally { client.close(); }
     const token = readFileSync(join(f.box.box.dataRoot, 'host', 'auth.token'), 'utf8');
@@ -286,6 +325,6 @@ describe('F-008 Feature delivery commands', () => {
       ...input.capabilities, application: { ...input.capabilities.application,
         commands: [...input.capabilities.application.commands, operations[0]] },
     } }, expected)).toThrow(expect.objectContaining({ details: expect.objectContaining({ reason: 'capability_mismatch' }) }));
-    expect(() => validateHandshakeResponse({ ...input, schemaVersion: CURRENT_SCHEMA_VERSION + 1 }, expected)).toThrow();
+    expect(() => validateHandshakeResponse({ ...input, schemaVersion: CURRENT_HANDSHAKE_SCHEMA_VERSION + 1 }, expected)).toThrow();
   });
 });

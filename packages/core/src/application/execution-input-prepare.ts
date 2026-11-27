@@ -24,8 +24,8 @@
  *      身份漂移固化 rejected 回执（零事件、零可绑定结果）；
  * - 身份重核按**内容身份**而非裸 revision：纯标签编辑（Phase/Feature/Task
  *   labels CAS）只递增 revision 不改变 planDigest/策略副本内容，不误报业务
- *   失效；默认 modelMap 变化不进入任何捕获身份（策略按副本使用，不重读
- *   路由），天然不触发；
+ *   失效；新 Task 准备时解析当前 modelMap，认领前配置漂移拒绝旧输入。
+ *   认领成功后使用 Attempt 的固定输入，不再重新解析默认模型；
  * - 失败证据保留：任一必需制品缺失、篡改、超预算或发布失败都不留下可绑定
  *   的半完整制品组——已发布制品保持不可变（本身是可核对证据），索引沿用
  *   既有 pending/failed 与残留核对行为，不覆盖、不自动删除任何已有正式输入；
@@ -41,6 +41,7 @@
  * （P03-3/4）、通用知识检索、强 OS 沙箱。
  */
 import { createHash, randomBytes } from 'node:crypto';
+import { resolveTaskRuntimeStrategy } from './task-runtime-strategy.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import { mapProjectLookupError } from '../ports/authorization.js';
 import {
@@ -502,11 +503,21 @@ export function createExecutionInputPrepareService(
       }
 
       /* 阶段 2b：必需输入采集（事务外文件/索引 I/O 由 F-004 用例承担）。 */
-      if (payload.items.length > limits.maxRequiredItems) {
+      // Failure evidence is required Runtime input, just like requirements.
+      // Its artifact identity also provides an unambiguous purpose for multiple reports.
+      if (reworkInput !== undefined) {
+        reworkInput = { ...reworkInput, failureEvidenceRefs: reworkInput.failureEvidenceRefs.map(ref => ({
+          ...ref, purpose: `failure-evidence:${ref.artifactId}`,
+        })) };
+      }
+      const requiredItems = [...payload.items, ...(reworkInput?.failureEvidenceRefs ?? []).map(ref => ({
+        purpose: ref.purpose, source: { kind: 'artifact' as const, artifactId: ref.artifactId },
+      }))];
+      if (requiredItems.length > limits.maxRequiredItems) {
         throw publicError('invalid_input', 'limit_exceeded', {
           limit: 'maxRequiredItems',
           maxRequiredItems: limits.maxRequiredItems,
-          actualItems: payload.items.length,
+          actualItems: requiredItems.length,
         });
       }
       let captured;
@@ -514,8 +525,15 @@ export function createExecutionInputPrepareService(
         captured = await inputs.captureRequiredInputs({
           projectId,
           taskId: task.id,
-          items: payload.items,
+          items: requiredItems,
         });
+        for (const evidence of reworkInput?.failureEvidenceRefs ?? []) {
+          const capturedRef = captured.refs.find(ref => ref.purpose === evidence.purpose);
+          if (capturedRef === undefined || ['artifactId', 'version', 'contentHash', 'sizeBytes', 'locator', 'kind', 'mediaType']
+            .some(key => capturedRef[key as keyof typeof capturedRef] !== evidence[key as keyof typeof evidence])) {
+            throw publicError('conflict', 'rework_evidence_mismatch', { artifactId: evidence.artifactId });
+          }
+        }
       } catch (cause) {
         if (isExecutionInputError(cause)) {
           throw mapCaptureError(cause);
@@ -538,12 +556,18 @@ export function createExecutionInputPrepareService(
             : { scopeRevision: view.settings.project.scopeRevision, payload: view.settings.project.payload },
       });
       let taskCheckPolicyCopy = effective.policies.verification?.value as Record<string, unknown> | undefined;
+      const runtimeStrategy = resolveTaskRuntimeStrategy(task, view.settings);
+      const { schemaVersion: _strategyVersion, maxCodeAttempts: _codeAttempts, workTimeoutMs: _workTimeout,
+        toolTimeoutMs: _toolTimeout, fallbacks: _fallbacks, fallbackPolicy: _fallbackPolicy, ...selectedStrategy } = runtimeStrategy.executionConfig;
       if (taskCheckPolicyCopy !== undefined) {
         const policy = validateConfirmedTaskVerificationPolicy(taskCheckPolicyCopy, { operation: OPERATION });
         if (policy.checkDefinitions !== undefined) {
-          const checks = localTaskChecks(policy, task.id);
+          const checks = localTaskChecks(policy, task.id, view.feature.id);
           // Keep the full policy digest for approval/CAS; freeze only this Task's executable scope.
           taskCheckPolicyCopy = {
+            ...(policy.inputPrerequisitesByTask?.[task.id] === undefined ? {} : {
+              inputPrerequisitesByTask: { [task.id]: policy.inputPrerequisitesByTask[task.id] },
+            }),
             ...(policy.requireChecksBeforeDone === undefined ? {} : { requireChecksBeforeDone: policy.requireChecksBeforeDone }),
             ...(checks.length === 0 ? {} : { checkDefinitions: checks,
               fullFallback: { checkRefs: checks.map(check => check.checkKey) } }),
@@ -563,9 +587,7 @@ export function createExecutionInputPrepareService(
             acceptance: task.acceptance,
             requirementsRefs: task.requirementsRefs,
             dependencies,
-            executionConfig: task.executionConfig,
-            configSource: task.configSource,
-            configSourceKey: task.configSourceKey,
+            ...runtimeStrategy,
             labels: task.labels,
             languages: task.languages ?? [],
           },
@@ -623,11 +645,7 @@ export function createExecutionInputPrepareService(
           snapshotDigest: built.digests.snapshotDigest,
           manifestDigest: built.digests.manifestDigest,
           promptDigest: built.digests.promptDigest,
-          strategyCopyDigest: computeExecutionStrategyCopyDigest({
-            executionConfig: task.executionConfig,
-            configSource: task.configSource,
-            configSourceKey: task.configSourceKey,
-          }),
+          strategyCopyDigest: computeExecutionStrategyCopyDigest(runtimeStrategy),
           permissionsDigest: computeExecutionPermissionsDigest(permissionsFace.grants),
         },
         approval: {
@@ -638,6 +656,8 @@ export function createExecutionInputPrepareService(
         },
         ...(built.inputSnapshot.profile === undefined ? {} : { profile: built.inputSnapshot.profile }),
         taskRevision: task.revision,
+        strategyBinding: 'task_start',
+        selectedStrategy,
         promptBytes: built.promptBytes,
         tokenEstimate: built.tokenEstimate,
         ...(resolvedKnowledge === undefined ? {} : { knowledgeBudget: resolvedKnowledge.budget }),
@@ -792,11 +812,11 @@ export function submitExecutionInputPrepare(
     return rejected({ reason: 'task_not_in_plan', entityType: 'task' });
   }
   if (
-    computeExecutionStrategyCopyDigest({
-      executionConfig: task.executionConfig,
-      configSource: task.configSource,
-      configSourceKey: task.configSourceKey,
-    }) !== prepared.digests.strategyCopyDigest
+    computeExecutionStrategyCopyDigest(prepared.strategyBinding === 'task_start'
+      ? resolveTaskRuntimeStrategy(task, {
+        global: (() => { const row = transaction.getGlobalSettingsOrNull(); return row === null ? null : { scopeRevision: row.revision, payload: row.payload }; })(),
+        project: (() => { const row = transaction.getProjectSettingsOrNull(projectId); return row === null ? null : { scopeRevision: row.revision, payload: row.payload }; })(),
+      }) : task) !== prepared.digests.strategyCopyDigest
   ) {
     return rejected({ reason: 'task_strategy_changed', entityType: 'task' });
   }
@@ -874,6 +894,7 @@ export function submitExecutionInputPrepare(
     result: {
       schemaVersion: prepared.schemaVersion,
       bindable: true,
+      ...(prepared.strategyBinding === undefined ? {} : { strategyBinding: prepared.strategyBinding, selectedStrategy: prepared.selectedStrategy }),
       preparedAt: new Date(prepared.preparedAtUtcMs).toISOString(),
       group: {
         snapshot: { ...prepared.group.snapshot },

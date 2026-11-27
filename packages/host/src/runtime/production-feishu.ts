@@ -22,6 +22,8 @@ const EVENT_LABELS: Record<NotifyEvent, string> = {
 };
 
 const EN_COPY: Readonly<Record<string, string>> = {
+  "Batch 组合验收失败": "Batch composition verification failed",
+  "关联 Feature": "Related Feature",
   "执行暂停": "Execution paused",
   "执行阶段": "Execution stage",
   "Feature 开始执行": "Feature started",
@@ -45,7 +47,8 @@ const EN_COPY: Readonly<Record<string, string>> = {
   "难度": "Complexity",
   "执行模型": "Model",
   "会话耗时（本轮累计）": "Session time (current Run total)",
-  "Token（不含缓存）": "Tokens (excluding cache)",
+  "Token（含缓存）": "Tokens (including cache)",
+  "缓存命中率": "Cache hit rate",
   "连接故障次数": "Connection failures",
   "**项目与任务**": "**Project and Task**",
   "**状态详情**": "**Status details**",
@@ -74,8 +77,20 @@ function metricTokenText(summary: Readonly<Record<string, unknown>>, locale: Wor
   const output = (usage as Record<string, unknown>).outputTokens;
   const known = [input, output].filter((value): value is number => Number.isSafeInteger(value) && Number(value) >= 0);
   if (!known.length) return t('未知');
-  return `${(known.reduce((total, value) => total + value, 0) / 1000).toFixed(1)}k`
-    + ((usage as Record<string, unknown>).partial === true || known.length !== 2 ? t('（已记录部分）') : '');
+  const total = known.reduce((total, value) => total + value, 0);
+  return (total >= 1_000_000 ? `${(total / 1_000_000).toFixed(1)}M` : `${(total / 1000).toFixed(1)}k`)
+    + ((usage as Record<string, unknown>).partial === true || known.length !== 2
+      || (usage as Record<string, unknown>).cacheReadTokens == null ? t('（已记录部分）') : '');
+}
+
+function metricCacheRateText(summary: Readonly<Record<string, unknown>>, locale: WorkflowLocale): string {
+  const t = (text: string) => locale === 'zh-CN' ? text : EN_COPY[text] ?? text;
+  const usage = summary.tokenUsage as Record<string, unknown> | undefined;
+  const input = usage?.inputTokens;
+  const read = usage?.cacheReadTokens;
+  if (typeof input !== 'number' || !Number.isSafeInteger(input) || input <= 0
+    || typeof read !== 'number' || !Number.isSafeInteger(read) || read < 0 || read > input) return t('未知');
+  return `${(read / input * 100).toFixed(1)}%${usage?.partial === true ? t('（已记录部分）') : ''}`;
 }
 
 function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, locale: WorkflowLocale): Record<string, unknown> {
@@ -85,7 +100,9 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
   const fields: Record<string, unknown> = {
     '项目': summary.projectName ?? input.projectId ?? null,
     'Agent': 'shiploop',
-    'Feature': identityDisplay(summary.featureCode, summary.featureTitle, summary.featureId),
+    ...(summary.notificationScope === 'batch' ? { 'Batch': summary.batchId ?? null, 'Phase': summary.phaseId ?? null,
+      '关联 Feature': identityDisplay(summary.featureCode, summary.featureTitle, summary.featureId) }
+      : { 'Feature': identityDisplay(summary.featureCode, summary.featureTitle, summary.featureId) }),
     'Task': identityDisplay(summary.taskCode, summary.taskTitle, summary.taskId),
     '原模型': summary.fromModel ?? null,
     '新模型': summary.toModel ?? (kind === 'model_fallback' ? `${summary.provider ?? ''}/${summary.model ?? ''}` : null),
@@ -107,16 +124,19 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
       : summary.provider === undefined ? summary.model : `${summary.provider}/${summary.model}`;
     fields['会话耗时（本轮累计）'] = typeof summary.durationMs === 'number'
       ? `${(summary.durationMs / 60000).toFixed(2)} ${t('分钟')}${summary.durationPartial === true ? t('（已记录部分）') : ''}` : t('未知');
-    fields['Token（不含缓存）'] = metricTokenText(summary, locale);
+    fields['Token（含缓存）'] = metricTokenText(summary, locale);
+    fields['缓存命中率'] = metricCacheRateText(summary, locale);
     fields['连接故障次数'] = summary.connectionFailures === null || summary.connectionFailures === undefined ? t('未知')
       : `${summary.connectionFailures}${summary.connectionFailuresPartial === true ? t('（已记录部分）') : ''}`;
   }
   const field = (name: string) => ({ is_short: name !== '原因类别', text: {
     tag: 'plain_text', content: `${t(name)}\n${display(fields[name], t('未知'))}`,
   } });
-  const identityNames = ['项目', 'Agent', 'Feature', 'Task'].filter(name => fields[name] !== null);
+  const identityNames = (summary.notificationScope === 'batch'
+    ? ['项目', 'Agent', 'Batch', 'Phase', '关联 Feature'] : ['项目', 'Agent', 'Feature', 'Task'])
+    .filter(name => fields[name] !== null && fields[name] !== undefined);
   const detailNames = ['原模型', '新模型', '恢复时间(Unix)', '原因类别','执行阶段'].filter(name => fields[name] !== null);
-  const metricNames = ['难度', '执行模型', '会话耗时（本轮累计）', 'Token（不含缓存）', '连接故障次数']
+  const metricNames = ['难度', '执行模型', '会话耗时（本轮累计）', 'Token（含缓存）', '缓存命中率', '连接故障次数']
     .filter(name => fields[name] !== null && fields[name] !== undefined);
   const elements: Record<string, unknown>[] = [
     { tag: 'div', text: { tag: 'lark_md', content: t('**项目与任务**') } },
@@ -137,7 +157,8 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     + ['runId', 'batchId', 'featureId', 'taskId'].filter(key => typeof summary[key] === 'string')
       .map(key => `\n${key}: ${display(summary[key])}`).join('')
     + (summary.executorId ? `\n${t('执行器：')}${display(summary.executorId)}` : '') + `\n${t('通知：')}${input.deliveryId}` }] });
-  const label = kind === 'run_paused' ? '执行暂停' : kind === 'task_started' && summary.taskKind === 'planning' ? '规划开始执行'
+  const label = summary.notificationScope === 'batch' && event === 'error_stopped' ? 'Batch 组合验收失败'
+    : kind === 'run_paused' ? '执行暂停' : kind === 'task_started' && summary.taskKind === 'planning' ? '规划开始执行'
     : event === 'task_completed' && summary.taskKind === 'planning'
     ? '规划完成，等待批准' : EVENT_LABELS[event];
   return { msg_type: 'interactive', card: {

@@ -4,15 +4,19 @@ import { openDeliveryVertical } from '../../helpers/p03-8/delivery-vertical.ts';
 import { BINDING_NOW } from '../../helpers/p03-6/input-binding-fixture.ts';
 import { seedApprovalWaitingVerification } from '../../helpers/p03-7/approval-continue-seed.ts';
 import { git } from '../../helpers/git-repo.ts';
-import { writeFile } from 'node:fs/promises';
+import { unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createSqliteProjectLifecycleAccess } from '../../../packages/core/src/adapters/sqlite/project-lifecycle.ts';
 
-it.each([false,true,'single','successor'] as const)('production parallel delivery, conflict=%s, preserves main and explicit authorization', async mode => {
-  const conflict=mode===true,leafCount=mode==='single'?1:2;
+it.each([false,true,'repair-check-failed','single','successor','lost-verification-projection','lost-merge-journal','partial-merge-journal','reverify-original','reverify-repair'] as const)('production parallel delivery, mode=%s, preserves main and explicit authorization', async mode => {
+  const conflict=mode===true || mode==='repair-check-failed',leafCount=mode==='single'?1:2;
   const stage=(name:string)=>console.info(`parallel-leaf: ${name}`);
+  const reverify = mode === 'reverify-original' || mode === 'reverify-repair';
+  const reverifyMarker = join('/tmp', `batch-reverify-${randomUUID()}.marker`);
   const check = { checkKey:'tests',scope:'module' as const,kind:'command' as const,
-    argv:[process.execPath,'-e',"console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['tests']}))"],
+    argv:[process.execPath,'-e', (mode === 'repair-check-failed'
+      ? "const fs=require('node:fs');if(fs.existsSync('leaf.txt')&&fs.readFileSync('leaf.txt','utf8').startsWith('resolved leaf composition'))process.exitCode=7;"
+      : reverify ? `if(process.cwd().includes('/integrations/')&&!require('node:fs').existsSync(${JSON.stringify(reverifyMarker)}))process.exitCode=7;` : '') + "console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['tests']}))"],
     cwdRef:null,environmentRef:null,timeout:5000,required:true,requirementRefs:[] };
   const f = await openDeliveryVertical({parallelLeafFiles:conflict?'conflict':true,reserveFinalResources:false,
     gitAgentRuntimeFactory: authority=>({async start(request) {
@@ -36,6 +40,7 @@ it.each([false,true,'single','successor'] as const)('production parallel deliver
     expect(receipt.status,JSON.stringify(receipt)).toBe('completed');
     if(receipt.status!=='completed')throw new Error('command rejected');return receipt.result as any;
   };
+  let testError: unknown;
   try {
     stage('upstream closeout');
     await f.core.workExecution.scan();
@@ -97,11 +102,122 @@ it.each([false,true,'single','successor'] as const)('production parallel deliver
     const stale=await submit('execution.batch.finalize',{phaseId:'phase-1',batchId:started.batchId},batch.revision+1);
     expect(stale.status).toBe('rejected');
     expect(f.db.prepare('SELECT id FROM phase_delivery_candidates').all()).toEqual([]);
+    if (mode === 'lost-verification-projection') {
+      f.db.exec(`CREATE TRIGGER lost_batch_projection BEFORE UPDATE ON phase_delivery_candidates
+        WHEN NEW.status='ready_for_phase_approval' BEGIN SELECT RAISE(ABORT, 'injected projection failure'); END`);
+    }
+    const interruptedMerge = mode === 'lost-merge-journal' || mode === 'partial-merge-journal';
+    if (interruptedMerge) {
+      const predicate = mode === 'partial-merge-journal'
+        ? "json_array_length(NEW.observation,'$.steps') > 0"
+        : "json_extract(NEW.observation,'$.outcome')='pending_verification'";
+      f.db.exec(`CREATE TRIGGER lost_merge_journal BEFORE INSERT ON git_integration_observations
+        WHEN ${predicate}
+        BEGIN SELECT RAISE(ABORT, 'injected batch merge observation failure'); END`);
+    }
     await f.core.batchFinalizationRuntime.scan();
+    if (interruptedMerge) {
+      f.db.exec('DROP TRIGGER lost_merge_journal');
+      const candidate = f.db.prepare('SELECT id,status FROM phase_delivery_candidates WHERE batch_id=?')
+        .get(started.batchId) as {id:string;status:string};
+      expect(candidate.status).toBe('reconciliation_required');
+      const operations = () => f.db.prepare(`SELECT id,status,worktree_path,actual_commit FROM git_operations
+        WHERE operation_type='integration' AND json_extract(budget_snapshot,'$.batchCandidateId')=?`).all(candidate.id) as
+        {id:string;status:string;worktree_path:string;actual_commit:string|null}[];
+      const [original] = operations();
+      expect(original?.status).toBe('pending');
+      const head = git(['rev-parse', 'HEAD'], original!.worktree_path).trim();
+      const payload = {phaseId:'phase-1',batchId:started.batchId};
+      const launchId = randomUUID();
+      f.db.prepare(`INSERT INTO batch_delivery_processes(project_id,operation_id,launch_id,process_identity,created_at)
+        VALUES(?,?,?,?,?)`).run(projectId,original!.id,launchId,'{}',BINDING_NOW);
+      try {
+        const blocked = await submit('execution.batch.finalize',payload,batch.revision);
+        expect(blocked,JSON.stringify(blocked)).toMatchObject({status:'rejected'});
+        expect(JSON.stringify(blocked)).toContain('previous_writer_stop_unconfirmed');
+        expect(git(['rev-parse', 'HEAD'], original!.worktree_path).trim()).toBe(head);
+      } finally {
+        f.db.prepare('UPDATE batch_delivery_processes SET stopped=1 WHERE launch_id=?').run(launchId);
+      }
+      const dirtyFile = join(original!.worktree_path,'recovery-drift.txt');
+      await writeFile(dirtyFile,'unattributed bytes\n');
+      const dirty = await submit('execution.batch.finalize',payload,batch.revision);
+      expect(dirty,JSON.stringify(dirty)).toMatchObject({status:'rejected'});
+      expect(JSON.stringify(dirty)).toContain('workspace_dirty');
+      await unlink(dirtyFile);
+      const commandId = randomUUID();
+      const recovered = await submit('execution.batch.finalize',payload,batch.revision,commandId);
+      expect(recovered,JSON.stringify(recovered)).toMatchObject({status:'completed',result:{candidateId:candidate.id}});
+      expect(await submit('execution.batch.finalize',payload,batch.revision,commandId))
+        .toMatchObject({status:'completed',replayed:true,result:{candidateId:candidate.id}});
+      const integratedHead = git(['rev-parse','HEAD'],original!.worktree_path).trim();
+      if (mode === 'partial-merge-journal') expect(git(['rev-parse','HEAD^1'],original!.worktree_path).trim()).toBe(head);
+      else expect(integratedHead).toBe(head);
+      expect(operations()).toEqual([{...original,status:'succeeded',actual_commit:integratedHead}]);
+      expect(f.db.prepare('SELECT id,status FROM phase_delivery_candidates WHERE batch_id=?').all(started.batchId))
+        .toEqual([{id:candidate.id,status:'ready_for_phase_approval'}]);
+      return;
+    }
+    if (mode === 'lost-verification-projection') {
+      f.db.exec('DROP TRIGGER lost_batch_projection');
+      const candidate = f.db.prepare('SELECT id,status FROM phase_delivery_candidates WHERE batch_id=?').get(started.batchId) as { id: string; status: string };
+      const operations = () => f.db.prepare("SELECT id,actual_commit FROM git_operations WHERE operation_type='integration' AND status='succeeded' AND json_extract(budget_snapshot,'$.batchCandidateId')=?").all(candidate.id);
+      const before = operations();
+      expect(before).toHaveLength(1);
+      expect(candidate.status).toBe('awaiting_verification');
+      const recoveryCommandId = randomUUID();
+      const payload = { phaseId: 'phase-1', batchId: started.batchId };
+      const recovered = await submit('execution.batch.finalize', payload, batch.revision, recoveryCommandId);
+      expect(recovered, JSON.stringify(recovered)).toMatchObject({ status: 'completed', result: { candidateId: candidate.id } });
+      const replay = await submit('execution.batch.finalize', payload, batch.revision, recoveryCommandId);
+      expect(replay).toMatchObject({ status: 'completed', replayed: true, result: { candidateId: candidate.id } });
+      expect(f.db.prepare('SELECT id,status FROM phase_delivery_candidates WHERE batch_id=?').get(started.batchId))
+        .toEqual({ id: candidate.id, status: 'ready_for_phase_approval' });
+      expect(operations()).toEqual(before);
+      return;
+    }
     const automatic=f.db.prepare('SELECT command_id FROM phase_delivery_candidates WHERE batch_id=?').get(started.batchId) as {command_id:string};
     expect(automatic).toBeDefined();
     const commandId=automatic.command_id;
     const receipt=await submit('execution.batch.finalize',{phaseId:'phase-1',batchId:started.batchId},batch.revision,commandId);
+    if (reverify) {
+      expect(receipt.status).toBe('rejected');
+      const source = f.db.prepare('SELECT * FROM phase_delivery_candidates WHERE command_id=?').get(commandId) as any;
+      expect(source.status).toBe('blocked');
+      expect(JSON.parse(source.integration).status).toBe('succeeded');
+      const operation = f.db.prepare("SELECT * FROM git_operations WHERE json_extract(budget_snapshot,'$.batchCandidateId')=?").get(source.id) as any;
+      const attempts = f.db.prepare('SELECT COUNT(*) AS n FROM attempts').get();
+      const payload = { phaseId:'phase-1', batchId:started.batchId,
+        reverification: { candidateId:source.id, expectedCandidateRevision:source.revision,
+          candidateCommitSha:git(['rev-parse','HEAD'],operation.worktree_path).trim() } };
+      const stale = await submit('execution.batch.finalize',{ ...payload, reverification:{...payload.reverification,expectedCandidateRevision:source.revision+1}},batch.revision);
+      expect(stale).toMatchObject({status:'rejected',error:{details:{reason:'stale_revision'}}});
+      await writeFile(reverifyMarker,'checks now available');
+      if (mode === 'reverify-repair') {
+        await writeFile(join(operation.worktree_path,'composition-fix.txt'),'controlled repair\n');
+        const dirty = await submit('execution.batch.finalize',payload,batch.revision);
+        expect(dirty).toMatchObject({status:'rejected',error:{details:{reason:'integration_workspace_dirty'}}});
+        git(['add','composition-fix.txt'],operation.worktree_path);
+        git(['-c','user.name=Fixture','-c','user.email=fixture@example.com','commit','-m','Fix composition'],operation.worktree_path);
+        payload.reverification.candidateCommitSha=git(['rev-parse','HEAD'],operation.worktree_path).trim();
+      }
+      const retryCommand=randomUUID();
+      const recovered=await submit('execution.batch.finalize',payload,batch.revision,retryCommand);
+      expect(recovered,JSON.stringify(recovered)).toMatchObject({status:'completed',result:{status:'ready_for_phase_approval',
+        integrationCommitSha:payload.reverification.candidateCommitSha}});
+      expect(await submit('execution.batch.finalize',payload,batch.revision,retryCommand)).toMatchObject({status:'completed',replayed:true});
+      expect(f.db.prepare('SELECT * FROM phase_delivery_candidates WHERE id=?').get(source.id)).toEqual(source);
+      expect(f.db.prepare('SELECT * FROM git_operations WHERE id=?').get(operation.id)).toEqual(operation);
+      expect(f.db.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual(attempts);
+      expect(f.head()).toBe(main);
+      if(recovered.status!=='completed')throw new Error('reverify failed');
+      const result=recovered.result as any;
+      const approved=await submit('phase.delivery.approve',{phaseId:'phase-1',batchId:started.batchId,
+        candidateId:result.candidateId,expectedCandidateRevision:result.candidateRevision},batch.revision);
+      expect(approved,JSON.stringify(approved)).toMatchObject({status:'completed',result:{status:'approved'}});
+      await unlink(reverifyMarker);
+      return;
+    }
     stage('batch finalization');
     if(conflict) {
       expect(receipt.status,JSON.stringify(receipt)).toBe('rejected');
@@ -149,8 +265,19 @@ it.each([false,true,'single','successor'] as const)('production parallel deliver
       expect(f.head()).toBe(main);
       expect(f.db.prepare('SELECT status FROM phase_delivery_candidates WHERE id=?').get(candidate.id)).toEqual({status:'blocked'});
       const repairCommand=randomUUID();
+      const successfulIntegrations = () => f.db.prepare("SELECT id FROM git_operations WHERE operation_type='integration' AND status='succeeded' ORDER BY id").all();
+      const beforeRepairIntegrations = successfulIntegrations();
       const repaired=await submit('execution.batch.finalize',{phaseId:'phase-1',batchId:started.batchId,
         repairAuthorizationId:(grant as any).result.authorizationId},batch.revision,repairCommand);
+      if (mode === 'repair-check-failed') {
+        expect(repaired).toMatchObject({status:'rejected',error:{details:{reason:'verification_failed'}}});
+        expect(successfulIntegrations()).toEqual(beforeRepairIntegrations);
+        expect(f.db.prepare('SELECT id FROM phase_delivery_approvals').all()).toEqual([]);
+        expect(f.db.prepare("SELECT status FROM phase_delivery_candidates WHERE batch_id=? ORDER BY status").all(started.batchId))
+          .toEqual([{status:'blocked'},{status:'blocked'}]);
+        expect(f.head()).toBe(main);
+        return;
+      }
       expect(repaired.status,JSON.stringify(repaired)).toBe('completed');
       const replayRepair=await submit('execution.batch.finalize',{phaseId:'phase-1',batchId:started.batchId,
         repairAuthorizationId:(grant as any).result.authorizationId},batch.revision,repairCommand);
@@ -201,5 +328,14 @@ it.each([false,true,'single','successor'] as const)('production parallel deliver
     expect(approval.status,JSON.stringify(approval)).toBe('completed');
     expect((approval as any).result.status).toBe('approved');
     expect(f.head()).toBe(main);
-  } finally { await f.close(); }
+  } catch (error) {
+    testError = error;
+    throw error;
+  } finally {
+    try { await f.close(); }
+    catch (closeError) {
+      if (testError) throw new AggregateError([testError, closeError], 'Delivery assertion and fixture shutdown failed');
+      throw closeError;
+    }
+  }
 },240000);

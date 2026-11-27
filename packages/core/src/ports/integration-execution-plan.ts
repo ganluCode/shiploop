@@ -83,6 +83,8 @@ export interface IntegrationExecutionResult {
 }
 
 export interface IntegrationExecutionPlanInput {
+  /** Core-owned Batch revalidation identity; absent retains historical DAG identities. */
+  readonly finalizationCandidateId?: string;
   /** Only repair operations set this; absent preserves historical deterministic identities. */
   readonly repairAuthorization?: { readonly repairId: string; readonly authorizationDigest: string; readonly sourceOperationId: string };
   readonly projectId: string;
@@ -109,7 +111,7 @@ export interface IntegrationExecutionPlan extends IntegrationExecutionPlanInput 
 
 const INPUT_KEYS = [
   'projectId', 'phaseId', 'batchId', 'runId', 'successorFeatureId', 'target', 'predecessors',
-  'approvedInputs', 'mergeOrder', 'verificationScope', 'integrationResult', 'repairAuthorization',
+  'approvedInputs', 'mergeOrder', 'verificationScope', 'integrationResult', 'repairAuthorization', 'finalizationCandidateId',
 ] as const;
 const TARGET_KEYS = ['baseCommit', 'repoIdentity', 'canonicalPath', 'gitCommonDir'] as const;
 const APPROVED_INPUT_KEYS = ['inputId', 'digest'] as const;
@@ -306,6 +308,7 @@ function frozenBody(input: IntegrationExecutionPlanInput): Record<string, unknow
     mergeOrder: input.mergeOrder,
     verificationScope: input.verificationScope,
     ...(input.repairAuthorization === undefined ? {} : { repairAuthorization: input.repairAuthorization }),
+    ...(input.finalizationCandidateId === undefined ? {} : { finalizationCandidateId: input.finalizationCandidateId }),
   };
 }
 
@@ -319,6 +322,8 @@ function normalize(value: unknown, operation: string): IntegrationExecutionPlanI
   const runId = validateStableId(object.runId, ctx, 'runId');
   const successorFeatureId = validateStableId(object.successorFeatureId, ctx, 'successorFeatureId');
   const targetValue = target(object.target, ctx);
+  const finalizationCandidateId = object.finalizationCandidateId === undefined ? undefined
+    : validateSha256Digest(object.finalizationCandidateId, ctx, 'finalizationCandidateId');
   let repairAuthorization: IntegrationExecutionPlanInput['repairAuthorization'];
   if (object.repairAuthorization !== undefined) {
     const repair = requirePlainObject(object.repairAuthorization,ctx,'repairAuthorization');
@@ -375,6 +380,7 @@ function normalize(value: unknown, operation: string): IntegrationExecutionPlanI
     projectId, phaseId, batchId, runId, successorFeatureId, target: targetValue,
     predecessors, approvedInputs, mergeOrder, verificationScope, integrationResult,
     ...(repairAuthorization === undefined ? {} : { repairAuthorization }),
+    ...(finalizationCandidateId === undefined ? {} : { finalizationCandidateId }),
   };
 }
 

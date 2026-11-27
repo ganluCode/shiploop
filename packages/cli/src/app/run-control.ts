@@ -31,9 +31,10 @@ type ExecutionControlNextAction =
 export type ExecutionControlOperation = 'execution.pause' | 'execution.cancel' | 'execution.resume';
 
 export interface ExecutionControlCommandResult {
-  /** pause/cancel 的事务结果；resume 用 resumed:true 表达成功。 */
+  /** pause/cancel 的事务结果。 */
   readonly outcome?: string;
-  readonly resumed?: true;
+  readonly resumed?: boolean;
+  readonly recoveryOnly?: true;
   readonly targetKind: string;
   readonly targetId: string;
   readonly status: string;
@@ -119,6 +120,12 @@ function controlNoteAndNextStep(
     };
   }
   /* execution.resume */
+  if (outcome === 'recovery_only') {
+    return {
+      note: '仅恢复命令已完成，Run 保持暂停',
+      nextStep: '用 execution control 查看当前状态与下一步',
+    };
+  }
   return {
     note: '工作流 resume 已提交：继续与否由当前任务策略/输入快照决定（auto/new/required），不等于 Runtime/SDK 原生续接，也不代表验收结果',
     nextStep: '用 execution schedule 或 execution recovery 查看 Run/Attempt 恢复与续接记录',
@@ -131,8 +138,10 @@ export function buildExecutionControlCommandView(
   operation: ExecutionControlOperation,
   result: ExecutionControlCommandResult,
 ): ExecutionControlCommandView {
+  const recoveryOnly = result.recoveryOnly === true && result.resumed === false
+    && result.targetKind === 'run' && result.status === 'paused';
   const outcome = operation === 'execution.resume'
-    ? (result.resumed === true ? 'resumed' : 'unexpected_resume_shape')
+    ? (result.resumed === true ? 'resumed' : recoveryOnly ? 'recovery_only' : 'unexpected_resume_shape')
     : (result.outcome ?? 'unexpected_control_shape');
   const stopStatus = result.stopStatus ?? null;
   const { note, nextStep } = controlNoteAndNextStep(operation, outcome, result.targetKind, stopStatus);
@@ -141,6 +150,7 @@ export function buildExecutionControlCommandView(
     outcome === 'paused' ||
     outcome === 'cancelled' ||
     outcome === 'resumed' ||
+    outcome === 'recovery_only' ||
     outcome === 'interrupted';
   return {
     commandId,
@@ -425,6 +435,11 @@ export function buildExecutionControlQueryView(
   const runBrief = isRun ? result.run : null;
   const batchBrief = result.batch;
   const attempts = result.attempts;
+  const notes = [...nextActionNotes(result.nextActions)];
+  if (runBrief?.purpose === 'plan' && runBrief.status === 'queued' &&
+    runBrief.reason === 'repository_binding_changed' && attempts.records.length === 0 && !attempts.truncated) {
+    notes.push({ action: 'none', description: '规划尚未启动，resume 不适用。可用 execution cancel --run <runId> --project <id> --revision <当前 Run revision> --confirm 退出队列；核对仓库绑定后再重新规划。' });
+  }
   return {
     operation: isRun ? 'execution.run.control.get' : 'execution.batch.control.get',
     targetKind: isRun ? 'run' : 'batch',
@@ -455,7 +470,7 @@ export function buildExecutionControlQueryView(
       leaseUntil: lease.leaseUntil,
     })),
     nextActions: [...result.nextActions],
-    nextActionNotes: nextActionNotes(result.nextActions),
+    nextActionNotes: notes,
   };
 }
 

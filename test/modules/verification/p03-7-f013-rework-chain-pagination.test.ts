@@ -142,7 +142,9 @@ const verificationInput = (f: Fixture, attempt: AttemptRecord,
 });
 
 const reworkSnapshot = (base: PreparedExecutionInputGroup, rework: Record<string, unknown>): PreparedExecutionInputGroup =>
-  ({ ...base, schemaVersion: 2, rework }) as unknown as PreparedExecutionInputGroup;
+  ({ ...base, schemaVersion: 2, rework,
+    requiredInputs: [...base.requiredInputs, ...(rework.failureEvidenceRefs as readonly unknown[])],
+  }) as unknown as PreparedExecutionInputGroup;
 
 const makeRework = (f: Fixture, attemptId: string, previousAttemptId: string): Record<string, unknown> => ({
   attemptId,

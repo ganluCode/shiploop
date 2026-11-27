@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import { randomUUID } from 'node:crypto';
 import { createWorkTaskVerificationConsumer } from '../application/work-task-verification.js';
 import { createNodeTaskVerificationExecutor } from '../application/node-task-verification.js';
@@ -15,17 +16,51 @@ import { createSqliteAttemptAccess } from './sqlite/attempt-store.js';
 import { createSqliteVerificationStore } from './sqlite/verification-store.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
+import type { AttemptRecord } from '../ports/attempt-store.js';
+import type { SqliteStorageSession } from './sqlite/session.js';
 import type { assembleFeatureCloseout } from './feature-closeout.js';
+import { debugEvent } from '../application/execution-debug.js';
 
 type Dependencies = Parameters<typeof assembleFeatureCloseout>[0];
 
 /** Persist bounded reason codes, never arbitrary process output or exception text. */
 export function taskVerificationFailureReason(error: unknown): string {
+  if (error instanceof StorageError && error.details?.reason === 'auto_push_failed_or_unknown') {
+    const { stage, causeReason } = error.details;
+    if (typeof stage === 'string' && ['remote_before', 'push', 'remote_after'].includes(stage)
+      && typeof causeReason === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(causeReason)) {
+      return `auto_push_${stage}_${causeReason}`;
+    }
+  }
   if ((error instanceof StorageError || error instanceof PublicError)
     && typeof error.details?.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(error.details.reason)) return error.details.reason;
   if (error instanceof GitCommitProcessError && /^[a-z][a-z0-9_]{0,100}$/.test(error.reason)) return `task_commit_${error.reason}`;
   if (error instanceof WorkspaceInspectionError) return `workspace_inspection_${error.reason}`;
   return 'task_verification_failed';
+}
+
+/** Keep stopped verification evidence and occupancy; publish the abnormal pause atomically. */
+export function recordTaskVerificationFailure(session: SqliteStorageSession, attempt: AttemptRecord,
+  error: unknown, timestamp: number): void {
+  const reason = taskVerificationFailureReason(error);
+  debugEvent('verification.failure', { projectId: attempt.projectId, runId: attempt.runId, taskId: attempt.taskId,
+    attemptId: attempt.id, reason, executionVersion: attempt.executionVersion, gate: 'task-verified' }, 'error', error);
+  createSqliteAtomicCommandStore(session).transact('TaskVerification.pause', tx => {
+    const current = createSqliteAttemptAccess(session).getAttempt(attempt.projectId, attempt.id);
+    const run = tx.getExecutionRun(attempt.projectId, attempt.runId);
+    const batch = tx.getExecutionBatch(attempt.projectId, run.batchId);
+    if (current.status !== 'verifying' || current.executionVersion !== attempt.executionVersion
+      || current.owner !== attempt.owner || current.hostInstanceId !== attempt.hostInstanceId
+      || run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
+      || !['queued', 'running'].includes(batch.status)
+      || !['queued', 'running', 'paused'].includes(run.status)
+      || (run.status === 'paused' && run.reason !== 'verification_not_assembled')) return;
+    const changed = session.database.prepare(`UPDATE runs SET status='paused',reason=?,revision=revision+1,updated_at=?
+      WHERE project_id=? AND id=? AND revision=?`).run(reason, timestamp, attempt.projectId, attempt.runId, run.revision);
+    if (changed.changes !== 1) throw new StorageError('conflict', 'TaskVerification.pause', 'Run pause CAS failed');
+    tx.appendExecutionEvent({ projectId: attempt.projectId, eventType: 'execution.run.paused',
+      aggregateType: 'run', aggregateId: attempt.runId, aggregateRevision: run.revision + 1, payload: { paused: true } });
+  });
 }
 
 export function selectFrozenTaskChecks(copy: unknown, taskId?: string) {
@@ -69,13 +104,14 @@ export function assembleWorkTaskVerification(options: Dependencies & {
           || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
         return { run, batch };
       });
-      const deadline = Math.min(view.batch.deadlineAtUtcMs,
-        (view.run.startedAtUtcMs ?? view.run.createdAtUtcMs) + view.run.runTimeLimitMs);
+      const deadline = Math.min(view.batch.deadlineAtUtcMs, runDeadlineUtcMs(view.run, now()));
       if (deadline <= now()) fail('verification_parent_deadline');
       const body = await verifier.readVerifiedContent(projectId, attempt.inputSnapshot.group.snapshot.artifactId);
       const snapshot = JSON.parse(Buffer.from(body.content).toString('utf8'));
       if (snapshot.projectId !== projectId || snapshot.taskId !== attempt.taskId) fail('verification_snapshot_identity');
       const checks = selectFrozenTaskChecks(snapshot.checkPolicy?.copy, attempt.taskId);
+      debugEvent('verification.selected', { projectId, runId: attempt.runId, taskId: attempt.taskId, attemptId: attempt.id,
+        checks, policyDigest: snapshot.checkPolicy.digest });
       if (!attempt.diagnosticRef) fail('runtime_evidence_missing');
       const evidence = await verifier.readVerifiedContent(projectId, attempt.diagnosticRef!);
       const settled = JSON.parse(Buffer.from(evidence.content).toString('utf8'));
@@ -124,7 +160,7 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const checked = await executor.start({ projectId, featureId: attempt.featureId, runId: attempt.runId, signal: shutdown.signal,
         taskId: attempt.taskId, attemptId: attempt.id, executionVersion: attempt.executionVersion,
         batchId: randomUUID(), operation: 'TaskVerification.local', evidenceOperationId: randomUUID(), codeDigest: before.codeDigest,
-        policyDigest: snapshot.checkPolicy.digest, environmentSummary: {}, deadlineUtcMs: deadline,
+        policyDigest: snapshot.checkPolicy.digest, environmentSummary: { runner: 'node', nodeVersion: process.version, platform: process.platform }, deadlineUtcMs: deadline,
         plan: { status: 'ready', selectedChecks: checks }, targets: checks.map(check => check.checkKey),
         assertCurrentIdentity: async () => { assertCurrent();
           return verificationCodeIdentity(await inspector.inspect(baseline)).codeDigest === before.codeDigest; },
@@ -136,7 +172,8 @@ export function assembleWorkTaskVerification(options: Dependencies & {
         taskId: attempt.taskId, runId: attempt.runId, verificationBatchId: checked.batchId,
         observation: { runtime: { result, stopped }, workspaceHeld: true, beforeIdentity: before, afterIdentity: after,
           testCounts: Object.fromEntries(checked.results.filter(check => check.testCount !== null).map(check => [check.checkKey, check.testCount!])) },
-        failures: Object.fromEntries(checked.results.filter(check => check.status === 'failed').map(check => [check.checkKey, 'code' as const])),
+        failures: Object.fromEntries(checked.results.filter(check => check.status === 'failed').map(check =>
+          [check.checkKey, check.reason === 'required_test_missing' ? 'required_test_missing' as const : 'code' as const])),
       });
     },
   });

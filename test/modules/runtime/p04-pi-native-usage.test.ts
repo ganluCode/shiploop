@@ -66,6 +66,9 @@ it.each(['complete', 'rejected-zero', 'rejected-partial'] as const)('pinned nati
     expect(result.usage).toMatchObject({ inputTokens: 20, outputTokens: 1, accounting: 'unknown', completeness: 'unknown' }); return;
   }
   expect(usage).toHaveLength(2);
+  expect(result.usage).toMatchObject({ inputTokens: 180, outputTokens: 30, cacheReadTokens: 80,
+    cacheWriteTokens: 0, providerTotalTokens: 290, accounting: 'incremental',
+    cacheReadIncludedInInput: false, cacheWriteIncludedInInput: false });
   expect(usage.map(row => row.usage)).toMatchObject([
     { accounting: 'incremental', completeness: 'partial', inputTokens: 100, outputTokens: 10, cacheReadTokens: 50, providerTotalTokens: 160 },
     { accounting: 'incremental', completeness: 'partial', inputTokens: 80, outputTokens: 20, cacheReadTokens: 30, providerTotalTokens: 130 },

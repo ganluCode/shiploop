@@ -11,9 +11,8 @@
  *   显式传入，因此 deadline 判定可确定性测试；
  * - 每层都必须有限：Session/工具/检查上限为有限正整数，Run/Batch 使用持久
  *   绝对时间；缺字段、非整数、越界一律带字段定位拒绝，不默认补 Infinity；
- * - Session、Run、Batch 形成嵌套截止：Run 从持久 startedAt 计算，Batch 使用
- *   绝对 deadline，二者都不因暂停、重启、resume、新 Session 或仅收尾重试
- *   重置；任何一层到达即整体到期，不能被另一层剩余额度绕过；
+ * - Session、Run、Batch 形成嵌套截止：Run 使用累计活动时间，Batch 使用
+ *   绝对 deadline。暂停冻结 Run 用时，恢复沿用剩余额度；
  * - 工具/检查层是 Session 内的子额度：实际值取自身配置与 Session 剩余额度
  *   的较小者；自身上限先到即按该层超时归因，Session 先到则按 Session 归因；
  * - 本模块不启动进程、不持久化、不取消执行；停止仍走既有受监督 CommandProcess
@@ -34,6 +33,22 @@ export type ExecutionDeadlineLayer = 'session' | 'run' | 'batch';
 export const DEFAULT_WORK_TIME_LIMIT_MS = 60_000;
 export const DEFAULT_TOOL_TIME_LIMIT_MS = 30_000;
 
+export interface RunClock {
+  readonly startedAtUtcMs: number | null;
+  readonly activeTimeMs?: number;
+  readonly activeSinceUtcMs?: number | null;
+}
+
+export function runElapsedMs(run: RunClock, nowUtcMs: number): number | null {
+  if (run.startedAtUtcMs === null) return null;
+  if (run.activeTimeMs === undefined) return nowUtcMs - run.startedAtUtcMs;
+  return run.activeTimeMs + (run.activeSinceUtcMs == null ? 0 : Math.max(0, nowUtcMs - run.activeSinceUtcMs));
+}
+
+export function runDeadlineUtcMs(run: RunClock & { readonly runTimeLimitMs: number }, nowUtcMs: number): number {
+  return nowUtcMs + run.runTimeLimitMs - (runElapsedMs(run, nowUtcMs) ?? 0);
+}
+
 export interface ExecutionDeadlineInput {
   /** 判定时刻（UTC epoch 毫秒）。 */
   readonly nowUtcMs: number;
@@ -45,6 +60,7 @@ export interface ExecutionDeadlineInput {
   readonly checkTimeLimitMs?: number | null;
   /** Run 的持久开始时间；null 表示尚未启动的新 Run（以 now 作为开始）。 */
   readonly runStartedAtUtcMs: number | null;
+  readonly runElapsedMs?: number | null;
   readonly runTimeLimitMs: number;
   /** Batch 的持久绝对截止时间（毫秒）。 */
   readonly batchDeadlineUtcMs: number;
@@ -95,13 +111,13 @@ function nullablePositive(value: unknown, field: string): number | null {
  * 解析并校验一次执行的嵌套截止时间。输入为 unknown；失败一律带字段定位。
  *
  * `runStartedAtUtcMs` 为 null 时以 `nowUtcMs` 作为新 Run 的开始（同一调用内
- * 稳定）；已持久化的 Run 必须传真实开始时间，暂停/重启/新 Session 不得改写。
+ * 稳定）。已持久化的 Run 传真实开始时间和活动用时。
  */
 export function resolveExecutionDeadlines(value: unknown): ExecutionDeadlines {
   if (!isPlainObject(value)) fail('input', 'invalid_type', '必须是 JSON 对象');
   const known = new Set([
     'nowUtcMs', 'sessionTimeLimitMs', 'toolTimeLimitMs', 'checkTimeLimitMs',
-    'runStartedAtUtcMs', 'runTimeLimitMs', 'batchDeadlineUtcMs',
+    'runStartedAtUtcMs', 'runElapsedMs', 'runTimeLimitMs', 'batchDeadlineUtcMs',
   ]);
   for (const key of Object.keys(value)) {
     if (!known.has(key)) fail(`input.${key}`, 'unknown_key', '不是受控的时间上限字段');
@@ -116,11 +132,15 @@ export function resolveExecutionDeadlines(value: unknown): ExecutionDeadlines {
   if (runStartedAtUtcMs > nowUtcMs) {
     fail('input.runStartedAtUtcMs', 'run_start_after_now', '不得晚于判定时刻（持久开始时间已损坏）');
   }
-  const runTimeLimitMs = finitePositive(value.runTimeLimitMs, 'input.runTimeLimitMs');
-  const batchDeadlineUtcMs = finitePositive(value.batchDeadlineUtcMs, 'input.batchDeadlineUtcMs');
+  const runTimeLimitMs = value.runTimeLimitMs === Infinity ? Infinity : finitePositive(value.runTimeLimitMs, 'input.runTimeLimitMs');
+  const batchDeadlineUtcMs = value.batchDeadlineUtcMs === Infinity ? Infinity : finitePositive(value.batchDeadlineUtcMs, 'input.batchDeadlineUtcMs');
 
   const sessionDeadlineUtcMs = nowUtcMs + sessionTimeLimitMs;
-  const runDeadlineUtcMs = runStartedAtUtcMs + runTimeLimitMs;
+  const elapsed = value.runElapsedMs ?? nowUtcMs - runStartedAtUtcMs;
+  if (typeof elapsed !== 'number' || !Number.isSafeInteger(elapsed) || elapsed < 0) {
+    fail('input.runElapsedMs', 'invalid_limit', '必须是 ≥0 的安全整数（毫秒）');
+  }
+  const runDeadlineUtcMs = nowUtcMs + runTimeLimitMs - elapsed;
   const layered: ReadonlyArray<readonly [ExecutionDeadlineLayer, number]> = [
     ['session', sessionDeadlineUtcMs],
     ['run', runDeadlineUtcMs],

@@ -308,6 +308,7 @@ export function buildPlanningInputBodies(
   const templates = input.promptTemplates.forLocale(view.locale ?? input.promptTemplates.locale);
   const snapshot: PlanningInputSnapshot = {
     locale: templates.locale,
+    ...(view.verificationCatalog === undefined ? {} : { verificationCatalog: view.verificationCatalog }),
     schemaVersion: PLANNING_INPUT_GROUP_SCHEMA_VERSION,
     kind: 'planning-input',
     projectId: view.context.projectId,
@@ -351,8 +352,12 @@ export function buildPlanningInputBodies(
   const strategyCopy = view.planningTask.executionConfig;
   const PLANNING_FIXED_GUIDANCE = templates.render(PLANNING_FIXED_GUIDANCE_TEMPLATE);
   const moduleIds = ['runtime/reply-language.md', PLANNING_FIXED_GUIDANCE_TEMPLATE, 'planner/complexity.md', 'planner/task-metadata.md', 'planner/candidate-schema.md', 'planner/context.md',
+    ...(snapshot.verificationCatalog === undefined ? [] : ['planner/verification-catalog.md']),
     ...(strategyCopy.credentialRef === undefined ? [] : ['planner/credential.md'])];
   const lines = [PLANNING_FIXED_GUIDANCE, templates.render('runtime/reply-language.md'), templates.render('planner/complexity.md'), templates.render('planner/task-metadata.md'),
+    ...(snapshot.verificationCatalog === undefined ? [] : [templates.render('planner/verification-catalog.md', {
+      catalog: stableStringify(snapshot.verificationCatalog),
+    })]),
     templates.render('planner/candidate-schema.md', { projectId: JSON.stringify(snapshot.projectId), featureId: JSON.stringify(snapshot.featureId),
       runId: JSON.stringify(snapshot.runId), candidateId: JSON.stringify(snapshot.candidateId) }),
     templates.render('planner/context.md', {

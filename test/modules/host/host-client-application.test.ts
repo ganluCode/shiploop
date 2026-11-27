@@ -199,7 +199,7 @@ async function startScriptedAppServer(identity: {
         response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         response.end(
           JSON.stringify({
-            schemaVersion: CURRENT_SCHEMA_VERSION,
+            schemaVersion: (body as {schemaVersion:number}).schemaVersion,
             protocolVersion: CURRENT_PROTOCOL_VERSION,
             hostInstanceId: identity.hostInstanceId,
             dataRootIdentity: identity.dataRootIdentity,
@@ -366,6 +366,56 @@ function registerInput(): SubmitCommandInput {
     },
   };
 }
+
+it('keeps resume valid through slow Git recovery without extending other command envelopes', async () => {
+  const setup = await setupScriptedClient({ timeouts: { appRequestMs: 300_000, submitBudgetMs: 300_000 } });
+  const observed: ReturnType<typeof validateCommandEnvelope>[] = [];
+  try {
+    setup.server.setScript(observation => {
+      const envelope = validateCommandEnvelope(observation.body);
+      observed.push(envelope);
+      return { kind: 'json', status: 200, body: createCompletedReceipt({
+        commandId: envelope.commandId, principalId: 'local-owner', operation: envelope.operation,
+        scope: envelope.scope, requestDigest: computeCommandRequestDigest(envelope),
+        issuedAt: envelope.issuedAt, completedAt: FIXTURE_CLOCK_ISO,
+        result: {}, resultRef: createResultRef(randomBytes(32)),
+      }) };
+    });
+    const projectId = randomUUID();
+    const target = { projectId, runId: randomUUID(), expectedRevision: 18 };
+    await setup.client.resumeExecution(target);
+    expect(Date.parse(observed[0].expiresAt!) - Date.parse(observed[0].issuedAt)).toBe(300_000);
+    await setup.client.submitCommand({ operation: 'execution.pause', scope: { kind: 'project', projectId },
+      expectedRevision: 18, payload: { runId: target.runId } });
+    expect(observed[1].expiresAt).toBeNull();
+  } finally { await setup.dispose(); }
+});
+
+it('submits and retrieves a Phase preview receipt larger than 64 KiB through HostClient', async () => {
+  const setup = await setupScriptedClient();
+  let saved: CommandReceipt | undefined;
+  try {
+    setup.server.setScript(observation => {
+      if (observation.method === 'POST') {
+        const envelope = validateCommandEnvelope(observation.body);
+        saved = createCompletedReceipt({
+          commandId: envelope.commandId, principalId: 'local-owner', operation: envelope.operation,
+          scope: envelope.scope, requestDigest: computeCommandRequestDigest(envelope),
+          issuedAt: envelope.issuedAt, completedAt: FIXTURE_CLOCK_ISO,
+          result: { members: 'x'.repeat(96_000) }, resultRef: createResultRef(randomBytes(32)),
+        });
+      }
+      return { kind: 'json', status: 200, body: saved };
+    });
+    const receipt = asCompleted(await setup.client.submitCommand({
+      operation: 'execution.preview', scope: { kind: 'project', projectId: randomUUID() },
+      payload: { featureIds: [randomUUID()], budget: {} }, issuedAt: FIXTURE_CLOCK_ISO,
+    }));
+    expect(Buffer.byteLength(JSON.stringify(receipt.result))).toBeGreaterThan(65_536);
+    expect(await setup.client.getReceipt(receipt.commandId)).toEqual(receipt);
+    expect(await setup.client.resolveResult(receipt.resultRef)).toEqual(receipt);
+  } finally { await setup.dispose(); }
+});
 
 /* ------------------------------------------------------------------ *
  * A. Core 线上回执校验（纯函数）
@@ -1178,7 +1228,7 @@ describe('F-013 真实 Host：命令、回执、结果与查询闭环', () => {
       const token = readFileSync(join(fixture.dataRoot, 'host', 'auth.token'), 'utf8');
       environment.evidence.registerSecret(token);
       const client = await connectToHost({ canonicalRoot: fixture.dataRoot });
-      expect(client.handshake.schemaVersion).toBe(6);
+      expect(client.handshake.schemaVersion).toBe(7);
 
       const input: SubmitCommandInput = {
         operation: 'project.register',

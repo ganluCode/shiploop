@@ -18,6 +18,7 @@
  * claim/执行链路生成，且与原 Session 来源分离。
  */
 import { randomBytes } from 'node:crypto';
+import { debugEvent } from './execution-debug.js';
 import type { AttemptStore } from '../ports/attempt-store.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import {
@@ -77,6 +78,9 @@ function resumeBudgetBlocker(batch: ExecutionBatchRecord, run: RunRecord, nowMs:
     runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated,
     runtimeStarts: batch.runtimeStarts, noProgressRuns: batch.noProgressRuns,
   }, nowMs);
+  debugEvent('resume.budget', { gate: 'resume', runId: run.id, batchId: batch.id,
+    budgetSnapshot: batch.budgetSnapshot, result: decision,
+    counters: { runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated, runtimeStarts: batch.runtimeStarts, noProgressRuns: batch.noProgressRuns } });
   const blocked = decision.reasons.some(reason => reason.dimension !== 'maxRuns');
   if (blocked || !evaluateRunBudgetReservation(run, run, nowMs).allowed) return 'budget_exhausted';
   return decision.unconfirmedDimensions.length ? 'budget_usage_unconfirmed' : null;
@@ -109,7 +113,7 @@ export interface ExecutionResumeServiceDeps {
   /** P07-1 / F-008：显式 resume 前的受信补回执结算（matched 提交复用副作用
    * 事实；失败保留隔离，由下方门控拒绝）。 */
   readonly recoveryResumption?: {
-    settleReceiptBacklog(input: { projectId: string; targetKind: 'run' | 'batch' | 'feature'; targetId: string }): Promise<{ settled: boolean }>;
+    settleReceiptBacklog(input: { projectId: string; targetKind: 'run' | 'batch' | 'feature'; targetId: string; expectedRevision?: number; recoveryOnly?: true }): Promise<{ settled: boolean }>;
   };
   readonly nowMs?: () => number;
 }
@@ -259,30 +263,57 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
   async function prepareExecutionResume(
     projectId: string,
     payload: ExecutionResumeEnvelopeFace['payload'],
+    expectedRevision?: number,
   ): Promise<PreparedExecutionResume> {
     const targetKind = typeof payload.featureId === 'string'
       ? 'feature'
       : payload.runId !== null ? 'run' : 'batch';
     const targetId = payload.featureId ?? payload.runId ?? payload.batchId!;
+    if (expectedRevision !== undefined && targetKind === 'run') {
+      try {
+        const beforeRecovery = deps.facts.readFacts({ projectId, targetKind, targetId });
+        const beforeRun = asRun(beforeRecovery);
+        // These rejected paths return before ALL recovery side effects. Every
+        // eligible paused/interrupted path still requires the revision check.
+        if (isTerminalStatus(beforeRun.status)) return { kind: 'not_resumable', reason: 'already_terminal', targetKind, targetId };
+        if (beforeRun.status === 'cancelling') return { kind: 'not_resumable', reason: 'cancelled_not_resumable', targetKind, targetId };
+        if (beforeRun.status !== 'paused' && beforeRun.status !== 'interrupted') {
+          const reason = beforeRun.status === 'queued' && beforeRun.reason === 'verification_failed' && beforeRun.attemptsCreated === 0
+            ? 'integration_reverification_required' : 'not_resumable';
+          return { kind: 'not_resumable', reason, targetKind, targetId };
+        }
+        if (asRunRevision(beforeRecovery) !== expectedRevision) {
+          return { kind: 'not_resumable', reason: 'stale_revision', targetKind, targetId };
+        }
+      } catch (error) {
+        if (isStorageError(error, 'not_found') || isStorageError(error, 'ownership')) {
+          return { kind: 'not_resumable', reason: 'not_resumable', targetKind, targetId };
+        }
+        throw error;
+      }
+    }
     /* P07-1 / F-008：先尝试受信补回执结算，再读取现场。结算失败或不可结算
      * 时保持隔离，由后续门控按 recovery_unsafe/occupancy_unresolved 拒绝；
      * run 目标记录结算前 revision，供提交信封在结算过渡下仍然命中。 */
     let preSettlementRevision: number | null = null;
+    let settled = false;
     if (deps.recoveryResumption !== undefined) {
       if (targetKind === 'run') {
         try {
           preSettlementRevision = asRunRevision(deps.facts.readFacts({ projectId, targetKind, targetId }));
         } catch { preSettlementRevision = null; }
       }
-      let settled = false;
       try {
-        settled = (await deps.recoveryResumption.settleReceiptBacklog({ projectId, targetKind, targetId })).settled;
-      } catch { settled = false; }
+        settled = (await deps.recoveryResumption.settleReceiptBacklog({ projectId, targetKind, targetId,
+          ...(payload.recoveryOnly ? { recoveryOnly: true } : {}),
+          ...(expectedRevision === undefined ? {} : { expectedRevision }) })).settled;
+      } catch (error) { debugEvent('resume.recovery.failure', { projectId, targetKind, targetId }, 'error', error); settled = false; }
       if (!settled) preSettlementRevision = null;
     }
-    const notResumable = (reason: ExecutionResumeRejectedReason): PreparedExecutionResume => ({
-      kind: 'not_resumable', reason, targetKind, targetId,
-    });
+    const notResumable = (reason: ExecutionResumeRejectedReason): PreparedExecutionResume => {
+      debugEvent('resume.rejected', { projectId, targetKind, targetId, reason, gate: 'resume' });
+      return { kind: 'not_resumable', reason, targetKind, targetId };
+    };
     let facts: ExecutionResumeFacts;
     try {
       facts = deps.facts.readFacts({ projectId, targetKind, targetId });
@@ -290,6 +321,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       if (isStorageError(error, 'not_found') || isStorageError(error, 'ownership')) return notResumable('not_resumable');
       throw error;
     }
+    debugEvent('resume.facts', { projectId, targetKind, targetId, result: facts });
     if (facts.projectStatus !== 'active') return notResumable('authorization_invalid');
     const batch = facts.batch;
     if (isTerminalStatus(batch.status)) return notResumable('already_terminal');
@@ -304,6 +336,9 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       if (run.status === 'cancelling') return notResumable('cancelled_not_resumable');
       if (run.status === 'interrupted') return notResumable('recovery_unsafe');
       if (run.status === 'pausing') return notResumable('occupancy_unresolved');
+      if (run.status === 'queued' && run.reason === 'verification_failed' && run.attemptsCreated === 0) {
+        return notResumable('integration_reverification_required');
+      }
       if (run.status !== 'paused') return notResumable('not_resumable');
       // Run 级 resume 允许父 Batch 仍 queued/running；若 Batch 本身已暂停，
       // 同一事务一并解除，避免出现 Batch 暂停但 Run 可调度的矛盾状态。
@@ -328,6 +363,12 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
     if (facts.dispatchOccupied || facts.activeAttempts.length > 0 || facts.attemptsWithLeases.length > 0 ||
         facts.leases.some(lease => lease.state === 'held' || lease.state === 'quarantined')) {
       return notResumable('occupancy_unresolved');
+    }
+    if (payload.recoveryOnly === true && targetKind === 'run') {
+      if (!settled || run.status !== 'paused') return notResumable('not_resumable');
+      return { kind: 'recovery_only', projectId, targetKind: 'run', targetId, expectedRevision: run.revision,
+        preSettlementRevision: preSettlementRevision ?? run.revision,
+        batchId: batch.id, featureId: run.featureId };
     }
     const nowMs = now();
     /* P05-1 / F-010：planning resume 复用既有 Run（不新建 Run），Batch 的
@@ -400,6 +441,15 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       const managed = facts.workspace;
       if (!['ready', 'retained'].includes(managed.status)) return notResumable('workspace_invalid');
       if (deps.inspectorFor === undefined) return notResumable('workspace_invalid');
+      if (managed.uncreatedProof && planning === null && !finalizationRun) {
+        try {
+          const inspector = await deps.inspectorFor(projectId);
+          if (!inspector.assertUncreated) return notResumable('workspace_invalid');
+          await inspector.assertUncreated(workspaceBase(managed));
+        } catch { return notResumable('workspace_invalid'); }
+        workspace = { workspaceId: managed.workspaceId, revision: managed.revision, codeDigest: null,
+          uncreatedProof: managed.uncreatedProof };
+      } else {
       let inspection;
       try {
         const inspector = await deps.inspectorFor(projectId);
@@ -418,6 +468,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         codeDigest: inspection.codeDigest,
       };
       observedHeadCommit = inspection.repository.headCommit;
+      }
     } else {
       // 从未启动的首次执行没有工作区是合法的；已有历史 Attempt 却没有工作区
       // 说明原现场丢失，不能用新 Session 绕过。
@@ -571,7 +622,6 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       transaction: CommandTransaction,
       prepared: PreparedExecutionResume,
     ): CommandReceipt {
-      deps.assertCanResume?.();
       const projectId = envelope.scope.projectId;
       const completedAt = new Date(now()).toISOString();
       const receiptIdentity = {
@@ -584,6 +634,8 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         completedAt,
       };
       const rejected = (reason: ExecutionResumeRejectedReason): CommandReceipt => {
+        debugEvent('resume.commit.rejected', { projectId, reason, commandId: identity.commandId,
+          expectedRevision: envelope.expectedRevision, result: prepared, gate: 'resume' });
         const receipt = createRejectedReceipt({
           ...receiptIdentity,
           error: new PublicError('conflict', OPERATION, undefined, { details: { reason,
@@ -594,6 +646,19 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       };
       if (prepared.kind === 'not_resumable') return rejected(prepared.reason);
       deps.assertCanResume?.();
+      if (prepared.kind === 'recovery_only') {
+        const run = transaction.getExecutionRun(projectId, prepared.targetId);
+        if (envelope.payload.recoveryOnly !== true || envelope.payload.runId !== run.id
+          || run.projectId !== projectId || run.status !== 'paused'
+          || prepared.preSettlementRevision !== envelope.expectedRevision
+          || run.revision !== prepared.expectedRevision) return rejected('stale_revision');
+        const receipt = createCompletedReceipt({ ...receiptIdentity, resultRef: createResultRef(randomBytes(32)),
+          result: { schemaVersion: 1, resumed: false, recoveryOnly: true, targetKind: 'run', targetId: run.id,
+            batchId: run.batchId, featureId: run.featureId, runIds: [], status: run.status, revision: run.revision,
+            runtimeStarts: 0, attemptsCreated: 0, dispatchIntentIds: [] } });
+        transaction.saveReceipt(receipt);
+        return receipt;
+      }
       if (prepared.targetKind === 'feature' && envelope.payload.featureId !== prepared.targetId) return rejected('not_resumable');
       if (prepared.targetKind === 'run' && envelope.payload.runId !== prepared.targetId) return rejected('not_resumable');
       if (prepared.targetKind === 'batch' && envelope.payload.batchId !== prepared.targetId) return rejected('not_resumable');
@@ -693,7 +758,8 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
           expectedRevision: prepared.expectedRevision,
           workspace: prepared.workspace === null
             ? null
-            : { workspaceId: prepared.workspace.workspaceId, revision: prepared.workspace.revision },
+            : { workspaceId: prepared.workspace.workspaceId, revision: prepared.workspace.revision,
+              ...(prepared.workspace.uncreatedProof ? { uncreatedProof: prepared.workspace.uncreatedProof } : {}) },
         });
       } catch (error) {
         if (isStorageError(error, 'conflict')) {

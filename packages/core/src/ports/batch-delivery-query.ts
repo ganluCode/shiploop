@@ -168,6 +168,9 @@ export interface PublicBatchDeliveryResult {
 }
 
 export interface BatchDeliveryFinalizationView {
+  readonly integrationCommitSha?: string | null;
+  readonly verificationScope?: readonly string[];
+  readonly reverifyAvailable?: boolean;
   readonly candidateId:string;
   readonly candidateRevision:number;
   readonly status:'pending_integration'|'awaiting_verification'|'reconciliation_required'|'blocked'|'ready_for_phase_approval';
@@ -201,7 +204,7 @@ export function deriveBatchDeliveryItemStatus(facts: BatchDeliveryStatusFacts): 
 }
 
 function isoOr(value: number | null): string | null {
-  return value === null ? null : new Date(value).toISOString();
+  return value === null || value === Infinity ? null : new Date(value).toISOString();
 }
 
 function publicStop(stop: BatchDeliveryStopRecord) {

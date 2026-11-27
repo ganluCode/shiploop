@@ -65,6 +65,7 @@ import {
 import { handleApplicationRequest, resolveAppRoute } from './app-transport.js';
 import type { HostApplicationContext } from './app-transport.js';
 import type { HostStopController } from './host-stop.js';
+import type { ExecutionDebug } from 'shiploop-core';
 
 /**
  * §7.2 服务端有界资源（内部常量，§17.1 数值预算项）：
@@ -84,6 +85,8 @@ export interface HostActivityCounts {
  * 数据库或进程 I/O。authToken 只用于 timingSafeEqual 比较，从不进入响应。
  */
 export interface HostLifecycleContext {
+  readonly debug?: ExecutionDebug;
+  readonly notificationHealth?: () => import('shiploop-core').NotificationHealth;
   readonly hostInstanceId: string;
   readonly dataRootIdentity: string;
   readonly startedAt: string;
@@ -109,6 +112,9 @@ interface ResolvedRoute {
 const ROUTES: Readonly<Record<string, ResolvedRoute>> = Object.freeze({
   [HANDSHAKE_ROUTE]: Object.freeze({ operation: 'host.handshake' as const, method: 'POST' as const }),
   [STATUS_ROUTE]: Object.freeze({ operation: 'host.status' as const, method: 'GET' as const }),
+  '/v1/host/debug': Object.freeze({ operation: 'host.debug.status' as const, method: 'GET' as const }),
+  '/v1/host/debug/configure': Object.freeze({ operation: 'host.debug.configure' as const, method: 'POST' as const }),
+  '/v1/host/debug/logs': Object.freeze({ operation: 'host.debug.logs' as const, method: 'GET' as const }),
   [STOP_ROUTE]: Object.freeze({ operation: 'host.stop' as const, method: 'POST' as const }),
 });
 
@@ -145,14 +151,14 @@ function buildHandshakeResponse(context: HostLifecycleContext, schemaVersion: nu
   // v5 clients predate P06-5 repository move wiring. Keep the route and
   // current v6 declaration intact while returning the capability surface that
   // the v5 client can understand.
-  const versionedCapabilities = schemaVersion === 5
+  const versionedCapabilities = schemaVersion <= 6
     ? {
         ...capabilities,
         application: {
           ...capabilities.application,
           commands: capabilities.application.commands.filter(command =>
-            command !== 'repository.move.confirm' && command !== 'project.repository.rebind'),
-          queries: capabilities.application.queries.filter(query => query !== 'repository.move.preview'),
+            command !== 'workspace.cleanup' && (schemaVersion!==5 || command !== 'repository.move.confirm' && command !== 'project.repository.rebind')),
+          queries: capabilities.application.queries.filter(query => schemaVersion!==5 || query !== 'repository.move.preview'),
         },
       }
     : capabilities;
@@ -289,6 +295,37 @@ async function handleRequest(
       return;
     }
 
+    if (route.operation.startsWith('host.debug.')) {
+      authenticate(request, context, operation);
+      if (!context.debug) throw new HostProtocolError('unsupported', operation, 'Debug unavailable');
+      try {
+        if (operation === 'host.debug.configure') {
+          if (rawQuery) throw new Error('debug_input_invalid');
+          sendJson(response, 200, await context.debug.configure(parsedBody as Parameters<ExecutionDebug['configure']>[0]));
+        } else if (operation === 'host.debug.logs') {
+          const params = new URLSearchParams(rawQuery), input: Record<string, unknown> = {};
+          if (rawQuery.length > 1024) throw new Error('debug_input_invalid');
+          for (const [key, value] of params) {
+            if (!['batchId', 'runId', 'after', 'limit'].includes(key) || key in input) throw new Error('debug_input_invalid');
+            if (key === 'after' || key === 'limit') {
+              if (!/^\d+$/.test(value)) throw new Error('debug_input_invalid');
+              input[key] = Number(value);
+            } else input[key] = value;
+          }
+          sendJson(response, 200, await context.debug.read(input));
+        } else {
+          if (rawQuery) throw new Error('debug_input_invalid');
+          sendJson(response, 200, { ...context.debug.status(),
+            ...(context.notificationHealth ? { notifications: context.notificationHealth() } : {}) });
+        }
+      } catch (error) {
+        const invalid = error instanceof Error && ['debug_input_invalid', 'debug_config_invalid', 'debug_read_invalid'].includes(error.message);
+        throw new HostProtocolError(invalid ? 'invalid_input' : 'internal', operation, 'Debug request failed', {
+          details: { reason: error instanceof Error && /^debug_[a-z_]+$/.test(error.message) ? error.message : 'debug_unavailable' },
+        });
+      }
+      return;
+    }
     if (route.operation === 'host.status') {
       // §9：仅认证；只读内存上下文，零副作用（不写库、不改文件、不触发 quiesce）。
       authenticate(request, context, operation);

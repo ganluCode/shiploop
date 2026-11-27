@@ -283,17 +283,23 @@ describe('P05-9 F-008 Batch delivery vertical acceptance', { timeout: 120_000 },
       expect(recovery.candidate?.workspacePreserved).toBe(true);
       expect(readFileSync(interruptionMarker, 'utf8')).toBe('started\n');
       expect(f.session.database.prepare('SELECT status, workspace_preserved FROM phase_delivery_candidates WHERE command_id = ?').get('f008-interrupted')).toEqual({ status: 'reconciliation_required', workspace_preserved: 1 });
+      expect(await interrupted.run({ projectId: f.projectId, batchId: started.batchId, commandId: 'f008-unknown-retry' }))
+        .toMatchObject({ status: 'blocked', blockReasons: ['batch_integration_reconciliation_required'] });
 
+      const repairBatch = await openBudgetFixture();
+      try {
+      const repair = await repairBatch.start();
+      markBatchSucceeded(repairBatch, repair.batchId, repair.runId);
       const repairMarker = join(f.box.root, 'f008-repair.marker');
       const repairLeaves = { read: (_project: string, featureId: string) => leaf(featureId, featureId === 'feature-a' ? 'c' : 'd', {
         coveredInputs: [{ inputId: featureId === 'feature-a' ? 'input-c' : 'input-d', digest: featureId === 'feature-a' ? DIGEST('c') : DIGEST('d') }],
       }) };
       const repaired = createBatchLeafFinalizationService({
-        batches: { read: () => snapshot(f.projectId, started.batchId, {
+        batches: { read: () => snapshot(repairBatch.projectId, repair.batchId, {
           targetBaseline: SHA('c'),
           approvedInputs: [{ inputId: 'input-c', digest: DIGEST('c') }, { inputId: 'input-d', digest: DIGEST('d') }],
           strategySummary: { mode: 'deterministic', repair: true },
-        }) }, leaves: repairLeaves, candidates,
+        }) }, leaves: repairLeaves, candidates: createSqliteBatchFinalizationCandidateStore(repairBatch.session),
         integrate: async () => {
           execFileSync(process.execPath, ['-e', `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(repairMarker)}, 'integration\\n');`], { cwd: f.box.root });
           return { status: 'succeeded' as const, commitSha: SHA('d'), treeSha: SHA('e'), evidenceId: 'repair-integration', evidenceDigest: DIGEST('e'), workspacePreserved: true };
@@ -304,12 +310,13 @@ describe('P05-9 F-008 Batch delivery vertical acceptance', { timeout: 120_000 },
           return { status: 'failed' as const, evidenceId: 'repair-verification-failed', evidenceDigest: DIGEST('f'), reason: 'verification_exit_7' };
         },
       });
-      const failedRepair = await repaired.run({ projectId: f.projectId, batchId: started.batchId, commandId: 'f008-repair-failed' });
+      const failedRepair = await repaired.run({ projectId: repairBatch.projectId, batchId: repair.batchId, commandId: 'f008-repair-failed' });
       expect(failedRepair.status).toBe('blocked');
       expect(failedRepair.candidate?.verification).toMatchObject({ status: 'failed', reason: 'verification_exit_7' });
       expect(readFileSync(repairMarker, 'utf8')).toBe('integration\n');
-      expect(f.session.database.prepare('SELECT status FROM phase_delivery_candidates WHERE command_id = ?').get('f008-repair-failed')).toEqual({ status: 'blocked' });
-      expect(f.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_approvals').get()).toEqual({ count: 0 });
+      expect(repairBatch.session.database.prepare('SELECT status FROM phase_delivery_candidates WHERE command_id = ?').get('f008-repair-failed')).toEqual({ status: 'blocked' });
+      expect(repairBatch.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_approvals').get()).toEqual({ count: 0 });
+      } finally { repairBatch.close(); }
     } finally { f.close(); }
   });
 

@@ -78,7 +78,7 @@ import type { ValidationContext } from '../ports/validation.js';
 import type { BaselineWorkspaceReader } from '../ports/baseline.js';
 import type { RepositoryInspector } from '../ports/repository-inspector.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
-import { featureCheckRefs, localTaskChecks } from '../ports/task-verification-policy.js';
+import { featureCheckRefs, localTaskChecks, taskCheckBindings } from '../ports/task-verification-policy.js';
 import { resolveEffectiveMaxConcurrentWorks } from './execution-authorization-policy.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
 
@@ -103,6 +103,9 @@ export const EXECUTION_PREVIEW_IMPACT = Object.freeze({
 
 /** 预览服务装配依赖（全部窄端口/用例；不接触具体适配器）。 */
 export interface ExecutionPreviewServiceDeps {
+  readonly retainedIntegrationTarget?: (input: { projectId: string; phaseId: string; featureId: string; planDigest: string | null;
+    repoIdentity: string;
+    dependencies: readonly import('../ports/feature-dag.js').FeatureDependencyRecord[] }) => string | null;
   readonly preflight?: import('../ports/execution-preflight.js').ExecutionPreflight;
   readonly integrationCapabilities?: () => NonNullable<ExecutionPreviewSummary['integrationCapabilities']>;
   readonly views: ExecutionPreviewViewStore;
@@ -457,14 +460,15 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
       const verification = effective.policies.verification?.value;
       // Explicit per-Feature scopes opt into complete preflight validation.
       // Legacy callers without a production check policy retain their contract.
-      if (verification?.featureChecksByFeature !== undefined) {
+      if (verification !== undefined) {
         for (const { member, tasks } of memberPending.filter(entry => entry.tasks.length > 0)) {
           const featureId = member.feature.id;
+          if (verification.featureChecksByFeature === undefined && taskCheckBindings(verification, featureId) === undefined) continue;
           if (!featureCheckRefs(verification, featureId).length) {
             blocked.push({ kind: 'verification_policy', featureId, reason: 'feature_check_scope_missing' });
           }
-          if (tasks.some(task => !localTaskChecks(verification, task.id).some(check => check.required))) {
-            blocked.push({ kind: 'verification_policy', featureId, reason: 'task_check_policy_missing' });
+          for (const task of tasks.filter(task => !localTaskChecks(verification, task.id, featureId).some(check => check.required))) {
+            blocked.push({ kind: 'verification_policy', featureId, taskId: task.id, reason: 'task_check_policy_missing' });
           }
         }
       }
@@ -587,8 +591,11 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
           .sort();
         let baseline;
         if (deferredMembers.has(member.feature.id)) {
+          const retainedTarget = deps.retainedIntegrationTarget?.({ projectId: projectKey, phaseId: phase.id,
+            featureId: member.feature.id, planDigest: member.feature.planDigest, repoIdentity: binding.repoIdentity,
+            dependencies: scopeView?.featureDependencies ?? [] });
           baseline = {
-            baseCommit: inspection.headCommit ?? '', treeSha: null, integrationId: null,
+            baseCommit: retainedTarget ?? inspection.headCommit ?? '', treeSha: null, integrationId: null,
             inputDigest: null, planRevision: null, source: 'authorization_pending',
           };
         } else {
@@ -642,6 +649,9 @@ export function createExecutionPreviewService(deps: ExecutionPreviewServiceDeps)
             configSourceKey: task.configSourceKey,
           }),
           strategyConfigSource: task.configSource,
+          ...(verification === undefined ? {} : {
+            checkKeys: localTaskChecks(verification, task.id, member.feature.id).map(check => check.checkKey),
+          }),
           ...(multiMember ? { featureId: member.feature.id } : {}),
         }));
       const permissionsEntries: readonly ExecutionPreviewTaskPermissions[] = [...taskEntries]

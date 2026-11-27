@@ -41,11 +41,13 @@ function toEntry(entry: WorkspaceContentEntry): WorkspaceDiscardPreviewEntry {
 /** Keep full counts and immutable evidence; only the inline display may be shortened. */
 function boundPreview(preview: WorkspaceDiscardPreview): WorkspaceDiscardPreview {
   const excludedDependencyPaths = [...(preview.contents.excludedDependencyPaths ?? [])];
+  const excludedGeneratedPaths = [...(preview.contents.excludedGeneratedPaths ?? [])];
   const contents = { ...preview.contents, tracked: [...preview.contents.tracked],
     untracked: [...preview.contents.untracked], ignored: [...preview.contents.ignored],
-    ...(preview.contents.excludedDependencyPaths ? { excludedDependencyPaths } : {}) };
+    ...(preview.contents.excludedDependencyPaths ? { excludedDependencyPaths } : {}),
+    ...(preview.contents.excludedGeneratedPaths ? { excludedGeneratedPaths } : {}) };
   const result = { ...preview, contents };
-  const lists = [contents.tracked, contents.ignored, contents.untracked, excludedDependencyPaths];
+  const lists = [contents.tracked, contents.ignored, contents.untracked, excludedDependencyPaths, excludedGeneratedPaths];
   while (Buffer.byteLength(JSON.stringify(result), 'utf8') > RECEIPT_RESULT_MAX_BYTES) {
     const list = lists.find(entries => entries.length > 0);
     if (!list) throw new PublicError('conflict', 'workspace.discard.preview', undefined, {
@@ -113,7 +115,8 @@ export function createWorkspaceDiscardService(options: {
       const truncated = inspection.contents.tracked.length > maxPreviewEntries
         || inspection.contents.untracked.length > maxPreviewEntries
         || inspection.contents.ignored.length > maxPreviewEntries
-        || (inspection.excludedDependencyPaths?.length ?? 0) > maxPreviewEntries;
+        || (inspection.excludedDependencyPaths?.length ?? 0) > maxPreviewEntries
+        || (inspection.excludedGeneratedPaths?.length ?? 0) > maxPreviewEntries;
       const observedAtUtcMs = now();
       const expiresAtUtcMs = observedAtUtcMs + previewTtlMs;
       const previewDigest = computeWorkspaceDiscardPreviewDigest({
@@ -144,6 +147,9 @@ export function createWorkspaceDiscardService(options: {
           ...(inspection.excludedDependencyPaths?.length ? {
             excludedDependencyPaths: inspection.excludedDependencyPaths.slice(0, maxPreviewEntries),
           } : {}),
+          ...(inspection.excludedGeneratedPaths?.length ? {
+            excludedGeneratedPaths: inspection.excludedGeneratedPaths.slice(0, maxPreviewEntries),
+          } : {}),
           counts: {
             tracked: inspection.contents.tracked.length,
             untracked: inspection.contents.untracked.length,
@@ -160,8 +166,9 @@ export function createWorkspaceDiscardService(options: {
           discardsBytes: inspection.observedBytes,
           preserves: ['source_repository', 'feature_branch', 'committed_work', 'audit_records'],
         },
-        blockers: inspection.excludedDependencyPaths?.length
-          ? [...target.blockers, 'dependency_content_protected'] : target.blockers,
+        blockers: [...target.blockers,
+          ...(inspection.excludedDependencyPaths?.length ? ['dependency_content_protected' as const] : []),
+          ...(inspection.excludedGeneratedPaths?.length ? ['generated_content_protected' as const] : [])],
         observedAtUtcMs,
         evidenceRef: '',
       };

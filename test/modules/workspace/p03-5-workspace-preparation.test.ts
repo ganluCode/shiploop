@@ -19,6 +19,11 @@ import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createSqliteExecutionAccess } from '../../../packages/core/src/adapters/sqlite/execution-store.ts';
 import { createSqliteRunDispatchSettlement } from '../../../packages/core/src/adapters/sqlite/dispatch-settlement.ts';
+import { createSqliteExecutionResumeFactsReader } from '../../../packages/core/src/adapters/sqlite/execution-resume.ts';
+import { createExecutionResumeService } from '../../../packages/core/src/application/execution-resume.ts';
+import { createSqliteAttemptAccess } from '../../../packages/core/src/adapters/sqlite/attempt-store.ts';
+import { createSqliteTaskDagStore } from '../../../packages/core/src/adapters/sqlite/task-dag-store.ts';
+import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../../../packages/core/src/ports/execution-input-prepare.ts';
 import { enqueueAuthorizedRunInTransaction } from '../../../packages/core/src/application/execution-dispatch.ts';
 import { createCompletedReceipt } from '../../../packages/core/src/ports/commands.ts';
 import { createResultRef } from '../../../packages/core/src/ports/command-receipts.ts';
@@ -266,6 +271,8 @@ it('keeps recorded committed progress and associates reuse with a newly claimed 
     const evidenceRef = first.operation.result!.evidenceRefs[0]!;
     expect(lifecycle.apply({ ...f.input.identity, runId: f.input.runId, taskId: f.input.taskId,
       notificationId: 'stop-preflight', kind: 'preparation_failed', errorKind: 'configuration', evidenceRef }).disposition).toBe('applied');
+    // This preparation fixture models the separately tested explicit resume.
+    f.box.session.database.prepare("UPDATE runs SET status='queued',reason=NULL WHERE id=?").run(f.ids.runId);
     const second = createSqliteTaskClaimStore(f.box.session, { workspaceAuthority: f.authority, nowUtcMs: () => NOW })
       .claimTask({ ...f.inputTask(1), workspace: f.token }).receipt;
     const input = { ...f.input, taskId: second.attempt.taskId, claimKey: second.claimKey, operationId: randomUUID(),
@@ -454,6 +461,108 @@ async function fixture(edges: string[][] = [[]]) {
     operationId: randomUUID(), workspaceId: randomUUID() };
   return { ...f, ...options, inputTask: f.input, input, token, options, branch: readFeatureBranch(f.box.session, f.ids.projectId, f.box.featureId),
     service: createWorkspacePreparationService(options) };
+}
+
+it('prepares from detached source HEAD without changing the source checkout', async () => {
+  const f = await fixture();
+  try {
+    const head = git(['rev-parse', 'HEAD'], f.box.box.repoDirA).trim();
+    git(['checkout', '--detach', head], f.box.box.repoDirA);
+    const prepared = await f.service.prepare(f.input);
+    expect(prepared.operation.status).toBe('succeeded');
+    expect(prepared.workspace.headCommit).toBe(head);
+    expect(git(['rev-parse', '--abbrev-ref', 'HEAD'], f.box.box.repoDirA).trim()).toBe('HEAD');
+  } finally { f.box.close(); }
+}, 120000);
+
+it('preserves the failing Git step, exit code and redacted stderr in preparation evidence', async () => {
+  const f = await fixture();
+  try {
+    const binding = f.workspace.binding;
+    const baseline = { repositoryBindingId: binding.id, repositoryBindingRevision: binding.bindingRevision,
+      repoIdentity: binding.repoIdentity, gitCommonDir: binding.gitCommonDir!, canonicalPath: f.token.canonicalPath,
+      branch: f.branch, baseCommit: 'f'.repeat(40) };
+    const outcome = await f.preparer.prepare(binding, baseline, randomUUID(), () => {}, {
+      directoryIdentity: null, expectedHead: baseline.baseCommit, unfinishedProcesses: [],
+      recordDirectory: () => {}, recordProcess: () => {}, recordStop: () => {},
+    });
+    expect(outcome.reason).toBe('git_command_failed');
+    expect(outcome.diagnostic).toMatchObject({ step: 'cat-file', exitCode: 128 });
+    expect(outcome.diagnostic!.stderr).toContain('fatal');
+    expect(outcome.diagnostic!.stderr).not.toContain(binding.canonicalPath);
+  } finally { f.box.close(); }
+}, 60000);
+
+for (const obstruction of ['none', 'planning-history', 'files', 'unknown-stop', 'runtime-reservation', 'stale-proof', 'registered-path'] as const) {
+  it(`resumes an uncreated workspace only with stopped preparation evidence: ${obstruction}`, async () => {
+    const f = await fixture();
+    try {
+      git(['branch', f.branch], f.box.box.repoDirA);
+      const failed = await f.service.prepare(f.input);
+      expect(failed.operation.status).toBe('failed');
+      expect(failed.workspace.status).toBe('retained');
+      expect(existsSync(f.token.canonicalPath)).toBe(false);
+      git(['branch', '-D', f.branch], f.box.box.repoDirA);
+      const db = f.box.session.database;
+      if (obstruction === 'planning-history') {
+        const run = db.prepare('SELECT * FROM runs WHERE id=?').get(f.ids.runId) as Record<string, unknown>;
+        const history = { ...run, id: randomUUID(), purpose: 'plan', status: 'succeeded', dispatch_ordinal: 100 };
+        const keys = Object.keys(history);
+        db.prepare(`INSERT INTO runs(${keys.join(',')}) VALUES(${keys.map(() => '?').join(',')})`).run(...Object.values(history));
+        db.prepare('INSERT INTO runtime_start_reservations(id,created_at,updated_at,project_id,batch_id,run_id,start_key) VALUES(?,?,?,?,?,?,?)')
+          .run(randomUUID(), NOW, NOW, f.ids.projectId, f.ids.batchId, history.id, 'planner-start');
+      }
+      if (obstruction === 'registered-path') {
+        git(['worktree','add','-b',f.branch,f.token.canonicalPath], f.box.box.repoDirA);
+        rmSync(f.token.canonicalPath, { recursive: true });
+      }
+      if (obstruction === 'files') {
+        mkdirSync(f.token.canonicalPath, { recursive: true });
+        writeFileSync(join(f.token.canonicalPath, 'preserve.txt'), 'unowned');
+      }
+      if (obstruction === 'unknown-stop') {
+        const launchId = randomUUID();
+        f.box.atomic.transact('fixture.unknownProcess', tx => tx.saveReceipt(createCompletedReceipt({
+          principalId: 'core-workspace-process', commandId: launchId, operation: 'execution.start', scope: { kind: 'project', projectId: f.ids.projectId },
+          requestDigest: 'c'.repeat(64), issuedAt: new Date(NOW).toISOString(), completedAt: new Date(NOW).toISOString(),
+          resultRef: createResultRef(randomBytes(32)), result: { workspaceId: f.input.workspaceId, value: { launchId } },
+        })));
+      }
+      const reserve = () => db.prepare('INSERT INTO runtime_start_reservations(id,created_at,updated_at,project_id,batch_id,run_id,start_key) VALUES(?,?,?,?,?,?,?)')
+        .run(randomUUID(), NOW, NOW, f.ids.projectId, f.ids.batchId, f.ids.runId, 'unexpected-start');
+      if (obstruction === 'runtime-reservation') reserve();
+      const service = createExecutionResumeService({
+        facts: createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }),
+        dag: createSqliteTaskDagStore(f.box.session), attempts: createSqliteAttemptAccess(f.box.session),
+        permissions: TRUSTED_PROJECT_PERMISSIONS_READER, inspectorFor: async () => f.inspector, nowMs: () => NOW,
+      });
+      const prepared = await service.prepareExecutionResume(f.ids.projectId, { runId: f.ids.runId, batchId: null });
+      if (obstruction === 'none' || obstruction === 'planning-history' || obstruction === 'stale-proof') {
+        expect(prepared.kind).toBe('ready');
+        const before = db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches WHERE id=?').get(f.ids.batchId);
+        if (obstruction === 'stale-proof') reserve();
+        const revision = (db.prepare('SELECT revision FROM runs WHERE id=?').get(f.ids.runId) as {revision:number}).revision;
+        const commandId = randomUUID(), issuedAt = new Date(NOW).toISOString();
+        const receipt = f.box.atomic.transact('fixture.resume', tx => service.submitExecutionResume(
+          { principalId: 'fixture', commandId, issuedAt, requestDigest: 'a'.repeat(64), scope: { kind: 'project', projectId: f.ids.projectId } },
+          { scope: { kind: 'project', projectId: f.ids.projectId },
+            expectedRevision: revision, payload: { runId: f.ids.runId, batchId: null } }, tx, prepared));
+        expect(receipt.status).toBe(obstruction !== 'stale-proof' ? 'completed' : 'rejected');
+        if (obstruction !== 'stale-proof') {
+          expect(db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches WHERE id=?').get(f.ids.batchId)).toEqual(before);
+          const task = db.prepare('SELECT revision,execution_version FROM tasks WHERE id=?').get(f.ids.taskId) as {revision:number;execution_version:number};
+          const next = createSqliteTaskClaimStore(f.box.session, { workspaceAuthority: f.authority, nowUtcMs: () => NOW })
+            .claimTask({ ...f.inputTask(), claimKey: randomUUID(), expectedRevision: task.revision,
+              executionVersion: task.execution_version, workspace: f.token }).receipt;
+          const preparedWorkspace = await f.service.prepare({ ...f.input, claimKey: next.claimKey, operationId: randomUUID(),
+            identity: { ...f.input.identity, attemptId: next.attempt.id, executionVersion: next.attempt.executionVersion } });
+          expect(preparedWorkspace.operation.status).toBe('succeeded');
+          expect(db.prepare('SELECT status FROM attempts WHERE id=?').get(f.input.identity.attemptId)).toEqual({ status: 'failed' });
+        }
+      } else expect(prepared).toMatchObject({ kind: 'not_resumable', reason: 'workspace_invalid' });
+      if (obstruction === 'files') expect(readFileSync(join(f.token.canonicalPath, 'preserve.txt'), 'utf8')).toBe('unowned');
+    } finally { f.box.close(); }
+  }, 120000);
 }
 
 it('creates and verifies a first worktree at the confirmed commit, preserving dirty source bytes, HEAD, index and all existing refs', async () => {

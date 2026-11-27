@@ -20,7 +20,7 @@ import { createSqliteSchedulerStore } from '../../../../packages/core/src/adapte
 import { createSqliteVerificationStore } from '../../../../packages/core/src/adapters/sqlite/verification-store.ts';
 import { createSqliteExecutionResumeFactsReader } from '../../../../packages/core/src/adapters/sqlite/execution-resume.ts';
 import { createSqliteTaskDagStore } from '../../../../packages/core/src/adapters/sqlite/task-dag-store.ts';
-import { createFinalizationExecutionService } from '../../../../packages/core/src/application/finalization-execution.ts';
+import { createFinalizationExecutionService, type FinalizationExecutionDeps } from '../../../../packages/core/src/application/finalization-execution.ts';
 import { createNodeFinalizationVerifier } from '../../../../packages/core/src/application/finalization-node-verifier.ts';
 import { createVerificationStopControl } from '../../../../packages/core/src/application/verification-stop-control.ts';
 import { createWorkScheduler } from '../../../../packages/core/src/application/work-scheduler.ts';
@@ -234,15 +234,20 @@ function verifierFor(
   };
 }
 
-function serviceFor(f: EligibleFinalizationFixture, verifier: FinalizationVerifier) {
+function serviceFor(f: EligibleFinalizationFixture, verifier: FinalizationVerifier, phaseBatch = false,
+  evidenceSources?: FinalizationExecutionDeps['evidenceSources']) {
   const verification = createSqliteVerificationStore(f.box.session, { nowUtcMs: () => NOW });
   return createFinalizationExecutionService({
-    facts: createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }),
+    facts: { readFacts(input) {
+      const facts = createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }).readFacts(input);
+      return phaseBatch ? { ...facts, batch: { ...facts.batch, featureId: 'legacy-anchor' } } : facts;
+    } },
     planner: plannerFor(f),
     atomic: createSqliteAtomicCommandStore(f.box.session, { nowUtcMs: () => NOW }),
     verification,
     artifacts: f.verifier,
     verifier,
+    evidenceSources,
     nowMs: () => NOW,
   });
 }
@@ -256,7 +261,41 @@ function counts(f: EligibleFinalizationFixture) {
 }
 
 describe('P03-9 / F-011 finalization execution', () => {
-  it('只执行 scope 列出的 Task 重验与 Feature 全量检查，并真实落库证据且不启动 Runtime', async () => {
+  it.each([false, true])('uses each Task evidence source and rejects a mismatched Attempt: %s', async wrongAttempt => {
+    const f = await prepareEligibleFixture({ taskCount: 2, budget: retryBudget() });
+    try {
+      const runId = await createFinalizationRun(f, true);
+      const before = counts(f);
+      const tasks = tableRows(f, 'SELECT * FROM tasks ORDER BY id');
+      const calls: FinalizationTaskRevalidationInput[] = [];
+      const verifier = verifierFor(f);
+      const result = await serviceFor(f, { ...verifier, revalidateTask(input) {
+        calls.push(input);
+        return verifier.revalidateTask(input);
+      } }, false, {
+        task(taskId, attemptId) {
+          const attempt = attemptForTask(f, taskId);
+          expect(attemptId).toBe(attempt.id);
+          return { runId: attempt.run_id, attemptId: wrongAttempt ? 'wrong-attempt' : attempt.id,
+            executionVersion: attempt.execution_version };
+        },
+        feature() {
+          const attempt = attemptForTask(f, 't-1');
+          return { runId: attempt.run_id, attemptId: attempt.id, executionVersion: attempt.execution_version };
+        },
+      }).execute({ projectId: f.box.projectId, runId });
+      expect(result.status, JSON.stringify(result)).toBe(wrongAttempt ? 'verification_failed' : 'verification_passed');
+      for (const input of calls) {
+        const attempt = attemptForTask(f, input.taskId);
+        expect(input.historicalRunId).toBe(attempt.run_id);
+        expect(input.attemptId).toBe(wrongAttempt ? 'wrong-attempt' : attempt.id);
+      }
+      expect(counts(f)).toEqual(before);
+      expect(tableRows(f, 'SELECT * FROM tasks ORDER BY id')).toEqual(tasks);
+    } finally { f.box.close(); }
+  }, 60000);
+
+  it.each([false, true])('只执行 scope 列出的 Task 重验与 Feature 检查，Phase Batch=%s', async phaseBatch => {
     const f = await prepareEligibleFixture({ taskCount: 2, budget: retryBudget() });
     try {
       const runId = await createFinalizationRun(f, true);
@@ -275,7 +314,7 @@ describe('P03-9 / F-011 finalization execution', () => {
           return verifier.verifyFeature(input);
         },
       };
-      const result = await serviceFor(f, recording).execute({ projectId: f.box.projectId, runId });
+      const result = await serviceFor(f, recording, phaseBatch).execute({ projectId: f.box.projectId, runId });
       expect(result, JSON.stringify(result)).toMatchObject({
         status: 'verification_passed',
         runId,

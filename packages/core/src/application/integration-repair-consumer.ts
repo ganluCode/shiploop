@@ -14,7 +14,7 @@ export function createIntegrationRepairConsumer(deps: {
   readonly store: {
     claim(): { attempt: IntegrationRepairAttemptRecord; fresh: boolean };
     read(): IntegrationRepairAttemptRecord;
-    bind(request: GitAgentRuntimeRequest): IntegrationRepairAttemptRecord;
+    bind(request: GitAgentRuntimeRequest): { attempt: IntegrationRepairAttemptRecord; fresh: boolean };
     settle(output: unknown, stopped: boolean): IntegrationRepairAttemptRecord;
   };
   readonly runtime: GitAgentRuntimeAdapter;
@@ -31,7 +31,10 @@ export function createIntegrationRepairConsumer(deps: {
       await deps.onCandidate(attempt.output, attempt);
       return { outcome: 'candidate', replayed: true, attempt };
     }
-    if (!admission.fresh) return { outcome: 'blocked', reason: 'stop_unconfirmed', attempt };
+    // Production launch requires a durable request binding. An unbound claim can continue;
+    // a bound request may already have reached a process and must never be restarted here.
+    if (!admission.fresh && (attempt.runtimeRequest !== null || attempt.processIdentity !== null
+      || attempt.output !== null || attempt.stoppedAtUtcMs !== null)) return { outcome: 'blocked', reason: 'stop_unconfirmed', attempt };
     await deps.assertCurrent();
     const { schemaVersion: _schema, authorizationDigest: _auth, commandDigest: _cmd, ...body } = attempt.request;
     const remaining = attempt.deadlineUtcMs - (deps.nowUtcMs ?? Date.now)();
@@ -42,7 +45,9 @@ export function createIntegrationRepairConsumer(deps: {
       projectId: attempt.projectId, repairId: attempt.repairId, attemptId: attempt.attemptId, ownerId: attempt.ownerId, hostInstanceId: attempt.hostInstanceId,
       authorizationVersion: attempt.executionVersion,
     }, invocationId: `${attempt.attemptId}-invocation`, executionVersion: attempt.executionVersion });
-    attempt = deps.store.bind(request);
+    const binding = deps.store.bind(request);
+    attempt = binding.attempt;
+    if (!binding.fresh) return { outcome: 'blocked', reason: 'stop_unconfirmed', attempt };
     const completion = await superviseGitAgentRuntime(deps.runtime, request, { timeoutMs: authorization.budget.remainingRuntimeMs, stopWaitMs: 250 });
     const mapped = toGitAgentRepairRuntimeOutput(completion.result);
     const output = completion.control === null ? mapped : { ...mapped,

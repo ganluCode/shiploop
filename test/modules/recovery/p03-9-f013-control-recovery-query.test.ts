@@ -31,6 +31,8 @@ import { createArtifactFileStore } from '../../../packages/core/src/adapters/fs/
 import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src/ports/runtime-capabilities.ts';
 import { computeDataRootIdentity } from '../../../packages/core/src/ports/path-service.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
+import { createSqliteWorkStartupRecoveryStore } from '../../../packages/core/src/adapters/sqlite/work-startup-recovery.ts';
+import { createPlanningPreparationJournal } from '../../../packages/core/src/adapters/sqlite/planning-preparation-journal.ts';
 import { PublicError } from '../../../packages/core/src/ports/commands.ts';
 import type { SqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
 import type { CommandReceipt } from '../../../packages/core/src/ports/commands.ts';
@@ -240,6 +242,47 @@ describe('P03-9 / F-013 Run 控制进度查询', () => {
     );
   });
 
+  it.each([false, true, 'writer', 'missing-proof'] as const)('settles a cancelled preflight Planner on restart only with stopped preparation evidence (reserved=%s)', async reserved => {
+    const f = await openClaimFixture();
+    fixtures.push(f);
+    const db = f.box.session.database;
+    const attempt = f.store().claimTask(f.input(0)).receipt.attempt;
+    // Recreate a Planner-shaped historical Run in the isolated test database.
+    const trigger = db.prepare("SELECT sql FROM sqlite_master WHERE name='runs_immutable_columns_update'").get() as { sql: string };
+    db.exec('DROP TRIGGER runs_immutable_columns_update');
+    db.prepare("UPDATE runs SET purpose='plan' WHERE id=?").run(f.ids.runId);
+    db.exec(trigger.sql);
+    const batch = db.prepare('SELECT batch_id FROM runs WHERE id=?').get(f.ids.runId) as { batch_id: string };
+    if (reserved === true) {
+      db.prepare(`INSERT INTO runtime_start_reservations (id, created_at, project_id, updated_at, batch_id, run_id, start_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), NOW, f.ids.projectId, NOW, batch.batch_id, f.ids.runId, randomUUID());
+    }
+    if (reserved !== 'missing-proof') {
+      const journal = createPlanningPreparationJournal(f.box.session, attempt, () => NOW);
+      journal.begin();
+      if (reserved === 'writer') journal.process({ launchId: randomUUID(), pid: 123, processGroupId: 123, startTime: 'unconfirmed-writer' });
+      journal.finish();
+    }
+    publishDiagnosticArtifact(f, 'interrupt-diagnostic-artifact');
+    publishDiagnosticArtifact(f, 'stop-evidence-artifact');
+    const cancel = requestCancel(f);
+    expect(interruptAttempt(f, attempt.id, 'interrupt-diagnostic-artifact')).toBe(true);
+    quarantineLease(f, attempt.id, attempt.owner, attempt.executionVersion);
+    settleStopUncertain(f, cancel.stopOperationId!);
+
+    const store = createSqliteWorkStartupRecoveryStore(f.box.session, { nowUtcMs: () => NOW });
+    store.fence({ recoverUnstartedPlannerStops: true });
+    const queries = assembleQueries(f.box.session, f.box.box.dataRoot);
+    const result = await queries.getRunControl(owner, { projectId: f.ids.projectId, runId: f.ids.runId });
+    expect(result.run.status).toBe(reserved ? 'cancelling' : 'cancelled');
+    expect(result.attempts.records[0]?.status).toBe('interrupted');
+    expect(result.stopOperations[0]).toMatchObject({
+      status: reserved ? 'uncertain' : 'stopped', stopConfirmed: !reserved,
+    });
+    expect(result.leases.length > 0).toBe(Boolean(reserved));
+    if (!reserved) expect(readBatchStatus(f, batch.batch_id)).toBe('cancelled');
+  });
+
   it('cancelling Run + uncertain 停止：证据引用、隔离租约与 stop_reconcile 动作', async () => {
     const f = await openClaimFixture();
     fixtures.push(f);
@@ -359,10 +402,13 @@ describe('P03-9 / F-013 恢复与 retryFinal 诊断查询', () => {
     newAttempts: 0,
   });
 
-  it('finalization-only Run：来源、缺失步骤、零编码承诺、累计预算与分轴事实', async () => {
+  it.each([true, false])('finalization-only Run：来源、预算与分轴事实，人工审批=%s', async manualApproval => {
     const f = await openClaimFixture();
     fixtures.push(f);
-    const finalRunId = seedFinalizationRun(f, finalizationScope());
+    const scope = finalizationScope();
+    scope.approval.required = manualApproval;
+    scope.approval.valid = !manualApproval;
+    const finalRunId = seedFinalizationRun(f, scope);
     const queries = assembleQueries(f.box.session, f.box.box.dataRoot);
     const result = await queries.getRunRecovery(owner, { projectId: f.ids.projectId, runId: finalRunId });
     expect(result.scope).toBe('run-recovery');
@@ -385,7 +431,7 @@ describe('P03-9 / F-013 恢复与 retryFinal 诊断查询', () => {
       codingTaskIds: [],
       runtimeStarts: 0,
       newAttempts: 0,
-      approval: { required: true, valid: false },
+      approval: { required: manualApproval, valid: !manualApproval },
       commit: { deliveryStatus: 'failed' },
     });
     // 分轴结果复用 P03-8 F-010 公共形状：Task/最终检查/审批/提交四轴。

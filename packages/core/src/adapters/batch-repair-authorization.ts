@@ -26,6 +26,15 @@ export function createBatchRepairAuthorization(options:{session:SqliteStorageSes
     const payload=validateBatchRepairAuthorizationPayload(inputToPayload(input));
     const initial=context.snapshot(input.projectId,payload.batchId);
     if(initial.batch.revision!==input.expectedBatchRevision || initial.phase.id!==payload.phaseId)fail('stale_revision');
+    const readGrants = () => db.prepare(`SELECT a.authorization_id AS id, a.material,
+        (SELECT json_extract(e.payload,'$.status') FROM batch_repair_events e WHERE e.project_id=a.project_id
+          AND e.authorization_id=a.authorization_id AND e.event_key='finished') AS status,
+        EXISTS(SELECT 1 FROM batch_repair_events e WHERE e.project_id=a.project_id
+          AND e.authorization_id=a.authorization_id AND e.event_key='runtime-stopped'
+          AND json_extract(e.payload,'$.confirmed')=1) AS stopped
+      FROM batch_delivery_repair_authorizations a WHERE a.project_id=? AND json_extract(a.material,'$.payload.batchId')=?
+      ORDER BY a.created_at,a.rowid`).all(input.projectId,payload.batchId) as
+      {id:string;material:string;status:string|null;stopped:number}[];
     const frozen=context.atomic.transact('BatchRepair.failure',tx=>{
       const row=db.prepare('SELECT command_id FROM phase_delivery_candidates WHERE project_id=? AND batch_id=? AND id=?')
         .get(input.projectId,payload.batchId,payload.candidateId) as {command_id:string}|undefined;
@@ -45,15 +54,17 @@ export function createBatchRepairAuthorization(options:{session:SqliteStorageSes
       const paths=[...observation.workspace.facts.unresolvedPaths].sort();
       if(!paths.length || !isDeepStrictEqual(paths,payload.writablePaths))fail('candidate_scope_mismatch');
       const budget=payload.budget,parent=initial.batch.budgetSnapshot.batch;
-      const grants=db.prepare("SELECT material FROM batch_delivery_repair_authorizations WHERE project_id=? AND json_extract(material,'$.payload.batchId')=?")
-        .all(input.projectId,payload.batchId) as {material:string}[];
+      const grants=readGrants();
       const reserved=grants.reduce((sum,row)=>{
         const previous=JSON.parse(row.material).payload.budget;
         return {attempts:sum.attempts+previous.remainingAttempts,tokens:sum.tokens+previous.remainingTokens};
       },{attempts:0,tokens:0});
+      const extension = payload.extendAfterAuthorizationId !== undefined;
+      if (extension && (reserved.attempts !== 3 || grants.at(-1)?.id !== payload.extendAfterAuthorizationId
+        || !grants.every(grant => grant.status === 'blocked' && grant.stopped === 1))) fail('repair_extension_not_eligible');
       if(budget.deadlineUtcMs>initial.batch.deadlineAtUtcMs || budget.deadlineUtcMs<=now()
         || budget.remainingRuntimeMs>budget.deadlineUtcMs-now()
-        || reserved.attempts+budget.remainingAttempts>3
+        || reserved.attempts+budget.remainingAttempts>(extension ? 4 : 3)
         || budget.remainingAttempts>parent.maxTotalAttempts-initial.batch.attemptsCreated-reserved.attempts
         || budget.remainingAttempts>parent.maxRuntimeStarts-initial.batch.runtimeStarts-reserved.attempts
         || parent.maxCostTotal!==undefined)fail('budget_exhausted');
@@ -75,7 +86,7 @@ export function createBatchRepairAuthorization(options:{session:SqliteStorageSes
         ...(selected.endpointRef===undefined?{}:{endpointRef:selected.endpointRef})};
       validateRuntimeStrategyCapabilities(strategy,options.capabilityCatalog,{operation:'BatchRepair.authorize'},'strategy');
       if(strategy.runtime!=='pi')fail('production_pi_strategy_required');
-      return {candidate,operation,observation,strategy};
+      return {candidate,operation,observation,strategy,grants};
     });
     await options.prove(initial);
     const inspected=await options.inspector.inspect({repositoryBindingId:initial.binding.id,repositoryBindingRevision:initial.binding.bindingRevision,
@@ -97,6 +108,7 @@ export function createBatchRepairAuthorization(options:{session:SqliteStorageSes
     return context.atomic.transact('BatchRepair.authorize',tx=>{
       options.assertCanDispatch();
       if(!isDeepStrictEqual(context.read(tx,input.projectId,payload.batchId),initial))fail('batch_delivery_inputs_changed');
+      if(!isDeepStrictEqual(readGrants(),frozen.grants))fail('batch_repair_authorizations_changed');
       const source=tx.getGitOperation(input.projectId,frozen.operation.intent.operationId);
       if(!isDeepStrictEqual(source,frozen.operation))fail('source_identity_changed');
       if(db.prepare('SELECT launch_id FROM batch_delivery_processes WHERE project_id=? AND operation_id=? AND stopped=0 LIMIT 1')

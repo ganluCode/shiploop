@@ -10,6 +10,8 @@ import type { CommandReceipt } from '../../../packages/core/src/ports/commands.t
 import { openPlanningSubmitFixture, SUBMIT_NOW } from '../../helpers/planning/p05-1-candidate-submit-fixture.ts';
 import type { PlanningSubmitFixture } from '../../helpers/planning/p05-1-candidate-submit-fixture.ts';
 import { validatePlanningDecisionResultWire } from '../../../packages/host/src/client/app-wire.ts';
+import { createExecutionPreflight } from '../../../packages/core/src/adapters/execution-preflight.ts';
+import { createSqliteProjectProfileStore } from '../../../packages/core/src/adapters/sqlite/project-profile-store.ts';
 
 let fixture: PlanningSubmitFixture | undefined;
 afterEach(() => {
@@ -71,6 +73,43 @@ async function decide(f: PlanningSubmitFixture, candidateDigest: string, decisio
 }
 
 describe('P05-1 / F-008 候选批准与拒绝', () => {
+  it('requires explicit registration for approved new tests before execution', async () => {
+    const f = fixture = await openPlanningSubmitFixture();
+    const candidate = JSON.stringify({ ...JSON.parse(candidateWithHistory(f)), taskVerification: [
+      { taskId: 't-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
+      { taskId: 'p-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
+      { taskId: 'p-2', intent: { kind: 'new_test', targets: ['test/future.test.ts'], criteria: ['Confirms the new behavior'] } },
+    ] });
+    const published = completed(await f.bridge.invoke(f.request({ candidate })) as CommandReceipt);
+    terminalizePlanningRun(f);
+    const approval = completed(await decide(f, published.result.candidateDigest as string, 'approve'));
+    const mapping = approval.result.taskIdMapping as Record<string, string>;
+    const verifier = createArtifactVerifier({ artifacts: f.artifacts, files: f.files, limits: { maxReadBytes: 16_000_000 } });
+    const preflight = createExecutionPreflight({ session: f.session, profileStore: createSqliteProjectProfileStore(f.session),
+      inspect: async () => [], readInput: async (projectId, id) => (await verifier.readVerifiedContent(projectId, id)).content });
+    const checks = async () => (await preflight(f.projectId, [f.featureId])).filter(issue => issue.stage === 'verification');
+    expect(await checks()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ taskId: mapping['p-1'], reason: 'task_check_binding_required' }),
+      expect.objectContaining({ taskId: mapping['p-2'], reason: 'task_test_registration_required' }),
+    ]));
+    const atomic = createSqliteAtomicCommandStore(f.session);
+    atomic.transact('test.registerVerification', tx => {
+      const settings = tx.getProjectSettingsOrNull(f.projectId)!;
+      const verification = settings.payload.policies!.verification!;
+      const prior = verification.checkDefinitions![0]!;
+      tx.updateProjectSettings(f.projectId, { expectedRevision: settings.revision, payload: { ...settings.payload,
+        policies: { ...settings.payload.policies, verification: { ...verification,
+          checkDefinitions: [...verification.checkDefinitions!, { ...prior, checkKey: 'future-unit', argv: ['node', 'runner.js', 'test/future.test.ts'] }],
+          fullFallback: { checkRefs: ['unit-core', 'future-unit'] },
+          taskChecksByFeature: { [f.featureId]: {
+            [mapping['t-1']!]: ['unit-core'], [mapping['p-1']!]: ['unit-core'], [mapping['p-2']!]: ['future-unit'],
+          } },
+        } },
+      } });
+    });
+    expect(await checks()).toEqual([]);
+    expect(await preflight(f.projectId, [f.featureId])).toContainEqual(expect.objectContaining({ stage: 'approval', reason: 'check_policy_changed' }));
+  });
   it('scopes colliding candidate Task IDs without changing the reviewed candidate or foreign Tasks', async () => {
     const f = fixture = await openPlanningSubmitFixture();
     const db = f.session.database;

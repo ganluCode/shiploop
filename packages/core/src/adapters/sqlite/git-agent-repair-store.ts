@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
@@ -313,7 +314,7 @@ export function createSqliteGitAgentRepairStore(session: SqliteStorageSession,
       const maxTokens = Math.min(current.request.budget.remainingTokens - tokensUsed, parentTokensRemaining(tx, current.request) ?? 0);
       const maxRuntimeMs = Math.min(current.request.budget.remainingRuntimeMs - runtimeUsed,
         run.runTimeLimitMs - runtimeUsed,
-        run.startedAtUtcMs === null ? run.runTimeLimitMs : run.startedAtUtcMs + run.runTimeLimitMs - now(),
+        runDeadlineUtcMs(run, now()) - now(),
         current.request.budget.deadlineUtcMs - now(), batch.deadlineAtUtcMs - now());
       if (!parentAllows(tx, current.request, false) || current.attempts.length >= current.request.budget.remainingAttempts
         || run.attemptsCreated >= run.maxAttemptsPerRun || maxTokens <= 0 || maxRuntimeMs <= 0) {
@@ -387,7 +388,7 @@ export function createSqliteGitAgentRepairStore(session: SqliteStorageSession,
       const candidate = (output.status === 'modified' || output.status === 'no_change') && output.failureCode === null;
       if (tokensUsed >= current.request.budget.remainingTokens || output.usage.consumedTokens > attempt.maxTokens
         || runtimeUsed >= Math.min(current.request.budget.remainingRuntimeMs, run.runTimeLimitMs)
-        || (run.startedAtUtcMs !== null && now() >= run.startedAtUtcMs + run.runTimeLimitMs)
+        || now() >= runDeadlineUtcMs(run, now())
         || (candidate
           ? current.attempts.length > Math.min(current.request.budget.remainingAttempts, run.maxAttemptsPerRun)
           : current.attempts.length >= Math.min(current.request.budget.remainingAttempts, run.maxAttemptsPerRun))

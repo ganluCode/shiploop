@@ -8,15 +8,17 @@ import { validateWorkProcessIdentity } from '../../ports/work-resources.js';
 import type { CommandProcessIdentity } from '../../ports/command-process.js';
 import { createArtifactFileStore } from '../fs/artifact-files.js';
 import { createBackupPackageVerificationService } from '../fs/backup-verification.js';
-import { realStopProbe } from '../process/command-process.js';
+import { createPassiveStopCensus } from '../process/command-process.js';
+import { findMatchingUpgradeBackup } from './upgrade-backup-reuse.js';
 import { matchesSupervisorIdentity, type StopEscalationProbe } from '../process/stop-escalation.js';
 import { createBackupPackageService } from './backup-package.js';
 import { inspectSqliteSchema, migrateSqliteStorage, SqliteMigrationError } from './migrator.js';
-import { SQLITE_MIGRATIONS, type SqliteMigration } from './migrations.js';
+import { PAUSED_RUN_BUDGET_RECOVERY_SQL, RUN_ATTEMPT_CAP_SWITCH_SQL, RUN_BUDGET_AMENDMENT_SQL, RUN_DEADLINE_AMENDMENT_SQL, SQLITE_MIGRATIONS, type SqliteMigration } from './migrations.js';
 import { openSqliteStorageSession, type SqliteStorageSession, type SqliteStorageSessionOptions } from './session.js';
 
 type Row = Record<string, unknown>;
 const LIMIT = 256;
+const VERIFIER_LIMIT = 2048;
 const OPERATION = 'storage.upgrade';
 export function upgradeBackupFileLimit(artifactCount: number): number {
   if (!Number.isSafeInteger(artifactCount) || artifactCount < 0 || artifactCount > Number.MAX_SAFE_INTEGER - 2) {
@@ -30,15 +32,28 @@ export function upgradeBackupLimits(artifactCount: number) {
   return { maxFiles: upgradeBackupFileLimit(artifactCount), maxFileBytes: 1024 * 1024 * 1024,
     maxBytes: 2 * 1024 * 1024 * 1024, timeoutMs: 600_000 };
 }
-function blocked(reason: string): never {
-  throw new StorageError('busy', OPERATION, '升级前执行停止核验未通过', { details: { reason } });
+
+/** These known DDL-only changes leave every artifact reference and body unchanged.
+ * migrateSqliteStorage still creates and verifies the complete SQLite rollback snapshot.
+ */
+export function requiresUpgradeArtifactBackup(pending: readonly SqliteMigration[]): boolean {
+  const identifier = '[A-Za-z_][A-Za-z0-9_]*';
+  const index = new RegExp(`^\\s*CREATE\\s+INDEX\\s+${identifier}\\s+ON\\s+${identifier}\\s*\\(\\s*${identifier}(?:\\s*,\\s*${identifier})*\\s*\\)\\s*;\\s*$`, 'i');
+  return pending.some(migration => migration.foreignKeysOff === true
+    || (migration.sql !== RUN_BUDGET_AMENDMENT_SQL && migration.sql !== RUN_DEADLINE_AMENDMENT_SQL
+      && migration.sql !== PAUSED_RUN_BUDGET_RECOVERY_SQL
+      && migration.sql !== RUN_ATTEMPT_CAP_SWITCH_SQL
+      && !index.test(migration.sql)));
+}
+function blocked(reason: string, details: Record<string, unknown> = {}): never {
+  throw new StorageError('busy', OPERATION, '升级前执行停止核验未通过', { details: { reason, ...details } });
 }
 function table(db: Database.Database, name: string): boolean {
   return db.prepare('SELECT name FROM sqlite_master WHERE type = \'table\' AND name = ?').get(name) !== undefined;
 }
-function rows(db: Database.Database, sql: string): Row[] {
-  const result = db.prepare(`${sql} LIMIT ${LIMIT + 1}`).all() as Row[];
-  if (result.length > LIMIT) blocked('process_census_incomplete');
+function rows(db: Database.Database, sql: string, limit = LIMIT): Row[] {
+  const result = db.prepare(`${sql} LIMIT ${limit + 1}`).all() as Row[];
+  if (result.length > limit) blocked('process_census_incomplete');
   return result;
 }
 function identity(raw: unknown, envelope: boolean): CommandProcessIdentity {
@@ -57,16 +72,15 @@ export async function assertUpgradeProcessesStopped(db: Database.Database, optio
   readonly probe?: StopEscalationProbe;
   readonly budgetMs?: number;
 } = {}): Promise<void> {
-  const probe = options.probe ?? realStopProbe;
   const budgetMs = options.budgetMs ?? 10_000;
   if (!Number.isSafeInteger(budgetMs) || budgetMs < 1 || budgetMs > 10_000) throw new TypeError('Invalid upgrade stop budget');
   const deadline = Date.now() + budgetMs;
   const identities = new Map<string, CommandProcessIdentity>();
-  const add = (raw: unknown, envelope = false) => {
+  const add = (raw: unknown, envelope = false, limit = LIMIT) => {
     if (raw === null || raw === undefined) blocked('process_identity_missing');
     const value = identity(raw, envelope);
     identities.set(JSON.stringify(value), value);
-    if (identities.size > LIMIT) blocked('process_census_incomplete');
+    if (identities.size > limit) blocked('process_census_incomplete');
   };
   const owners = new Set<string>();
   const leaseGroups = new Map<string, Array<string>>();
@@ -96,8 +110,10 @@ export async function assertUpgradeProcessesStopped(db: Database.Database, optio
     if (!baselineOwners.has(String(row.id))) blocked('baseline_census_incomplete');
   }
   const verificationBatches = new Set<string>();
-  if (table(db, 'verification_processes')) for (const row of rows(db, 'SELECT batch_id, process_identity FROM verification_processes ORDER BY batch_id, check_key')) {
-    add(row.process_identity); verificationBatches.add(String(row.batch_id));
+  if (table(db, 'verification_processes')) for (const row of rows(db,
+    'SELECT batch_id, process_identity FROM verification_processes ORDER BY batch_id, check_key', VERIFIER_LIMIT)) {
+    add(row.process_identity, false, LIMIT + VERIFIER_LIMIT);
+    verificationBatches.add(String(row.batch_id));
   }
   if (table(db, 'verification_batches')) for (const row of rows(db, "SELECT id FROM verification_batches WHERE status = 'running' ORDER BY id")) {
     if (!verificationBatches.has(String(row.id))) blocked('verifier_census_incomplete');
@@ -123,14 +139,25 @@ export async function assertUpgradeProcessesStopped(db: Database.Database, optio
       })]);
     } finally { clearTimeout(timer); }
   }
+  const probe = options.probe ?? await bounded(() => createPassiveStopCensus());
   for (const value of identities.values()) {
     const row = await bounded(() => probe.readSupervisorRow(value.pid));
-    if (row === undefined || (row !== null && !matchesSupervisorIdentity(row, value))) blocked('process_stop_unknown');
+    if (row === undefined) blocked('process_stop_unknown');
     const members = await bounded(() => probe.listGroupMembers(value.processGroupId));
     if (members === undefined) blocked('process_stop_unknown');
-    if (members.length !== 0) blocked('process_group_active');
-    // Even an empty group does not override a live or reused supervisor identity.
-    if (row !== null) blocked('process_group_active');
+    // A live group ID prevents the kernel from allocating that ID to a new leader.
+    // A newer leader with the same PID/PGID therefore proves the old group is gone.
+    const recordedStart = Date.parse(value.startTime);
+    const observedStart = row === null ? NaN : Date.parse(row.startTime);
+    if (row !== null && value.pid === value.processGroupId && row.pid === value.pid
+      && row.processGroupId === value.processGroupId && Number.isFinite(recordedStart)
+      && Number.isFinite(observedStart) && observedStart > recordedStart) continue;
+    if (members.length !== 0) blocked('process_group_active', { pid: value.pid, processGroupId: value.processGroupId,
+      recordedStartTime: value.startTime, observedStartTime: row?.startTime ?? null,
+      observedProcessGroupId: row?.processGroupId ?? null, memberCount: members.length });
+    // A different start time AND group prove PID reuse; still require the original group to be empty.
+    if (row !== null && (matchesSupervisorIdentity(row, value) || row.startTime === value.startTime
+      || row.processGroupId === value.processGroupId)) blocked('process_group_active');
   }
 }
 
@@ -168,11 +195,14 @@ export async function openUpgradedSqliteStorage(options: SqliteStorageSessionOpt
   const session = openSqliteStorageSession(options);
   let packagePath: string | undefined;
   try {
-    if (fromVersion > 0 && fromVersion < migrations.length) {
+    if (fromVersion > 0 && fromVersion < migrations.length
+      && requiresUpgradeArtifactBackup(migrations.slice(fromVersion))) {
       try {
         const count = table(session.database, 'artifacts')
           ? (session.database.prepare('SELECT count(*) AS count FROM artifacts').get() as { count: number }).count : 0;
         const limits = upgradeBackupLimits(count);
+        packagePath = await findMatchingUpgradeBackup(session, options.dataRoot, fromVersion);
+        if (packagePath === undefined) {
         const service = createBackupPackageService({ session, dataRoot: options.dataRoot,
           backupRoot: join(options.dataRoot, 'backups'), files: createArtifactFileStore({ dataRoot: options.dataRoot }),
           preserveRecordingGapsForUpgrade: true,
@@ -181,6 +211,7 @@ export async function openUpgradedSqliteStorage(options: SqliteStorageSessionOpt
           maintenanceGate: createMaintenanceWriteGate() });
         const result = await service.create({ backupId: `upgrade-v${fromVersion}-${randomUUID()}`, owner: 'host-upgrade', hostInstanceId: randomUUID() });
         packagePath = result.packagePath;
+        }
         const report = await createBackupPackageVerificationService({ dataRoot: options.dataRoot, limits }).verify({ packagePath });
         // A rollback snapshot must faithfully retain old gaps, not invent lost
         // recording events. Ordinary restore verification still reports them as

@@ -262,20 +262,17 @@ export function createSqliteWorkSessionQueryStore(
           )
           .all(projectId, attemptId)
           .map(leaseFromRow);
-        // 证据索引：受控 locator 前缀精确匹配（substr 等值，不用 LIKE 通配）。
+        // Exact directory ranges use the project/locator index, without LIKE wildcards.
         const prefixes =
           sessionRecord === null
             ? ([`attempts/${attemptId}/`] as const)
             : ([`sessions/${sessionRecord.id}/`, `attempts/${attemptId}/`] as const);
-        const prefixCondition = prefixes
-          .map((prefix) => `substr(storage_locator, 1, ${prefix.length}) = ?`)
-          .join(' OR ');
         const evidenceRows = session.database
           .prepare<unknown[], ArtifactRow>(
-            `SELECT * FROM artifacts WHERE project_id = ? AND (${prefixCondition})
-             ORDER BY storage_locator, id LIMIT ?`,
+            prefixes.map(() => 'SELECT * FROM artifacts WHERE project_id = ? AND storage_locator >= ? AND storage_locator < ?')
+              .join(' UNION ALL ') + ' ORDER BY storage_locator, id LIMIT ?',
           )
-          .all(projectId, ...prefixes, WORK_SESSION_DETAIL_EVIDENCE_MAX_COUNT + 1);
+          .all(...prefixes.flatMap(p => [projectId, p, p.slice(0, -1) + '0']), WORK_SESSION_DETAIL_EVIDENCE_MAX_COUNT + 1);
         const evidenceContext: ValidationContext = {
           operation,
           entity: { type: 'artifact', projectId },

@@ -95,9 +95,10 @@ export function createControlledGitCommitService(deps: {
       || (intent.attemptId !== null && intent.attemptId !== resourceIdentity.attemptId)
       || baseline.canonicalPath !== intent.worktreePath || baseline.repoIdentity !== intent.repoIdentity
       || baseline.repositoryBindingId !== intent.repositoryBindingId) fail('authorization_identity_mismatch');
-    if (!Array.isArray(allowedPaths) || allowedPaths.length > 512 || new Set(allowedPaths).size !== allowedPaths.length
-      || allowedPaths.some(path => !safePath(path) || exclusions.some(excluded => path === excluded || path.startsWith(`${excluded}/`)))
-      || Buffer.byteLength(JSON.stringify(allowedPaths)) > 32_768) fail('invalid_allowed_paths');
+    // The inspector bounds source evidence; the driver batches process input.
+    // Repository size is not a separate commit authorization limit.
+    if (!Array.isArray(allowedPaths) || new Set(allowedPaths).size !== allowedPaths.length
+      || allowedPaths.some(path => !safePath(path) || exclusions.some(excluded => path === excluded || path.startsWith(`${excluded}/`)))) fail('invalid_allowed_paths');
     const workspaceKey = `workspace:${createHash('sha256').update(JSON.stringify([intent.repoIdentity, intent.worktreePath])).digest('hex')}`;
     function held() {
       if (repairBinding !== null) {

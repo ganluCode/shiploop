@@ -87,9 +87,10 @@ export function wrapPiRequestStream(
         const raw = thrown !== null && typeof thrown === 'object' ? thrown as Record<string, unknown> : {};
         const sdkMessage = ended?.type === 'done' && ended.reason === 'length' ? 'Response incomplete: length'
           : ended?.type === 'error' ? ended.error.errorMessage : typeof thrown === 'string' ? thrown : raw.message;
-        const statusText = typeof sdkMessage === 'string' ? /^(?:HTTP\s+)?([45]\d{2})\b/.exec(sdkMessage) : null;
+        const statusText = typeof sdkMessage === 'string'
+          ? /^(?:(?:HTTP\s+)?([45]\d{2})\b|[A-Za-z0-9_.-]+ API error \(([45]\d{2})\):)/i.exec(sdkMessage) : null;
         const facts = transportFacts(thrown);
-        const status = facts.status ?? (statusText ? Number(statusText[1]) : null);
+        const status = facts.status ?? (statusText ? Number(statusText[1] ?? statusText[2]) : null);
         const classification = classifyRuntimeFailure({ sdkTerminal: sdkTerminal === 'aborted' ? 'cancelled'
           : sdkTerminal === 'error' || sdkTerminal === 'length' ? 'failed' : ['stop', 'toolUse'].includes(sdkTerminal) ? 'completed' : sdkTerminal,
           ...(ended?.type === 'done' && ended.reason !== 'length' ? { protocolIssue: 'invalid_request_terminal' } : {}),

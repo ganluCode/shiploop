@@ -49,6 +49,9 @@ test('[case:complete-history-wire] HostClient returns every page, failure/cancel
   const report = await h.client.getFeatureReport(f.projectId, f.featureId);
   expect(Buffer.byteLength(JSON.stringify(report))).toBeGreaterThan(65_536);
   expect(report).toEqual(expected);
+  expect(report.dag).toEqual((await h.client.getFeatureDelivery(f.projectId, f.featureId)).dag);
+  expect(() => validateAppQueryResponse('features.report.get', { ...report,
+    dag: { ...report.dag, frozenBaseCommit: 'invalid' } })).toThrow();
   expect(report.tasks[0].attempts).toHaveLength(130);
   expect(report.tasks[0].cumulative.byStatus).toMatchObject({ failed: 129, cancelled: 1 });
   expect(report.axes.approval.items[0].id).toBe('human-wait');
@@ -59,6 +62,20 @@ test('[case:complete-history-wire] HostClient returns every page, failure/cancel
   expect(JSON.stringify(report)).not.toContain(f.box.dataRoot);
   expect(JSON.stringify(report)).not.toContain(h.token);
   expect(reportDatabaseSnapshot(f)).toEqual(before);
+});
+
+test('[case:planner-history] retains Planner Attempts without counting them as coding Tasks', async () => {
+  const f = await fixture();
+  const runId = (await f.start()).runId!;
+  f.session.database.prepare("UPDATE tasks SET kind='planning' WHERE id='t-3'").run();
+  reportAttempt(f, { id: 'planner-history', taskId: 't-3', runId });
+  reportAttempt(f, { id: 'coding-history', taskId: 't-1', runId });
+  const h = await host(f);
+  const report = await h.client.getFeatureReport(f.projectId, f.featureId);
+  expect(report.tasks.map(task => task.current.taskId)).toEqual(['t-1', 't-2']);
+  expect(report.planningAttempts.map(attempt => attempt.id)).toEqual(['planner-history']);
+  expect(report.counts).toMatchObject({ tasks: 2, attempts: 2, sessions: 2 });
+  expect(() => validateAppQueryResponse('features.report.get', { ...report, planningAttempts: [] })).toThrow();
 });
 
 test('[case:report-auth-boundaries] Core and Host reject cross-project, invalid identity, injected principal and out-of-scope evidence', async () => {

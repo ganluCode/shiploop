@@ -48,6 +48,8 @@ function corrupt(operation: string, reason: string, details: Readonly<Record<str
 function authoritativePlanOf(plans: readonly PersistedIntegrationPlan[]): Map<string, PersistedIntegrationPlan> {
   const authoritative = new Map<string, PersistedIntegrationPlan>();
   for (const plan of plans) {
+    // Batch finalization borrows a Feature anchor without integrating its dependency edges.
+    if (typeof plan.strategySummary.finalizationCandidateId === 'string') continue;
     const current = authoritative.get(plan.successorFeatureId);
     if (current === undefined
       || plan.updatedAtUtcMs > current.updatedAtUtcMs

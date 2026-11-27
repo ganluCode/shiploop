@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { stableStringify } from './feature-plan.js';
 import type { VerificationPolicyV2 } from './settings-schema.js';
 import type { FeaturePlanStatus, PlanApprovalStatus } from './plan-store.js';
-import { featureCheckRefs, localTaskChecks } from './task-verification-policy.js';
+import { featureCheckRefs, localTaskChecks, taskCheckBindings } from './task-verification-policy.js';
 
 export interface FeatureCheckPolicyScope {
   readonly featureId: string;
@@ -52,12 +52,19 @@ export const CHECK_POLICY_DIGEST_DOMAIN = 'shiploop:feature-plan-check-policy:v1
  */
 export function computeFeatureCheckPolicyDigest(verification: VerificationPolicyV2 | undefined, scope?: FeatureCheckPolicyScope): string {
   let policy = verification;
-  const scoped = scope !== undefined && verification?.featureChecksByFeature !== undefined;
+  const bindings = scope && verification ? taskCheckBindings(verification, scope.featureId) : undefined;
+  const scoped = scope !== undefined && (verification?.featureChecksByFeature !== undefined || bindings !== undefined);
   if (scoped) {
     const refs = new Set([...featureCheckRefs(verification, scope.featureId),
-      ...scope.taskIds.flatMap(id => localTaskChecks(verification!, id).map(check => check.checkKey))]);
+      ...scope.taskIds.flatMap(id => localTaskChecks(verification!, id, scope.featureId).map(check => check.checkKey))]);
     policy = { requireChecksBeforeDone: verification!.requireChecksBeforeDone,
+      ...(verification!.inputPrerequisitesByTask === undefined ? {} : {
+        inputPrerequisitesByTask: Object.fromEntries(Object.entries(verification!.inputPrerequisitesByTask)
+          .filter(([taskId]) => scope.taskIds.includes(taskId))),
+      }),
       featureChecks: [...featureCheckRefs(verification, scope.featureId)].sort(),
+      ...(bindings === undefined ? {} : { taskChecksByFeature: { [scope.featureId]:
+        Object.fromEntries(scope.taskIds.filter(id => Object.hasOwn(bindings, id)).map(id => [id, [...bindings[id]!].sort()])) } }),
       checkDefinitions: verification!.checkDefinitions?.filter(check => refs.has(check.checkKey))
         .sort((a, b) => a.checkKey.localeCompare(b.checkKey)),
       modules: verification!.modules };

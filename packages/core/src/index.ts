@@ -15,6 +15,7 @@
 export * from './ports/batch-delivery-commands.js';
 export * from './ports/batch-repair-authorization.js';
 export * from './ports/notification-delivery.js';
+export type { NotificationHealth } from './ports/notification-health.js';
 export * from './application/notification-delivery.js';
 
 export * from './ports/project-resource-sources.js';
@@ -271,3 +272,5 @@ export * from './application/execution-preview.js';
 export * from './application/execution-start.js';
 export * from './application/execution-resume.js';
 export * from './application/execution-budget-revise.js';
+export type * from './ports/execution-debug.js';
+export { debugEvent, debugSpan, withDebugScope } from './application/execution-debug.js';

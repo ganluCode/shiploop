@@ -147,6 +147,8 @@ export async function openF007Fixture(options: {
   readonly attemptBudget?: number;
   readonly managedPrd?: string;
   readonly skipSeedWorkspace?: boolean;
+  readonly deferInitialDispatch?: boolean;
+  readonly repositoryInspector?: import('../../../packages/core/src/ports/repository-inspector.ts').RepositoryInspector;
 }): Promise<F007Fixture> {
   const box = createCommandsTestFixture({ prefix: options.prefix });
   try {
@@ -162,10 +164,12 @@ export async function openF007Fixture(options: {
       },
       ...(options.startFailure === undefined ? {} : { startFailure: options.startFailure as never }),
     };
-    const core = await box.openApplication({
+    const openCore = () => box.openApplication({
       capabilityCatalog: options.workRuntimeFactory === undefined ? fakeCatalog() : piCatalog(),
       workRuntimeFactory: options.workRuntimeFactory ?? createFakeWorkRuntimeFactory(fake),
+      ...(options.repositoryInspector ? { repositoryInspector: options.repositoryInspector } : {}),
     });
+    let core = await openCore();
     const session = openSqliteStorageSession({ path: box.dbPath, busyTimeoutMs: 10_000, busyRetryAttempts: 5 });
     try {
       const owner = box.localOwner();
@@ -196,6 +200,7 @@ export async function openF007Fixture(options: {
         },
         ...(options.executionLimits ? { policies: { executionLimits: options.executionLimits } } : {}),
       }, { scope: { kind: 'global' } });
+      await submitCommand('settings.project.create', { schemaVersion: 2, policies: { verification: planningVerificationPolicy } }, { scope });
       await submitCommand('phase.create', { id: 'phase-1', title: 'P05-1', description: null, labels: [] }, { scope });
       if (options.managedPrd !== undefined) await core.managedDocuments.writeDraft(owner, projectId,
         { path: 'prd/feature.md', content: options.managedPrd });
@@ -209,6 +214,7 @@ export async function openF007Fixture(options: {
       }, { scope, expectedRevision: 1 }) as CommandReceipt & { result: { feature: { id: string; revision: number } } };
       const featureId = featureRow.result.feature.id;
       const attempts = options.attemptBudget ?? 1;
+      if (options.deferInitialDispatch) core.workExecution.enterQuiesce();
       const planningReceipt = await submitCommand(PLANNING_START_OPERATION, {
         ...(options.managedPrd === undefined ? {} : { managedDocuments: true }),
         schemaVersion: 1, projectId, phaseId: 'phase-1', featureId, requirementRefs: [],
@@ -222,6 +228,11 @@ export async function openF007Fixture(options: {
       }, { scope, expectedRevision: featureRow.result.feature.revision });
       const accepted = planningReceipt as PlanningAcceptedCommandReceipt;
       if (!options.skipSeedWorkspace) await seedFeatureWorkspace(box, session, projectId, featureId, accepted.runId, F007_NOW_BASE);
+      if (options.deferInitialDispatch) {
+        await core.workExecution.close();
+        await core.close();
+        core = await openCore();
+      }
       const query = (sql: string, ...params: unknown[]) => session.database.prepare(sql).get(...params) as Record<string, unknown>;
       const candidateBody = (overrides: Record<string, unknown> = {}): string => JSON.stringify({
         schemaVersion: 1, projectId, featureId, runId: accepted.runId, candidateId: accepted.candidateId,
@@ -360,6 +371,8 @@ export async function openF007ControlFixture(options: {
   readonly runTimeLimitMs?: number;
   /** P05-1 / F-010：提升 Run/Batch 尝试与启动上限（显式 resume 的新 Attempt 预算）。 */
   readonly attemptBudget?: number;
+  readonly deferInitialDispatch?: boolean;
 }): Promise<F007Fixture> {
   return openF007Fixture(options);
 }
+import { planningVerificationPolicy } from './verification-catalog-fixture.ts';

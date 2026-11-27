@@ -31,6 +31,23 @@ async function openMigrated(version = SQLITE_MIGRATIONS.length) {
 }
 
 describe('P05-5 F-002 feature resource SQLite access', () => {
+  it('renewal ignores released history when the same owner reacquires its resource set', async () => {
+    const f = await openMigrated();
+    try {
+      let now = NOW;
+      const access = createSqliteFeatureResourceAccess(f.session, { nowUtcMs: () => now });
+      const owner = { ownerId: 'same-owner', ownerVersion: 1 };
+      f.session.transactWrite('test.first', () => access.acquireInTransaction({ resourceSet, owner, leaseUntilUtcMs: NOW + 1000 }));
+      f.session.transactWrite('test.release', () => access.releaseOwnerAfterStopInTransaction(projectId, owner));
+      const old = f.session.database.prepare('SELECT * FROM feature_resource_leases ORDER BY id').all();
+      now += 2000;
+      f.session.transactWrite('test.reacquire', () => access.acquireInTransaction({ resourceSet, owner, leaseUntilUtcMs: NOW + 5000 }));
+      const renewed = f.session.transactWrite('test.renew', () => access.renewOwnerInTransaction(projectId, owner, NOW + 6000));
+      expect(renewed).toHaveLength(2);
+      expect(renewed.every(lease => lease.state === 'held')).toBe(true);
+      expect(f.session.database.prepare("SELECT * FROM feature_resource_leases WHERE state='released' ORDER BY id").all()).toEqual(old);
+    } finally { f.session.close(); f.sandbox.cleanup(); }
+  });
   it('[case:migration-v40] upgrades a v39 database and keeps the resource schema in sync', async () => {
     const first = await openMigrated(39);
     try {

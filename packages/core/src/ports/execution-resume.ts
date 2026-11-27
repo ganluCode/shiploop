@@ -23,6 +23,7 @@ export const EXECUTION_RESUME_REJECTED_REASONS = [
   'already_terminal',
   /** 目标不是可继续的非终态（仍活动/正在停止/从未暂停）。 */
   'not_resumable',
+  'integration_reverification_required',
   /** 目标 revision 已变化（并发 resume/其他控制先提交）。 */
   'stale_revision',
   /** 取消意图/取消终态：取消后不自动继续。 */
@@ -65,7 +66,7 @@ export interface ExecutionResumeInput {
    * （从未启动的首次执行）。事务内重核 id/revision 与 status，不允许与
    * 检查时漂移。
    */
-  readonly workspace: { readonly workspaceId: string; readonly revision: number } | null;
+  readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly uncreatedProof?: string } | null;
 }
 
 export interface ExecutionResumeResult {
@@ -95,7 +96,7 @@ export interface PreparedExecutionResumeReady {
   readonly nextTaskIds: readonly string[];
   /** 事务内重核用的授权/策略/输入身份摘要。 */
   readonly resumeDigest: string;
-  readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly codeDigest: string | null } | null;
+  readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly codeDigest: string | null; readonly uncreatedProof?: string } | null;
   readonly observedHeadCommit: string | null;
   /** P07-1 / F-008：本次 prepare 内受信补回执把 Run 从 interrupted/restart_recovery
    * 过渡到 paused 时的前一个 revision；提交时允许用户信封携带该值。 */
@@ -110,7 +111,12 @@ export interface PreparedExecutionResumeNotResumable {
   readonly targetId: string;
 }
 
-export type PreparedExecutionResume = PreparedExecutionResumeReady | PreparedExecutionResumeNotResumable;
+export interface PreparedExecutionRecoveryOnly {
+  readonly kind: 'recovery_only'; readonly projectId: string; readonly targetKind: 'run';
+  readonly targetId: string; readonly expectedRevision: number; readonly batchId: string; readonly featureId: string;
+  readonly preSettlementRevision: number;
+}
+export type PreparedExecutionResume = PreparedExecutionResumeReady | PreparedExecutionResumeNotResumable | PreparedExecutionRecoveryOnly;
 
 /** 命令身份（回执字段的服务端可信来源）。 */
 export interface ExecutionResumeCommandIdentity {
@@ -124,7 +130,7 @@ export interface ExecutionResumeCommandIdentity {
 /** 事务内提交使用的命令信封最小面（操作固定 execution.resume）。 */
 export interface ExecutionResumeEnvelopeFace {
   readonly scope: { readonly kind: 'project'; readonly projectId: string };
-  readonly payload: { readonly featureId?: string | null; readonly runId: string | null; readonly batchId: string | null };
+  readonly payload: { readonly featureId?: string | null; readonly runId: string | null; readonly batchId: string | null; readonly recoveryOnly?: true };
   readonly expectedRevision: number;
 }
 
@@ -137,6 +143,7 @@ export interface ExecutionResumePort {
   prepareExecutionResume(
     projectId: string,
     payload: ExecutionResumeEnvelopeFace['payload'],
+    expectedRevision?: number,
   ): Promise<PreparedExecutionResume>;
   submitExecutionResume(
     identity: ExecutionResumeCommandIdentity,

@@ -27,7 +27,7 @@
  * - Runtime 启动数恒为零：本模块不启动任何 Runtime/Git/检查进程（runtime_starts
  *   列保持 0，Run 保持 queued；唤醒是提交后窄端口 best-effort 信号，由命令
  *   服务在事务成功后发出）；
- * - accepted 不改变 Task passed 或 Feature completed：不写任何计划实体行；
+ * - accepted 保留 passed Task / completed Feature，仅重排显式选中的取消 Task；
  * - 幂等由命令面 commandId 回执机制承担：重放在命令服务事务内返回原回执，
  *   不进入本模块提交路径，不再次扣额或唤醒；
  * - workKey 固定 Feature、用途与有效计划/需求输入身份（computeExecutionWorkKey；
@@ -85,7 +85,7 @@ import { computeExecutionPermissionsDigest, computeExecutionStrategyCopyDigest }
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import { enqueueAuthorizedRunInTransaction } from './execution-dispatch.js';
 import type { ExecutionPreviewInputRefSummary } from '../ports/execution-preview.js';
-import { computeExecutionPreviewDigest } from '../ports/execution-preview.js';
+import { computeExecutionPreviewDigest, EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES } from '../ports/execution-preview.js';
 import type { ExecutionStartPreviewPort } from '../ports/execution-start.js';
 import {
   validateExecutionBudgetProposal,
@@ -265,7 +265,7 @@ function submitMultiExecutionStart(
   const inputMap = new Map<string, ExecutionPreviewInputRefSummary>();
   const facts: Array<{ snapshot: typeof snapshots[number]; pendingTasks: typeof snapshots[number]['tasks']; inputs: ExecutionPreviewInputRefSummary[]; approval: { planDigest: string; checkPolicyDigest: string; decisionId: string | null } }> = [];
   for (const snapshot of snapshots) {
-    const pendingTasks = snapshot.tasks.filter((task) => task.status === 'pending' || task.status === 'failed');
+    const pendingTasks = snapshot.tasks.filter((task) => (EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES as readonly string[]).includes(task.status));
     const memberCheckPolicyDigest = resolveCurrentCheckPolicyDigest(
       global === null ? null : { scopeRevision: global.revision, payload: global.payload },
       project === null ? null : { scopeRevision: project.revision, payload: project.payload },
@@ -323,6 +323,7 @@ function submitMultiExecutionStart(
   const binding = transaction.getRepositoryBinding(prepared.projectId);
   const runIds: string[] = [];
   for (const fact of runnableFacts) {
+    transaction.requeueCancelledExecutionTasks(prepared.projectId, fact.snapshot.feature.id, fact.pendingTasks.map(task => task.id));
     const workKey = computeExecutionWorkKey({ featureId: fact.snapshot.feature.id, purpose: EXECUTION_RUN_PURPOSE, planDigest: fact.snapshot.feature.planDigest!, inputs: fact.inputs });
     const run = transaction.insertExecutionRun({ projectId: prepared.projectId, batchId: batch.id, featureId: fact.snapshot.feature.id, runId: randomUUID(), purpose: EXECUTION_RUN_PURPOSE, labels: envelope.payload.retryBatchId === null ? envelope.payload.labels : [],
       inputSnapshot: { schemaVersion: 1, previewDigest: prepared.previewDigest, workKey, planDigest: fact.snapshot.feature.planDigest, pendingTaskIds: fact.pendingTasks.map((task) => task.id).sort(), inputs: fact.inputs.map((input) => ({ artifactId: input.artifactId, version: input.version, contentHash: input.contentHash })), ...freezeRunWorkspaceAuthorization(prepared, fact.snapshot.feature.id, binding, () => resolveWorkspaceBaseCommit(deps, prepared.projectId, fact.snapshot.feature.id, binding, prepared.code.headCommit ?? '', prepared.baselines.find((baseline) => baseline.featureId === fact.snapshot.feature.id)?.baseCommit)) },
@@ -430,7 +431,7 @@ function submitMultiExecutionRetry(
       currentCheckPolicyDigest: checkPolicyDigest,
     });
     if (!validity.valid) return rejected('preview_stale');
-    const pendingTasks = snapshot.tasks.filter(task => task.status === 'pending' || task.status === 'failed');
+    const pendingTasks = snapshot.tasks.filter(task => (EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES as readonly string[]).includes(task.status));
     if (pendingTasks.length === 0) return rejected('preview_stale');
     const refs = new Map<string, PlanArtifactRef>();
     for (const ref of [...snapshot.feature.sourceRefs, ...snapshot.tasks.flatMap(task => [...task.requirementsRefs])]) {
@@ -471,6 +472,7 @@ function submitMultiExecutionRetry(
   const createdIntentIds: string[] = [];
   for (const fact of facts) {
     batch = transaction.recordExecutionRunDispatch(prepared.projectId, parent.id);
+    transaction.requeueCancelledExecutionTasks(prepared.projectId, fact.featureId, fact.pendingTaskIds);
     const run = transaction.insertExecutionRun({
       projectId: prepared.projectId,
       batchId: parent.id,
@@ -755,7 +757,7 @@ export function createExecutionStartService(deps: ExecutionStartServiceDeps): Ex
       }
 
       /* 5. 待执行工作重核（pending/failed；全空 = no_work 漂移）。 */
-      const pendingTasks = snapshot.tasks.filter((task) => task.status === 'pending' || task.status === 'failed');
+      const pendingTasks = snapshot.tasks.filter((task) => (EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES as readonly string[]).includes(task.status));
       if (pendingTasks.length === 0) {
         return rejected('preview_stale');
       }
@@ -1047,6 +1049,7 @@ export function createExecutionStartService(deps: ExecutionStartServiceDeps): Ex
       /* 12. Run 创建（派发身份/上限冻结；queued + 可查询排队原因；不启动任何
        * 进程——runtime_starts 保持 0）。 */
       const runId = randomUUID();
+      transaction.requeueCancelledExecutionTasks(projectId, feature.id, pendingTasks.map(task => task.id));
       const run: RunRecord = transaction.insertExecutionRun({
         projectId,
         batchId: batch.id,

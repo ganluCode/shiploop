@@ -1,5 +1,8 @@
 /** P03-7 / F-005: execute a confirmed Node check plan through CommandProcess. */
 import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { ArtifactFileStore } from '../ports/artifact-files.js';
 import type { ArtifactStore } from '../ports/artifact-store.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
@@ -15,15 +18,36 @@ import type {
 } from '../ports/command-process.js';
 import { CommandProcessError } from '../ports/command-process.js';
 import type { VerificationStore, VerificationCheckSnapshotEntry, CheckResultStatus, VerificationBatchTerminalStatus } from '../ports/verification-store.js';
+import { CHECK_OUTPUT_TAIL_MAX_CODE_POINTS } from '../ports/verification-store.js';
 import type { VerificationPlan, VerificationPlanCheck } from './verification-plan.js';
 import type { BaselineEvidence } from './baseline-evidence.js';
 import { BASELINE_OUTPUT_MAX_BYTES, createBaselineEvidenceCollector } from './baseline-evidence.js';
+import { debugEvent } from './execution-debug.js';
 
 import type { VerificationStopControl } from '../ports/verification-stop.js';
 
 const RESULT_LINE = 'SHIPLOOP_NODE_CHECK_RESULT=';
 const RESULT_MAX_BYTES = 65_536;
 const CHECK_TIMEOUT_MAX_MS = 3_600_000;
+
+async function confirmsMissingTest(evidence: BaselineEvidence): Promise<boolean> {
+  if (evidence.exitCode !== 1 || evidence.signal !== null || evidence.tailTruncated) return false;
+  const match = /^\[stderr\]Required test target missing: (test\/(?:unit|contract|integration)\/[\w./-]+\.test\.[cm]?[jt]sx?)\r?\n?$/.exec(evidence.tail);
+  if (!match) return false;
+  let path = evidence.execution.cwd;
+  for (const part of match[1]!.split('/')) {
+    if (!part || part === '.' || part === '..') return false;
+  }
+  for (const part of match[1]!.split('/')) {
+    path = join(path, part);
+    try {
+      if ((await lstat(path)).isSymbolicLink()) return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+  }
+  return false;
+}
 
 export interface NodeCheckReport {
   readonly schemaVersion: 1;
@@ -361,7 +385,10 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       }
       else if (resultReason === 'cancelled' || resultReason === 'output_overflow') reason = resultReason;
       else if (!captured.integrity.complete || !captured.output || captured.report === null) reason = 'evidence_incomplete';
-      else if (observed.report === null) reason = 'invalid_result_protocol';
+      else if (observed.report === null && await confirmsMissingTest(captured)) {
+        status = 'failed';
+        reason = 'required_test_missing';
+      } else if (observed.report === null) reason = 'invalid_result_protocol';
       else if (captured.exitCode === 0 && captured.signal === null) status = 'passed';
       else if (captured.exitCode !== 0) { status = 'failed'; reason = 'check_failed'; }
       else reason = 'inconclusive_process_result';
@@ -383,9 +410,15 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
     const saved = options.atomic.transact('verification.save-result', tx => options.verification.saveCheckResultInTransaction(tx, {
       resultId: randomUUID(), projectId: input.projectId, batchId: input.batchId, checkKey: check.checkKey, status,
       exitCode: captured?.exitCode ?? null, signal: captured?.signal ?? null, timedOut: captured?.timedOut === true,
-      outputArtifactId: captured?.output?.artifactId ?? null, outputTail: captured?.tail || null,
+      outputArtifactId: captured?.output?.artifactId ?? null,
+      outputTail: captured?.tail ? [...stripVTControlCharacters(captured.tail)
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')]
+        .slice(-CHECK_OUTPUT_TAIL_MAX_CODE_POINTS).join('') || null : null,
       startedAtUtcMs: captured?.startedAtUtcMs ?? started, endedAtUtcMs: captured?.endedAtUtcMs ?? now(),
     }));
+    debugEvent('verification.check.result', { checkKey: check.checkKey, batchId: input.batchId,
+      status: saved.result.status, reason, evidenceRef: captured?.output?.artifactId ?? null,
+      stopConfirmed: captured?.stopConfirmed === true, exitCode: captured?.exitCode ?? null, testCount });
     return {
       checkKey: check.checkKey, status: saved.result.status, reason, resultId: saved.result.id,
       testCount, evidence: captured,

@@ -1,5 +1,7 @@
 # P01-3 项目身份与当前配置操作说明
 
+现行演进：`SETTINGS_EXPORT_FORMAT_VERSION = 2`；新增 `planning_workspace_directory` 受管定位。下文 P01-3 冻结时的版本 1 与原定位类型为历史说明，不代表当前配置版本或重新完成验收。
+
 - 适用阶段：P01-3（项目身份与当前配置服务）。
 - 适用平台：macOS（首个正式支持平台）；Windows / WSL / Linux 未验收。
 - 设计依据：`core-design/01-system-structure.md`、`core-design/02-domain-and-lifecycle.md`、

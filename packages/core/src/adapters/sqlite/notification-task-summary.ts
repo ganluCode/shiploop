@@ -9,6 +9,11 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
   if (projectId === null) return summary;
   if (summary.kind === 'integration_status' && typeof summary.successorFeatureId === 'string') {
     summary = { ...summary, featureId: summary.successorFeatureId };
+    const integration = db.prepare('SELECT batch_id,phase_id,strategy_summary FROM integration_plans WHERE project_id=? AND id=?')
+      .get(projectId, summary.integrationId) as { batch_id: string; phase_id: string; strategy_summary: string } | undefined;
+    const candidateId = integration ? JSON.parse(integration.strategy_summary).finalizationCandidateId : undefined;
+    if (typeof candidateId === 'string') summary = { ...summary, notificationScope: 'batch',
+      batchId: integration!.batch_id, phaseId: integration!.phase_id, candidateId, executionStage: 'batch_finalization' };
   }
   if(summary.kind==='run_paused'){
     const run=db.prepare('SELECT feature_id,reason FROM runs WHERE id=? AND project_id=?').get(summary.runId,projectId) as {feature_id:string;reason:string|null}|undefined;
@@ -37,7 +42,7 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
       .get(summary.attemptId, projectId, summary.taskId, summary.runId) as { input_snapshot: string } | undefined;
     const snapshot = attempt ? JSON.parse(attempt.input_snapshot) : null;
     const config = JSON.parse(task.execution_config);
-    const selected = snapshot?.runtimeFallback?.strategy ?? (snapshot?.digests?.strategyCopyDigest === computeStrategyCopyDigest({
+    const selected = snapshot?.runtimeFallback?.strategy ?? snapshot?.selectedStrategy ?? (snapshot?.digests?.strategyCopyDigest === computeStrategyCopyDigest({
       executionConfig: config, configSource: task.config_source, configSourceKey: task.config_source_key,
     }) ? config : null);
     return { ...summary, complexity: task.complexity,
@@ -56,6 +61,7 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
     }[];
   const models = new Set<string>();
   let input = 0, output = 0, measured = 0, duration = 0, timed = 0;
+  let cacheRead = 0, cacheMeasured = 0;
   let connections = 0, connectionMeasured = 0, connectionComplete = 0;
   for (const row of attempts.slice(0, 100)) {
     const snapshot = JSON.parse(row.input_snapshot);
@@ -63,7 +69,7 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
     const primaryMatches = snapshot.digests?.strategyCopyDigest === computeStrategyCopyDigest({
       executionConfig: config, configSource: task.config_source, configSourceKey: task.config_source_key,
     });
-    const selected = snapshot.runtimeFallback?.strategy ?? (primaryMatches ? config : null);
+    const selected = snapshot.runtimeFallback?.strategy ?? snapshot.selectedStrategy ?? (primaryMatches ? config : null);
     if (typeof selected?.provider === 'string' && typeof selected.model === 'string') models.add(`${selected.provider}/${selected.model}`.slice(0, 128));
     if (row.started_at !== null && row.ended_at !== null && row.ended_at >= row.started_at) {
       duration += row.ended_at - row.started_at; timed++;
@@ -88,7 +94,13 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
     // need explicit cache semantics before their compact totals can be used here.
     if (row.runtime === 'pi' && Number.isSafeInteger(usage?.inputTokens) && usage.inputTokens >= 0
       && Number.isSafeInteger(usage?.outputTokens) && usage.outputTokens >= 0) {
-      input += usage.inputTokens; output += usage.outputTokens; measured++;
+      const hasRead = Number.isSafeInteger(usage.cacheReadTokens) && usage.cacheReadTokens >= 0;
+      const hasWrite = Number.isSafeInteger(usage.cacheWriteTokens) && usage.cacheWriteTokens >= 0;
+      input += usage.inputTokens
+        + (hasRead && usage.cacheReadIncludedInInput !== true ? usage.cacheReadTokens : 0)
+        + (hasWrite && usage.cacheWriteIncludedInInput !== true ? usage.cacheWriteTokens : 0);
+      output += usage.outputTokens; measured++;
+      if (hasRead && hasWrite) { cacheRead += usage.cacheReadTokens; cacheMeasured++; }
     }
   }
   return { ...summary, featureId: task.feature_id, projectName: task.display_name.slice(0, 200),
@@ -96,7 +108,8 @@ export function enrichTaskNotification(db: Database.Database, projectId: string 
     complexity: task.complexity, models: [...models].slice(0, 8),
     durationMs: timed ? duration : null, durationPartial: timed !== attempts.length || attempts.length > 100,
     tokenUsage: { inputTokens: measured ? input : null, outputTokens: measured ? output : null,
-      partial: measured !== attempts.length || attempts.length > 100 },
+      cacheReadTokens: cacheMeasured === measured && measured > 0 ? cacheRead : null,
+      partial: measured !== attempts.length || cacheMeasured !== measured || attempts.length > 100 },
     connectionFailures: connectionMeasured ? connections : null,
     connectionFailuresPartial: connectionComplete !== attempts.length || attempts.length > 100 };
 }

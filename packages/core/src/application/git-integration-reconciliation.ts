@@ -19,6 +19,10 @@ import type { IntegrationWorkspaceStep } from '../ports/integration-workspace.js
 const OP = 'GitIntegration.reconcile';
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
+function operationIsBatchDelivery(operation: GitOperationRecord): boolean {
+  return typeof operation.intent.budgetSnapshot?.batchCandidateId === 'string';
+}
+
 function fail(reason: string): never {
   throw new StorageError('conflict', OP, reason, { details: { reason } });
 }
@@ -219,7 +223,8 @@ export function createGitIntegrationReconciliationService(
       if (recovered === null) return result('pending', 'workspace_missing', state.operation, state.observation);
       try { validateIntegrationObservation(recovered, state.operation.intent); }
       catch { return result('blocked', 'integration_facts_invalid', state.operation, state.observation); }
-      if (!complete && facts.steps.length === 0 && facts.workspace.currentHead === plan.target.baseCommit) {
+      if (!complete && facts.steps.length === 0 && facts.workspace.currentHead === plan.target.baseCommit
+        && !operationIsBatchDelivery(state.operation)) {
         return result('pending', 'no_side_effect_observed', state.operation, state.observation);
       }
 
@@ -245,7 +250,8 @@ export function createGitIntegrationReconciliationService(
         if (observed && isDeepStrictEqual(observed, recovered)) {
           return { operation: current, observation: observed, outcome: complete ? 'matched' as const : 'pending' as const, reasonCode: null };
         }
-        deps.journal.append(tx, request.projectId, request.operationId, current.revision, recovered);
+        deps.journal.append(tx, request.projectId, request.operationId, current.revision, recovered,
+          operationIsBatchDelivery(current) ? true : undefined);
         return { operation: tx.getGitOperation(request.projectId, request.operationId), observation: recovered,
           outcome: complete ? 'matched' as const : 'pending' as const, reasonCode: null };
       });

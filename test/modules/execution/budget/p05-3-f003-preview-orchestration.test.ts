@@ -74,6 +74,25 @@ function previewWith(view: ExecutionPreviewScopeView, calls: { inspect: number }
 }
 
 describe('P05-3 F-003 multi-member execution preview', () => {
+  it('previews a twelve-feature phase with eighty task strategy snapshots above 64 KiB', async () => {
+    const members = Array.from({ length: 12 }, (_, i) => {
+      const item = member(`feature-${i}`);
+      item.tasks = Array.from({ length: i < 8 ? 7 : 6 }, (_, j) => ({
+        ...item.tasks[0], id: `${item.feature.id}-task-${j}`, title: 'task '.repeat(30),
+      }));
+      item.resolvedInputs = Array.from({ length: 16 }, (_, j) => ({
+        artifactId: `${item.feature.id}-input-${j}`, declaredContentHash: HASH,
+        resolved: { version: 1, contentHash: HASH, sizeBytes: 100 },
+      }));
+      return item;
+    });
+    const result = await previewWith(scopeView(members), { inspect: 0 }).previewExecution('project-1', {
+      phaseId: 'phase-1', featureIds: [], budget: BUDGET,
+    });
+    expect(result.status).toBe('ready');
+    expect(result.summary?.tasks).toHaveLength(80);
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeGreaterThan(65_536);
+  });
   it('[case:multi-member-ready-scope-and-digest] returns the requested and frozen closure identities', async () => {
     const calls = { inspect: 0 };
     const first = member('feature-a');

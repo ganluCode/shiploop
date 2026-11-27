@@ -572,8 +572,8 @@ describe('F-008 生产接线守护（不运行完整 verify）', () => {
     expect(facts.git.commit).toMatch(/^[0-9a-f]{40}$/);
     expect(['clean', 'dirty']).toContain(facts.git.worktree);
     expect(facts.git.codeSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(facts.tools.node).toBe('v22.19.0');
-    expect(facts.tools.npm).toBe('10.9.3');
+    expect(facts.tools.node).toBe(process.version);
+    expect(facts.tools.npm).toMatch(/^\d+\.\d+\.\d+$/);
     expect(facts.tools.git).toMatch(/^git version /);
     expect(facts.tools.sqlite).toMatch(/^\d+\.\d+\.\d+$/);
     expect(facts.tools.betterSqlite3).toBe('13.0.3');

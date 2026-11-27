@@ -176,7 +176,7 @@ const CANDIDATE_KEYS = [
   'taskVerification',
   'summary',
 ] as const;
-const TASK_VERIFICATION_KEYS = ['taskId', 'checkRefs', 'moduleRefs', 'impactScope'] as const;
+const TASK_VERIFICATION_KEYS = ['taskId', 'checkRefs', 'moduleRefs', 'impactScope', 'intent'] as const;
 const IDENTITY_KEYS = ['projectId', 'featureId', 'runId', 'candidateId', 'artifactRef'] as const;
 const ARTIFACT_REF_KEYS = ['artifactId', 'contentHash'] as const;
 
@@ -217,6 +217,7 @@ export interface ValidatedPlanningRequest extends PlanningRequestContent {
 
 /** 候选内单 Task 的定向 verification 意图（只含受信引用与影响范围）。 */
 export interface PlanningTaskVerificationIntent {
+  readonly intent?: PlanningVerificationIntent;
   readonly taskId: string;
   /** 受信检查引用（checkKey 词法；存在性由提交/批准/执行期结合政策身份重核）。 */
   readonly checkRefs: readonly string[];
@@ -225,6 +226,11 @@ export interface PlanningTaskVerificationIntent {
   /** 影响范围（仓库内相对目标词法；不要求编码期测试文件已存在）。 */
   readonly impactScope: readonly string[];
 }
+
+export type PlanningVerificationIntent =
+  | { readonly kind: 'reuse' }
+  | { readonly kind: 'new_test'; readonly targets: readonly string[]; readonly criteria: readonly string[] }
+  | { readonly kind: 'static_review'; readonly criteria: readonly string[] };
 
 /** 规划候选的规范化语义内容（candidateDigest 的输入）。 */
 export interface PlanningCandidateContent {
@@ -367,6 +373,7 @@ export function computePlanningCandidateDigest(content: PlanningCandidateContent
       checkRefs: [...intent.checkRefs],
       moduleRefs: [...intent.moduleRefs],
       impactScope: [...intent.impactScope],
+      ...(intent.intent === undefined ? {} : { intent: intent.intent }),
     })),
     summary: content.summary,
   });
@@ -670,17 +677,18 @@ function validateTaskVerification(
       throw validationError(context, `${field}.taskId`, '同一任务的 verification 意图重复', object.taskId);
     }
     seenTaskIds.add(taskId);
+    const checkRefs = validateTrustedRefList(
+      object.checkRefs, context, `${field}.checkRefs`, PLANNING_TASK_CHECK_REFS_MAX_COUNT,
+      validateCheckRef, options.knownChecks, '检查身份',
+    );
+    const intent = object.intent === undefined ? undefined : validatePlanningVerificationIntent(object.intent, context, `${field}.intent`);
+    if (intent && (intent.kind === 'reuse' ? checkRefs.length === 0 : checkRefs.length !== 0)) {
+      throw validationError(context, `${field}.checkRefs`, 'Only reuse intent can and must name existing checks');
+    }
     intents.push({
       taskId,
-      checkRefs: validateTrustedRefList(
-        object.checkRefs,
-        context,
-        `${field}.checkRefs`,
-        PLANNING_TASK_CHECK_REFS_MAX_COUNT,
-        validateCheckRef,
-        options.knownChecks,
-        '检查身份',
-      ),
+      checkRefs,
+      ...(intent === undefined ? {} : { intent }),
       moduleRefs: validateTrustedRefList(
         object.moduleRefs,
         context,
@@ -699,7 +707,38 @@ function validateTaskVerification(
       ),
     });
   }
+  if (intents.some(item => item.intent !== undefined)
+    && (intents.length !== plan.tasks.length || intents.some(item => item.intent === undefined))) {
+    throw validationError(context, 'taskVerification', 'Explicit verification intent must cover every Task');
+  }
   return intents.sort((left, right) => (left.taskId < right.taskId ? -1 : left.taskId > right.taskId ? 1 : 0));
+}
+
+export function validatePlanningVerificationIntent(value: unknown, context: ValidationContext, field: string): PlanningVerificationIntent {
+  const intent = requirePlainObject(value, context, field);
+  switch (intent.kind) {
+    case 'reuse':
+      rejectUnknownKeys(intent, ['kind'], context, field);
+      return { kind: 'reuse' };
+    case 'new_test':
+    case 'static_review': {
+      const kind = intent.kind;
+      rejectUnknownKeys(intent, kind === 'new_test' ? ['kind', 'targets', 'criteria'] : ['kind', 'criteria'], context, field);
+      if (!Array.isArray(intent.criteria) || intent.criteria.length < 1 || intent.criteria.length > 16
+        || intent.criteria.some(item => typeof item !== 'string' || !item.trim() || item.length > 1000)) {
+        throw validationError(context, `${field}.criteria`, 'Expected 1..16 nonempty verification criteria');
+      }
+      const criteria = (intent.criteria as string[]).map(item => item.trim());
+      if (kind === 'static_review') return { kind, criteria };
+      const targets = validateTrustedRefList(intent.targets, context, `${field}.targets`, 16, validateCandidateTarget);
+      if (targets.length === 0 || targets.some(path => path.startsWith('-') || /[*?\[\]{}\x00-\x1f]/.test(path))) {
+        throw validationError(context, `${field}.targets`, 'Expected concrete repository-relative test files');
+      }
+      return { kind, targets, criteria };
+    }
+    default:
+      throw validationError(context, `${field}.kind`, 'Unsupported verification intent');
+  }
 }
 
 /* ------------------------------------------------------------------ *

@@ -866,6 +866,21 @@ export function createSqliteStateAccess(
    * recordCreatedEvent=true 时新建成功同事务追加 settings.project_created
    * （aggregate_id 为新配置行 id）。
    */
+  function assertTaskCheckBindingOwnership(projectId: string, payload: import('../../ports/settings-schema.js').SettingsPayload, operation: string): void {
+    const scopes = payload.policies?.verification?.taskChecksByFeature;
+    if (scopes === undefined) return;
+    const database = session.database;
+    const feature = database.prepare('SELECT 1 FROM features WHERE project_id = ? AND id = ?');
+    const task = database.prepare("SELECT 1 FROM tasks WHERE project_id = ? AND feature_id = ? AND id = ? AND kind <> 'planning'");
+    for (const [featureId, bindings] of Object.entries(scopes)) {
+      if (!feature.get(projectId, featureId) || Object.keys(bindings).some(taskId => !task.get(projectId, featureId, taskId))) {
+        throw new StorageError('validation', operation, 'Task check bindings must belong to the configured project and Feature', {
+          details: { field: 'payload.policies.verification.taskChecksByFeature', reason: 'task_check_scope_mismatch' },
+        });
+      }
+    }
+  }
+
   function createProjectSettingsInTransaction(
     projectId: string,
     input: unknown,
@@ -877,6 +892,7 @@ export function createSqliteStateAccess(
     const id = validateProjectId(projectId, operation, 'project_settings');
     const entity: StorageEntityRef = { type: 'project_settings', projectId: id };
     const valid = validateCreateProjectSettingsInput(input, operation, entity);
+    assertTaskCheckBindingOwnership(id, valid.payload, operation);
     rememberVerificationPolicies(session, id);
     if (valid.payload.projectResources !== undefined && options.resourceWrite !== true) {
       throw new StorageError('validation', operation, 'Resource changes require the resource service', {
@@ -932,6 +948,7 @@ export function createSqliteStateAccess(
     const id = validateProjectId(projectId, operation, 'project_settings');
     const entity: StorageEntityRef = { type: 'project_settings', projectId: id };
     const valid = validateUpdateProjectSettingsInput(input, operation, entity);
+    assertTaskCheckBindingOwnership(id, valid.payload, operation);
     rememberVerificationPolicies(session, id);
     if (valid.payload.projectResources !== undefined && options.resourceWrite !== true) {
       throw new StorageError('validation', operation, 'Resource changes require the resource service', {

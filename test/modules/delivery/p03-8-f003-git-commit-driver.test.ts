@@ -8,7 +8,7 @@ import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { for (const dispose of cleanup.splice(0)) dispose(); });
-function fixture(options: { result?: Partial<CommandProcessResult>; output?: string; confirm?: () => void } = {}) {
+function fixture(options: { result?: Partial<CommandProcessResult>; output?: string; stderr?: string; confirm?: () => void } = {}) {
   const box = createTempSandbox('shiploop-commit-driver-'); cleanup.push(() => box.cleanup());
   const root = realpathSync(box.path); mkdirSync(join(root, '.git'));
   const requests: CommandProcessRequest[] = [];
@@ -19,6 +19,7 @@ function fixture(options: { result?: Partial<CommandProcessResult>; output?: str
       droppedOutputBytes: 0, stop: { confirmed: true }, ...options.result };
     return { identity: processIdentity, output: (async function* () {
       if (options.output) yield { stream: 'stdout' as const, bytes: Buffer.from(options.output) };
+      if (options.stderr) yield { stream: 'stderr' as const, bytes: Buffer.from(options.stderr) };
     })(), result: Promise.resolve(result), stopped: Promise.resolve(result.stop),
     query: () => ({ identity: processIdentity, state: 'stopped', bufferedOutputBytes: 0 }),
     cancel: async () => ({ accepted: true }) };
@@ -32,6 +33,31 @@ function fixture(options: { result?: Partial<CommandProcessResult>; output?: str
 }
 
 describe('F-003 controlled Git process boundary', () => {
+  it('allows slow remote requests one minute while local Git retains thirty seconds', async () => {
+    const f = fixture({ output: 'https://example.com/repo.git\n' });
+    const session = f.driver.open(f.baseline, () => {});
+    await expect(session.remoteHead!('origin', 'main')).rejects.toMatchObject({ reason: 'invalid_git_output' });
+    const remote = f.requests.find(request => request.argv.includes('ls-remote'))!;
+    expect(remote.timeoutMs).toBe(60_000);
+    expect(f.requests.filter(request => !request.argv.includes('ls-remote'))
+      .every(request => request.timeoutMs <= 30_000)).toBe(true);
+  });
+  it.each([
+    ['Could not resolve host: private.example', 'dns_failed'],
+    ['fatal: unable to access https://secret@example: Recv failure: Connection reset by peer', 'connection_failed'],
+    ['fatal: the remote end hung up unexpectedly', 'connection_failed'],
+    ['Connection closed by 198.18.0.6 port 443\r\nfatal: Could not read from remote repository.', 'connection_failed'],
+    ['kex_exchange_identification: Connection closed by remote host', 'connection_failed'],
+    ['ssh_exchange_identification: read: Connection reset by peer', 'connection_failed'],
+    ['fatal: unable to access https://example: The requested URL returned error: 503', 'server_unavailable'],
+    ['Authentication failed for https://secret@example', 'authentication_failed'],
+    ['! [rejected] main -> main (non-fast-forward)', 'remote_rejected'],
+    ['fatal: unknown failure', 'git_failed'],
+  ])('preserves safe failure classification for %s', async (stderr, reason) => {
+    const f = fixture({ result: { exitCode: 128 }, stderr });
+    await expect(f.driver.open(f.baseline, () => {}).remoteHead!('origin', 'main'))
+      .rejects.toMatchObject({ reason, stopConfirmed: true, exitCode: 128 });
+  });
   it('reads an exact common ancestor without changing refs or accepting unrelated histories', async () => {
     const shared = fixture({ output: 'b'.repeat(40) + '\n' });
     expect(await shared.driver.open(shared.baseline, () => {}).mergeBase!('a'.repeat(40), 'c'.repeat(40)))

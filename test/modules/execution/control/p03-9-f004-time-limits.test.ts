@@ -223,7 +223,7 @@ describe('P03-9 / F-004 layered time limits', () => {
   it('does not start a new execution after the persisted Run or Batch deadline', async () => {
     const runExpired = await fixture();
     try {
-      runExpired.session.database.prepare('UPDATE runs SET started_at = ?').run(BINDING_NOW - 3_600_001);
+      runExpired.session.database.prepare("UPDATE runs SET status = 'running', started_at = ?").run(BINDING_NOW - 3_600_001);
       await expect(runExpired.start()).rejects.toMatchObject({ details: { reason: 'run_time_exhausted' } });
       expect(runExpired.query('SELECT count(*) AS n FROM sessions')).toEqual({ n: 0 });
       expect(runExpired.rawHandles).toHaveLength(0);

@@ -34,6 +34,7 @@ import { EXECUTION_RUN_PURPOSE } from '../ports/execution-start.js';
 import {
   EXECUTION_RUN_DISPATCHED_EVENT_TYPE,
   isExecutionTerminalStatus,
+  executionBatchIncludesFeature,
 } from '../ports/execution-store.js';
 import type { ExecutionBatchRecord, RunRecord } from '../ports/execution-store.js';
 import {
@@ -298,7 +299,7 @@ export function createFinalizationRetryExecutionService(
     const run = facts.target as RunRecord;
     const batch = facts.batch;
     if (run.featureId !== plan.featureId || run.batchId !== plan.historicalBatchId
-      || batch.id !== plan.historicalBatchId || batch.featureId !== plan.featureId) {
+      || batch.id !== plan.historicalBatchId || !executionBatchIncludesFeature(batch, plan.featureId)) {
       return rejected('identity_mismatch');
     }
     if (!isExecutionTerminalStatus(run.status)) return rejected('run_not_terminal');
@@ -439,7 +440,7 @@ export function createFinalizationRetryExecutionService(
       throw error;
     }
     if (run.featureId !== prepared.featureId || run.batchId !== prepared.historicalBatchId
-      || batch.featureId !== prepared.featureId) {
+      || !executionBatchIncludesFeature(batch, prepared.featureId)) {
       return reject('identity_mismatch');
     }
     if (!isExecutionTerminalStatus(run.status)) return reject('run_not_terminal');

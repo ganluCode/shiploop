@@ -31,6 +31,9 @@ import { createWorkStartupRecovery } from '../application/work-startup-recovery.
 import { createPlanningStartupRecovery } from '../application/planning-recovery.js';
 import { createPlanningStoppedRecovery } from './planning-stopped-recovery.js';
 import { createWorkRecoveryResumptionService } from '../application/work-recovery-resumption.js';
+import { createTaskPushRecovery } from './task-push-recovery.js';
+import { createTaskCommitRecovery } from './task-commit-recovery.js';
+import { createTaskVerificationRecovery } from './task-verification-recovery.js';
 import { PublicError } from '../ports/commands.js';
 import { createSqliteWorkStartupRecoveryStore } from './sqlite/work-startup-recovery.js';
 import { createSqlitePlanningRecoveryStore } from './sqlite/planning-recovery.js';
@@ -44,6 +47,7 @@ export type { WorkRuntimeFactory, WorkRuntimeContext, WorkFailureRoutingAssembly
 export type { ManagedDocuments } from './sqlite/managed-documents.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { createConfigurationService } from '../application/configuration-service.js';
@@ -65,6 +69,10 @@ import {
 } from './fs/disk-observation.js';
 import { createSqliteRetentionCleanupStore } from './sqlite/evidence-retention.js';
 import { createCommandService } from '../application/command-service.js';
+import { createExecutionDebug } from './fs/execution-debug.js';
+import { debugSpan } from '../application/execution-debug.js';
+import type { ExecutionDebug } from '../ports/execution-debug.js';
+import { notificationIdentity } from './sqlite/notification-identity.js';
 import { createProjectLifecycleCommandHandler } from '../application/project-lifecycle.js';
 import type { ProjectLifecycleCommandHandler as ProjectLifecycleHandler } from '../ports/project-lifecycle.js';
 import type { ProjectDeletePreviewService } from '../application/project-delete-preview.js';
@@ -115,7 +123,10 @@ import { createSqliteBatchDeliveryQueryStore } from './sqlite/batch-delivery-que
 import { createSqliteNotificationDeliveryStore } from './sqlite/notification-delivery-store.js';
 import { createExecutionProgressLog } from './sqlite/execution-progress.js';
 import { createSqliteFeatureWorkspaceCleanup, readWorkspaceCleanupPolicy } from './sqlite/feature-workspace-cleanup.js';
+import {createWorkspaceCleanupJournal} from './sqlite/workspace-cleanup-journal.js';
+import { createWorkspaceOutputArchiver } from './fs/workspace-output-archive.js';
 import { createWorkspaceCleanupRuntime } from '../application/workspace-cleanup-runtime.js';
+import { createPlanningWorkspaceCleanup } from './sqlite/planning-workspace-cleanup.js';
 import { createBatchFinalizationRuntime } from '../application/batch-finalization-runtime.js';
 import { assembleBatchDelivery } from './batch-delivery.js';
 import { createNotificationDeliveryService } from '../application/notification-delivery.js';
@@ -236,7 +247,7 @@ import type { RuntimeRecoveryCatalog } from '../ports/runtime-recovery-catalog.j
 import type { RuntimeRecoveryCapabilities } from '../ports/runtime-recovery.js';
 import type { RuntimeRecoverySourceReader } from '../ports/runtime-recovery-source.js';
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
-import type { StateStore } from '../ports/state-store.js';
+import type { RepositoryBindingRecord, StateStore } from '../ports/state-store.js';
 import {
   isPlainObject,
   rejectUnknownKeys,
@@ -250,12 +261,14 @@ import { createBaselinePartialOutputReader } from './fs/baseline-partial-output.
 import { createBaselineRepositoryGuard } from './fs/baseline-repository-guard.js';
 import { createGitPublicMetadataLock } from './fs/git-public-metadata-lock.js';
 import { createQueuedGitPublicMetadataLock } from './fs/git-metadata-queue.js';
-import { createCommandProcessAdapter } from './process/command-process.js';
+import { createCommandProcessAdapter, observeCommandProcessStopped } from './process/command-process.js';
+import { createProbeProcessAdapter } from './process/probe-process.js';
 import { assembleFeatureCloseout } from './feature-closeout.js';
-import { assembleFinalization } from './finalization.js';
+import { assembleFinalization, recoverStoppedFinalizationResources } from './finalization.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { createPathService } from './fs/path-service.js';
 import { createRepositoryInspector } from './fs/repository-inspector.js';
+import { loadRepositoryIdentityAliases, readApprovedRepositoryIdentity, withPlannerRepositoryIdentity } from './fs/repository-identity.js';
 import type { RepositoryInspectorOptions } from './fs/repository-inspector.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
 import { createSqliteArtifactStore } from './sqlite/artifact-store.js';
@@ -310,6 +323,7 @@ import type { IntegrationPlanScheduler } from '../application/integration-plan-s
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
 import type { IntegrationPlanAccess } from '../ports/integration-plan-store.js';
 import { createExecutionBaselineAuthority } from '../application/execution-baseline-authority.js';
+import { readRetainedIntegrationTarget } from './sqlite/retained-integration-target.js';
 import type { ExecutionBaselineAuthority } from '../application/execution-baseline-authority.js';
 
 // F-009 standalone process adapter; baseline execution orchestration is not assembled yet.
@@ -323,6 +337,8 @@ const OPERATION = 'CoreApplication.open';
 
 /** 装配选项（边界为 unknown，经运行时校验；非法选项在任何 I/O 之前拒绝）。 */
 export interface CoreApplicationOptions {
+  readonly debugHostInstanceId?: string;
+  readonly debugSourceRevision?: string;
   /** Host sets this under the writer lock, before any trusted adapter factory runs. */
   readonly workStartupRecoveryRequired?: boolean;
   /** P07-3：可信维护占用资格；检查发生在各写事务内。 */
@@ -447,6 +463,7 @@ export interface CoreApplication {
   readonly projectDeletePreview: ProjectDeletePreviewService;
   /** F-007：幂等原子命令（当前仅 metadata CAS；注册/配置后续接入）。 */
   readonly commandService: CommandService;
+  readonly executionDebug: ExecutionDebug;
   /**
    * P03-2 / F-006：执行输入制品组准备端口（事务外准备 + 同步权限读取；
    * 命令面经 commandService 的 execution.input.prepare 接线同一能力）。
@@ -575,6 +592,7 @@ export interface CoreApplication {
 }
 
 const ALLOWED_OPTION_KEYS = [
+  'debugHostInstanceId', 'debugSourceRevision',
   'workStartupRecoveryRequired',
   'maintenanceGate',
   'workRuntimeFactory',
@@ -777,6 +795,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     }
   }
 
+  for (const name of ['debugHostInstanceId', 'debugSourceRevision'] as const) {
+    if (object[name] !== undefined && (typeof object[name] !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(object[name] as string))) {
+      throw validationError(context, name, 'trusted_debug_identity_required');
+    }
+  }
   const rootCandidate = resolveRootCandidate(object, context);
   ensureDataRootDirectory(rootCandidate);
 
@@ -794,6 +817,31 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
   });
 
   try {
+    const debugIdentities = new Map<string, import('../ports/execution-debug.js').DebugScope>();
+    const executionDebug = createExecutionDebug({ dataRoot: basePathService.dataRoot(),
+      hostInstanceId: object.debugHostInstanceId as string | undefined,
+      sourceRevision: object.debugSourceRevision as string | undefined,
+      enrich(scope) {
+        let resolved = scope;
+        if (scope.runId) {
+          let run = debugIdentities.get(scope.runId);
+          if (!run) {
+            const row = session.database.prepare('SELECT project_id,batch_id,feature_id FROM runs WHERE id=?').get(scope.runId) as
+              { project_id: string; batch_id: string; feature_id: string } | undefined;
+            if (row) { run = { projectId: row.project_id, batchId: row.batch_id, featureId: row.feature_id }; debugIdentities.set(scope.runId, run); }
+          }
+          resolved = { ...run, ...scope };
+        }
+        if (resolved.projectId && resolved.featureId) {
+          const identity = notificationIdentity(session.database, resolved.projectId, { ...resolved });
+          resolved = { ...resolved, ...(typeof identity?.featureCode === 'string' ? { featureCode: identity.featureCode } : {}),
+            ...(typeof identity?.taskCode === 'string' ? { taskCode: identity.taskCode } : {}) };
+        }
+        if (debugIdentities.size > 512) debugIdentities.delete(debugIdentities.keys().next().value!);
+        return resolved;
+      } });
+    const transactWrite = session.transactWrite.bind(session);
+    session.transactWrite = (operation, work) => debugSpan('sqlite.transaction', () => transactWrite(operation, work), { operation });
     const maintenanceGate = dataRestoreIsolation
       ? createMaintenanceWriteGate({ state: 'blocked', operation: 'restore', blockedReason: 'restored_data_requires_current_facts' })
       : (object.maintenanceGate as MaintenanceWriteGate | undefined) ?? createSqliteMaintenanceWriteGate(session);
@@ -849,18 +897,19 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       maintenanceGate,
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
-    const notificationDelivery = createNotificationDeliveryService({
+    const notificationDelivery = executionDebug.instrument('notification', createNotificationDeliveryService({
       store: notificationDeliveryStore,
       ...(object.notificationChannels === undefined ? {} : { channels: object.notificationChannels as readonly NotificationChannel[] }),
-    });
+    }));
     // P07-4 / F-008：默认通知运行时（未启动；Host 在恢复核对后 start）。
     // 维护门控作为轮次预检查；写事务内的权威拒绝由存储适配器承担。
-    const notificationProjection = createNotificationProjectionService({ store: notificationDeliveryStore });
-    const notificationRuntime = createNotificationRuntime({
+    const notificationProjection = executionDebug.instrument('notification', createNotificationProjectionService({ store: notificationDeliveryStore }));
+    const notificationRuntime = executionDebug.instrument('notification', createNotificationRuntime({
+      ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       projection: notificationProjection,
       delivery: notificationDelivery,
       ...(maintenanceGate === undefined ? {} : { maintenanceGate }),
-    });
+    }));
     const executionProgress = createExecutionProgressLog({ session, dataRoot: basePathService.dataRoot(),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       onError: () => { console.error('shiploop: execution_progress_log_unavailable'); },
@@ -906,17 +955,40 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const pathService = basePathService
       .withProjectLookup(stateStore)
       .withFeatureLookup(queryStore);
-    const repositoryInspector =
+    const observedRepositoryInspector =
       object.repositoryInspector === undefined
         ? createRepositoryInspector(
             object.repositoryInspectorOptions as RepositoryInspectorOptions | undefined,
           )
         : (object.repositoryInspector as unknown as RepositoryInspector);
+    const bindings: RepositoryBindingRecord[] = [];
+    if (object.repositoryInspector === undefined) {
+      let cursor: string | null = null;
+      do {
+        const page = await stateStore.listProjects({ status: 'all', ...(cursor === null ? {} : { cursor }) });
+        for (const project of page.records) {
+          if (project.repositoryBindingId !== null) bindings.push(await stateStore.getRepositoryBinding(project.id));
+        }
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+    }
+    const identityAliases = loadRepositoryIdentityAliases(basePathService.dataRoot(), bindings);
+    const repositoryInspector: RepositoryInspector = {
+      async inspect(path) {
+        const observed = await observedRepositoryInspector.inspect(path);
+        const identity = identityAliases.get(observed.repoIdentity);
+        return identity === undefined ? observed : { ...observed, repoIdentity: identity };
+      },
+    };
+    const plannerInspector = (binding: RepositoryBindingRecord) => withPlannerRepositoryIdentity(
+      repositoryInspector, binding, value => readApprovedRepositoryIdentity(basePathService.dataRoot(), value),
+    );
     const projectService = createProjectService({ stateStore, repositoryInspector });
     const configurationService = createConfigurationService({ stateStore, capabilityCatalog });
     // P07-3 / F-012：保留评估只读观测（真实 statfs/受管扫描/备份清单）。
     const retentionEvaluationService = createRetentionEvaluationService({
       configurationService,
+      evidence: { evaluate: input => retentionCleanupService.evaluate(input) },
       disk: createDiskUsageObserver({ dataRoot: basePathService.dataRoot() }),
       managedScan: createManagedAreaScanner({ dataRoot: basePathService.dataRoot() }),
       backups: createBackupCatalogReader({
@@ -1075,7 +1147,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
         inspectResources: projectId => projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
       }) : undefined;
-    const executionPreview: ExecutionPreviewPort = createExecutionPreviewService({
+    const executionPreview: ExecutionPreviewPort = executionDebug.instrument('entry', createExecutionPreviewService({
+      retainedIntegrationTarget: input => readRetainedIntegrationTarget(session, input),
       ...(executionPreflight ? { preflight: executionPreflight } : {}),
       integrationCapabilities: () => dagIntegration!.capabilities(),
       views: createSqlitePlanAccess(session, { ...(nowUtcMs === undefined ? {} : { nowUtcMs }), profileStore: projectProfileStore }),
@@ -1089,12 +1162,12 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       },
       permissions: TRUSTED_PROJECT_PERMISSIONS_READER,
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
+    }));
     // P03-3 / F-005：显式执行启动服务（ExecutionController：事务外预算/范围/
     // 预览重算 + 短写事务内重核与原子提交 Batch/Run/事件/回执；提交后唤醒与
     // Scheduler/Runtime 装配属后续任务——不装配唤醒端口，Run 保留 queued +
     // scheduler_not_assembled 可查询原因，不伪造已启动）。
-    const executionStart: ExecutionStartPort = createExecutionStartService({
+    const executionStart: ExecutionStartPort = executionDebug.instrument('entry', createExecutionStartService({
       assertCanDispatch() {
         if (startupRecovery.blocked()) throw new PublicError('resource_busy', 'execution.start', undefined,
           { details: { reason: 'startup_recovery' } });
@@ -1127,11 +1200,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         }
       },
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
+    }));
     // P05-1 / F-003：一次性规划启动服务（ExecutionController 同一纪律：事务外
     // 请求/预算纯校验 + 短写事务内重核与原子提交；不装配模型调用，accepted
     // 不代表规划完成）。
-    const planningStart: PlanningStartPort = createPlanningStartService({
+    const planningStart: PlanningStartPort = executionDebug.instrument('planning', createPlanningStartService({
       assertCanDispatch() {
         /* Planner uses an isolated snapshot workspace. Historical interrupted
          * coding Attempts may keep execution recovery blocked, but planning is
@@ -1139,31 +1212,36 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
          * checks pass. Execution/resume keeps the stricter recovery gate. */
       },
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
+    }));
     // P03-5 / F-011：workspace 栈装配（docs/phases/p03/p03-5-workspace-host-integration-contract.md §2）。
     // 授权根=数据根 + 登记绑定规范源路径（后者由 work-workspace authority 在每次
     // 核验时 realpath + repoIdentity/gitCommonDir 复核）；worktree 目标恒在数据根内。
     const workWorkspaceAuthority = createWorkWorkspaceAuthority({
       authorizedRoots: [basePathService.dataRoot()],
+      inspector: repositoryInspector,
       preparationPaths: pathService,
+      planningInspectorForBinding: plannerInspector,
     });
-    const workspaceCommandProcess = createCommandProcessAdapter();
+    const workspaceCommandProcess = executionDebug.instrument('process', createCommandProcessAdapter());
+    const probeProcesses = createProbeProcessAdapter({ dataRoot: basePathService.dataRoot(), processes: workspaceCommandProcess });
+    const confirmProbeIdentity = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
     if (typeof workspaceCommandProcess.recoverStop !== 'function') {
       throw new StorageError('corrupt', OPERATION, 'recoverStop 未装配（生产进程适配器必须提供整组缺席证明）');
     }
     const recoverWorkspaceStop = workspaceCommandProcess.recoverStop;
     const verifyWorkspaceStop = (identity: CommandProcessIdentity) =>
       recoverWorkspaceStop(identity);
-    const workspaceStopVerifier = createWorkResourceStopVerifier({
+    const workspaceStopVerifier = executionDebug.instrument('stop', createWorkResourceStopVerifier({
       process: workspaceCommandProcess,
+      observeStopped: observeCommandProcessStopped,
       // 真实可信停止证据是整组缺席证明（recoverStop）；无额外外部收尾步骤。
       finalize: async () => true,
-    });
-    const workResources = createSqliteWorkResourceAccess(session, {
+    }));
+    const workResources = executionDebug.instrument('resources', createSqliteWorkResourceAccess(session, {
       workspaceAuthority: workWorkspaceAuthority,
       stopVerifier: workspaceStopVerifier,
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
-    });
+    }));
     const runtimeFallbackSwitch = createSqliteRuntimeFallbackSwitchService(session, {
       workspaceAuthority: workWorkspaceAuthority,
       stopVerifier: workspaceStopVerifier,
@@ -1208,7 +1286,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       const binding = await stateStore.getRepositoryBinding(projectId);
       return createWorkspaceInspector({
         authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
-        confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
+        processes: probeProcesses,
+        confirmProcessIdentity: confirmProbeIdentity,
       });
     };
     const recoverySnapshots = createSqliteWorkRecoveryReconciliationStore(session, { resources: workResources, nowUtcMs });
@@ -1216,8 +1295,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       store: recoverySnapshots,
       inspect: async (projectId, baseline) => (await recoveryInspectorForCall(projectId)).inspect(baseline),
       git: createRecoveryGitReader({
-        driverFor: projectId => createGitCommitDriver({
-          confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
+        driverFor: () => createGitCommitDriver({
+          processes: probeProcesses,
+          confirmProcessIdentity: confirmProbeIdentity,
         }),
       }),
       artifacts: createArtifactVerifier({
@@ -1232,10 +1312,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     });
     const startupReconciler = createPlanningStoppedRecovery({ session, fallback: codingReconciler, snapshots: recoverySnapshots,
       artifacts: createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore, limits: { maxReadBytes: 4 * 1024 * 1024 } }),
-      paths: pathService, inspector: repositoryInspector, resources: workResources, stopVerifier: workspaceStopVerifier,
+      paths: pathService, inspector: repositoryInspector, inspectorForBinding: plannerInspector, resources: workResources, stopVerifier: workspaceStopVerifier,
       binding: projectId => stateStore.getRepositoryBinding(projectId),
       publish: (projectId, evidence) => publishWorkspaceEvidence(projectId, randomUUID(), evidence), nowUtcMs });
-    const startupRecovery = createWorkStartupRecovery({
+    const startupRecovery = executionDebug.instrument('startup', createWorkStartupRecovery({
       async recoverAuxiliaryWriters() {
         const rows = session.database.prepare(`SELECT project_id,run_id,ordinal,process_identity FROM feature_repair_attempts
           WHERE status IN ('reserved','running','uncertain') LIMIT 129`).all() as
@@ -1251,10 +1331,18 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
               WHERE project_id=? AND run_id=? AND ordinal=?`).run(row.project_id, row.run_id, row.ordinal);
           });
         }
+        await recoverStoppedFinalizationResources({ session, resources: workResources, artifacts: artifactStore,
+          files: artifactFileStore, publisher: workspacePublisher, inspectorFor: workspaceInspectorForCall,
+          recoverTerminalWorkspace: createTerminalWorkspaceRecovery({ session, resources: workResources,
+            artifacts: createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore, limits: { maxReadBytes: 16000000 } }),
+            processes: { ...workspaceCommandProcess, recoverStop: observeCommandProcessStopped }, inspectorFor: workspaceInspectorForCall,
+            retain: input => workspaceRetentionService.retain(input), publishEvidence: publishWorkspaceEvidence, nowUtcMs }),
+          processes: { ...workspaceCommandProcess, recoverStop: observeCommandProcessStopped }, nowUtcMs });
       },
       isolatedRestore: dataRestoreIsolation,
       store: createSqliteWorkStartupRecoveryStore(session, { nowUtcMs }),
       process: workspaceCommandProcess,
+      stoppedProcess: { recoverStop: observeCommandProcessStopped },
       nowUtcMs,
       publishEvidence: (projectId, evidence) => publishWorkspaceEvidence(projectId, randomUUID(), { ...evidence }),
       reconcile: evidence => startupReconciler.reconcile(evidence),
@@ -1266,19 +1354,22 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           limits: { maxReadBytes: 2 * 1024 * 1024 } }),
         ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
       }),
-    });
+    }));
     if (object.workStartupRecoveryRequired === true || dataRestoreIsolation) startupRecovery.enter();
     /* P07-1 / F-008：显式 resume 前的受信补回执结算：复用启动恢复核对器与
      * 持久观察；全部积压解决后重评恢复门控并恢复周期调度（幂等）。 */
     let resumeRecoveryCompletionHook: () => void = () => undefined;
-    const workRecoveryResumption = createWorkRecoveryResumptionService({
+    let recoverTaskPush: (projectId: string, runId: string, expectedRevision: number) => Promise<boolean> = async () => false;
+    let recoverTaskCommit: typeof recoverTaskPush = async () => false;
+    let recoverTaskVerification: typeof recoverTaskPush = async () => false;
+    const workRecoveryResumption = executionDebug.instrument('recovery', createWorkRecoveryResumptionService({
       startupRecovery,
       sources: createSqliteWorkStartupRecoveryStore(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       }),
       reconciler: startupReconciler,
       onRecoveryComplete: () => resumeRecoveryCompletionHook(),
-    });
+    }));
     const taskClaims = createSqliteTaskClaimStore(session, {
       maintenanceGate,
       assertCanClaim() {
@@ -1317,13 +1408,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       const binding = await stateStore.getRepositoryBinding(projectId);
       return createWorkspaceInspector({
         authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
-        confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
+        processes: probeProcesses,
+        confirmProcessIdentity: confirmProbeIdentity,
       });
     };
     // P03-9 / F-008：显式 resume 的重新授权与现场核验。facts 读取在同一只读事务
     // 内取目标 Run/Batch、工作区与占用；inspector 按项目登记绑定构造受界检查器。
     // 生产装配注入启动恢复门控，恢复未完成时提交事务内拒绝解除暂停。
-    const executionResume: ExecutionResumePort = createExecutionResumeService({
+    const executionResume: ExecutionResumePort = executionDebug.instrument('resume', createExecutionResumeService({
       ...(executionPreflight ? { preflight: executionPreflight } : {}),
       facts: createSqliteExecutionResumeFactsReader(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
@@ -1338,14 +1430,25 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         if (startupRecovery.blocked()) throw new PublicError('resource_busy', 'execution.resume', undefined,
           { details: { reason: 'startup_recovery' } });
       },
-      recoveryResumption: workRecoveryResumption,
+      recoveryResumption: { async settleReceiptBacklog(input) {
+        if (input.targetKind === 'run' && input.expectedRevision !== undefined) {
+          if (await recoverTaskPush(input.projectId, input.targetId, input.expectedRevision)
+            || await recoverTaskCommit(input.projectId, input.targetId, input.expectedRevision)
+            || await recoverTaskVerification(input.projectId, input.targetId, input.expectedRevision)) {
+            if (startupRecovery.blocked()) await startupRecovery.retry();
+            return { settled: true };
+          }
+        }
+        if (input.recoveryOnly) return { settled: false };
+        return workRecoveryResumption.settleReceiptBacklog(input);
+      } },
       verifyPlanningWorkspace: startupReconciler.verifyWorkspace,
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
+    }));
     // P03-9 / F-010：retryFinal 先复用 F-009 只读资格/范围（真实证据按文件
     // 完整性核验），再在命令短事务内重开可继续父 Batch、扣减 Run 名额并
     // 创建 finalization-only Run。生产装配不在事务外启动 Runtime/Attempt。
-    const finalizationRetryPlanner = createFinalizationRetryPlanner({
+    const finalizationRetryPlanner = executionDebug.instrument('retryFinal', createFinalizationRetryPlanner({
       facts: createSqliteExecutionResumeFactsReader(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       }),
@@ -1360,8 +1463,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       async inspectorFor(projectId: string) {
         return workspaceInspectorForCall(projectId);
       },
-    });
-    const finalizationRetry: FinalizationRetryExecutionPort = createFinalizationRetryExecutionService({
+    }));
+    const finalizationRetry: FinalizationRetryExecutionPort = executionDebug.instrument('retryFinal', createFinalizationRetryExecutionService({
       planner: finalizationRetryPlanner,
       recoverWorkspace: async request => {
         const recovered = await createTerminalWorkspaceRecovery({ session, resources: workResources,
@@ -1369,14 +1472,17 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
           retain: input => workspaceRetentionService.retain(input), publishEvidence: publishWorkspaceEvidence, nowUtcMs,
         })(request);
-        if (recovered) { await startupRecovery.retry(); workExecution.start(); }
+        if (recovered) {
+          if (startupRecovery.blocked()) await startupRecovery.retry();
+          workExecution.start();
+        }
         return recovered;
       },
       facts: createSqliteExecutionResumeFactsReader(session, {
         ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       }),
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
+    }));
     const workspacePreparation = {
       async prepare(raw: unknown): Promise<WorkspaceOperationCommit> {
         // 服务入口立即复核完整输入；此处只最小提取 projectId 以装配受界检查器。
@@ -1410,17 +1516,17 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           'binding.projectId',
         );
         return createPlanningSnapshotWorktreePreparer({
-          inspector: repositoryInspector,
+          inspector: plannerInspector(await stateStore.getRepositoryBinding(projectId)),
           paths: pathService,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
         }).ensure(raw as Parameters<ReturnType<typeof createPlanningSnapshotWorktreePreparer>['ensure']>[0]);
       },
     };
-    const workspaceRetentionService = createWorkspaceRetentionService({
+    const workspaceRetentionService = executionDebug.instrument('cleanup', createWorkspaceRetentionService({
       store: workspaceRetentionStore,
       stopVerifier: workspaceStopVerifier,
       publishEvidence: publishWorkspaceEvidence,
-    });
+    }));
     const workspaceRetention = {
       retain(raw: unknown): Promise<WorkspaceOperationCommit> {
         return workspaceRetentionService.retain(validateWorkspaceRetentionInput(raw));
@@ -1443,15 +1549,31 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       },
     };
     const featureWorkspaceCleanup = createSqliteFeatureWorkspaceCleanup({session,
+      journal:createWorkspaceCleanupJournal(session,nowUtcMs),
+      confirmPush:async(_projectId,baseline,push,assertCurrent)=>{
+        const remoteProbes=createProbeProcessAdapter({dataRoot:basePathService.dataRoot(),processes:workspaceCommandProcess,allowRemoteRead:true});
+        const driver=createGitCommitDriver({processes:remoteProbes,confirmProcessIdentity:confirmProbeIdentity}).open(baseline,assertCurrent);
+        return await driver.remoteIdentity!(push.remote)===push.remote_digest
+          && await driver.remoteHead!(push.remote,push.branch)===push.commit_sha;
+      },
+      preserveOutputs:(projectId,featureId,baseline,headCommit,assertCurrent)=>
+        createWorkspaceOutputArchiver({dataRoot:basePathService.dataRoot()}).preserve({
+          projectId,featureId,workspacePath:baseline.canonicalPath,headCommit,
+        },assertCurrent),
       policy: async projectId => readWorkspaceCleanupPolicy(session,projectId),
       workspace: (projectId,featureId) => createSqliteWorkspaceAccess(session,{resources:workResources}).readWorkspace(projectId,featureId),
       inspector: workspaceInspectorForCall, publishEvidence: publishWorkspaceEvidence,
       clean: input => workspaceCleaner.clean(input), nowUtcMs,
     });
-    const workspaceCleanupRuntime = createWorkspaceCleanupRuntime({
+    const workspaceCleanupRuntime = executionDebug.instrument('cleanup', createWorkspaceCleanupRuntime({
+      sweepPlanning: async canContinue => {
+        await createPlanningWorkspaceCleanup({session,dataRoot:basePathService.dataRoot(),processes:workspaceCommandProcess,
+          lock:workspaceGitLock,binding:projectId=>stateStore.getRepositoryBinding(projectId),inspector:()=>repositoryInspector,nowUtcMs:nowUtcMs??Date.now,
+          canContinue:()=>canContinue()&&!dataRestoreIsolation&&maintenanceGate.read().state==='idle'}).sweep();
+      },
       list: () => dataRestoreIsolation || maintenanceGate.read().state !== 'idle' ? [] : featureWorkspaceCleanup.list(),
-      clean: (projectId,featureId) => featureWorkspaceCleanup.cleanFeature(projectId,featureId),
-    });
+      clean: (projectId,featureId,target) => featureWorkspaceCleanup.cleanFeature(projectId,featureId,target),
+    }));
     const workspaceDiscardPreviewStore = createSqliteWorkspaceDiscardPreviewStore(session, {
       resources: workResources,
     });
@@ -1561,8 +1683,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         // DAG / F-002：快照身份携带仓库绑定（id/revision/repoIdentity）并纳入
         // codeBaselineDigest——绑定重登记/并发计数漂移在启动前重核 fail-closed。
         const binding = await stateStore.getRepositoryBinding(input.projectId);
-        const inspection = await repositoryInspector.inspect(binding.canonicalPath);
-        if (inspection.repoIdentity !== binding.repoIdentity || inspection.gitCommonDir !== binding.gitCommonDir) {
+        const inspection = await plannerInspector(binding).inspect(binding.canonicalPath);
+        if (inspection.repoIdentity !== binding.repoIdentity || inspection.gitCommonDir !== binding.gitCommonDir
+          || inspection.canonicalPath !== binding.canonicalPath) {
           throw new PublicError('conflict', 'planning.baseline', undefined,
             { details: { reason: 'repository_binding_changed' } });
         }
@@ -1581,11 +1704,18 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       recoveryCatalog: recoveryCatalog, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
     });
     const verificationStops = createVerificationStopControl();
+    // Closeout observes settled historical processes; only explicit stop control may signal them.
+    const closeoutProcesses = { ...workspaceCommandProcess, recoverStop: observeCommandProcessStopped };
     let batchFinalizationRuntime: ReturnType<typeof createBatchFinalizationRuntime> | undefined;
-    const workExecution = assembleWorkExecution({ session,
+    const workExecution = executionDebug.instrument('dispatch', assembleWorkExecution({ session,
+      shutdownSafeProbe: async identity => {
+        const snapshot = workResources.readForRecovery(identity);
+        const token = await workspaceStopVerifier.verify(snapshot, 'observe');
+        return token !== null && isDeepStrictEqual(workspaceStopVerifier.inspect(token), workResources.readForRecovery(identity));
+      },
       finalizationFactory: identity => assembleFinalization({ ...identity, session, resources: workResources,
         planner: finalizationRetryPlanner, artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
-        processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
+        processes: closeoutProcesses, inspectorFor: workspaceInspectorForCall,
         driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
         lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
@@ -1613,7 +1743,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       planningWorkspacePreparer: planningSnapshotWorkspace,
       featureCloseoutFactory: identity => assembleFeatureCloseout({ ...identity, session, resources: workResources,
         artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
-        processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
+        processes: closeoutProcesses, inspectorFor: workspaceInspectorForCall,
         driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
         lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
@@ -1637,7 +1767,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       }),
       ...(object.planningExecution === undefined ? {} : {
         planningExecution: object.planningExecution as NonNullable<Parameters<typeof assembleWorkExecution>[0]['planningExecution']>,
-      }) });
+      }) }));
     /* P07-1 / F-008：受信补回执后恢复状态重评为 complete 时，恢复周期调度
      * （start 幂等；startup 时被 blocked 跳过的定时器在此补启）。 */
     dagIntegration = assembleDagIntegration({session,dataRoot:basePathService.dataRoot(),artifacts:artifactStore,files:artifactFileStore,
@@ -1682,7 +1812,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
         confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
       lock: workspaceGitLock, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }) });
-    const taskVerificationCompletion = createTaskVerificationCompletionService({
+    const taskVerificationCompletion = executionDebug.instrument('verification', createTaskVerificationCompletionService({
       attempts: createSqliteAttemptAccess(session),
       resources: workResources,
       stopVerifier: workspaceStopVerifier,
@@ -1690,12 +1820,31 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       lifecycle: attemptLifecycle,
       publisher: workspacePublisher,
       commitTask: input => commitTask({ ...input, codeDigest: input.observation.afterIdentity.codeDigest,
-        expectedHead: input.observation.afterIdentity.headCommit }),
+        expectedHead: input.observation.afterIdentity.headCommit,
+        ...(input.assertDeliveryCurrent ? { assertCurrent: tx => input.assertDeliveryCurrent!(tx) } : {}) }),
       verifyEvidence: (projectId, batchId) => verifyStoredVerificationOutputs({ verification: verificationStore,
         artifacts: artifactStore, files: artifactFileStore }, projectId, batchId),
       ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
-    });
-    const batchDeliveryRuntime = assembleBatchDelivery({ session, dataRoot: basePathService.dataRoot(),
+    }));
+    recoverTaskPush = createTaskPushRecovery({ session, artifacts: artifactStore, files: artifactFileStore,
+      resources: workResources, stopVerifier: workspaceStopVerifier, inspectorFor: workspaceInspectorForCall,
+      processes: workspaceCommandProcess, stopControl: verificationStops,
+      confirmProcessIdentity: (projectId, process) => confirmWorkspaceProcessIdentity(projectId)(process),
+      completion: () => taskVerificationCompletion, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
+    }).recover;
+    recoverTaskCommit = createTaskCommitRecovery({ session, artifacts: artifactStore, files: artifactFileStore,
+      resources: workResources, stopVerifier: workspaceStopVerifier, inspectorFor: workspaceInspectorForCall,
+      processes: workspaceCommandProcess, stopControl: verificationStops,
+      confirmProcessIdentity: (projectId, process) => confirmWorkspaceProcessIdentity(projectId)(process),
+      completion: () => taskVerificationCompletion, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
+    }).recover;
+    recoverTaskVerification = createTaskVerificationRecovery({ session, artifacts: artifactStore, files: artifactFileStore,
+      resources: workResources, stopVerifier: workspaceStopVerifier, inspectorFor: workspaceInspectorForCall,
+      processes: workspaceCommandProcess, stopControl: verificationStops,
+      confirmProcessIdentity: (projectId, process) => confirmWorkspaceProcessIdentity(projectId)(process),
+      completion: () => taskVerificationCompletion, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
+    }).recover;
+    const batchDeliveryRuntime = executionDebug.instrument('batch', assembleBatchDelivery({ session, dataRoot: basePathService.dataRoot(),
       capabilityCatalog,
       runtimeFactory: dataRestoreIsolation ? undefined : object.gitAgentRuntimeFactory as ProductionGitAgentRuntimeFactory | undefined,
       artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
@@ -1703,7 +1852,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       assertCanDispatch() {
         maintenanceGate.assertCanWrite('git');
         if(dataRestoreIsolation || startupRecovery.blocked()) throw new PublicError('resource_busy','execution.batch.finalize',undefined,{details:{reason:'startup_recovery'}});
-      } });
+      } }));
     const batchDelivery = object.batchDeliveryFactory === undefined ? batchDeliveryRuntime
       : (object.batchDeliveryFactory as BatchDeliveryFactory)({ atomicStore });
     if (object.batchDeliveryFactory !== undefined && batchDelivery === undefined) throw validationError(context, 'batchDeliveryFactory', 'delivery_adapters_required');
@@ -1794,7 +1943,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       atomicStore,
       nowUtcMs,
     });
-    const commandService = createCommandService({
+    const commandService = executionDebug.instrument('command', createCommandService({
       projectDelete,
       retentionCleanupCommand,
       maintenanceGate,
@@ -1848,6 +1997,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       executionCancel: workExecution,
       executionStopControl,
       workspaceDiscard,
+      workspaceCleanup:async input=>({featureId:input.featureId,workspaceId:input.workspaceId,
+        ...await workspaceCleanupRuntime.cleanOne(input.projectId,input.featureId,input)}),
       taskVerificationContinue: {
         async verifyCurrentEvidence(envelope) {
           const projectId = envelope.scope.projectId;
@@ -1910,11 +2061,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         },
       },
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
-    });
+    }));
     batchFinalizationRuntime = createBatchFinalizationRuntime({
       list: () => object.batchDeliveryFactory === undefined && !dataRestoreIsolation && !startupRecovery.blocked()
         ? batchDeliveryRuntime.listAutomatic() : [],
-      async submit(projectId,batchId) {
+      async submit(projectId,batchId,recoveryCommandId) {
+        if (recoveryCommandId !== undefined) {
+          return batchDeliveryRuntime.recoverRecordedVerification(projectId, batchId, recoveryCommandId);
+        }
         const batch = atomicStore.transact('BatchDelivery.automaticSnapshot',tx=>tx.getExecutionBatch(projectId,batchId));
         const seed = createHash('sha256').update(`batch-closeout:${projectId}:${batchId}:${batch.revision}`).digest('hex');
         const commandId = `${seed.slice(0,8)}-${seed.slice(8,12)}-4${seed.slice(13,16)}-a${seed.slice(17,20)}-${seed.slice(20,32)}`;
@@ -2030,7 +2184,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       getBaseline: baselineQueryService.getBaseline,
     });
 
-    const repositoryMoveService = createRepositoryMoveService({ stateStore, repositoryInspector });
+    const repositoryMoveService = createRepositoryMoveService({ stateStore, repositoryInspector: observedRepositoryInspector });
 
     const application: CoreApplication = {
       createWorkToolChannel(authority) {
@@ -2066,6 +2220,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       commandReceiptStore,
       commandReceiptsService,
       commandService,
+      executionDebug,
       projectLifecycle,
       projectDeleteStore,
       projectDeleteExecutor,
@@ -2123,6 +2278,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       workspaceCleaner,
       workspaceDiscard,
       close(): void {
+        if (!session.isOpen()) return;
         if (!dataRestoreIsolation && object.workRuntimeFactory !== undefined && !workExecution.isClosed()) throw new StorageError('conflict', 'CoreApplication.close', 'Work 执行须先完成关闭核验');
         if (baselineExecutionService.activeOperationIds().length > 0) throw new StorageError('conflict', 'CoreApplication.close', '基线执行尚未收尾');
         // P07-4 / F-008：确认通知服务不再写入（无在途轮次）后才关闭状态库；
@@ -2133,6 +2289,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         if(batchDeliveryRuntime.activeCount()>0) throw new StorageError('conflict','CoreApplication.close','Batch 集成尚未确认停止');
         notificationRuntime.close();
         executionProgress.close();
+        void executionDebug.close();
         session.close();
       },
     };

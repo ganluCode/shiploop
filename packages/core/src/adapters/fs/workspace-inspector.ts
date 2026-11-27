@@ -12,6 +12,7 @@ import { performance } from 'node:perf_hooks';
 import { CommandProcessError } from '../../ports/command-process.js';
 import type { CommandProcessPort, ConfirmCommandProcessIdentity } from '../../ports/command-process.js';
 import { observeRepoIdentityEvidence } from './repository-inspector.js';
+import { matchesRepositoryIdentity } from './repository-identity.js';
 import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 import { validateWorkspaceBaseline, type WorkspaceBaseline } from '../../ports/workspace.js';
 import { WorkspaceInspectionError, type WorkspaceContentEntry, type WorkspaceInspectionReason,
@@ -25,6 +26,7 @@ export interface WorkspaceInspectorOptions {
   readonly limits?: Partial<WorkspaceInspectionLimits>;
   /** Trusted integration-only reader: detached HEAD and unmerged regular blobs remain observable. */
   readonly integrationRepair?: boolean;
+  readonly allowDetachedHead?: boolean;
 }
 export interface WorkspaceInspectionLimits {
   readonly maxFiles: number;
@@ -91,7 +93,7 @@ function existingCanonical(path: string): string {
 }
 function configure(options: WorkspaceInspectorOptions): WorkspaceInspectionLimits {
   if (!options || typeof options !== 'object' || Array.isArray(options)
-    || Object.keys(options).some(k => !['authorizedRoots', 'processes', 'confirmProcessIdentity', 'limits', 'integrationRepair'].includes(k))
+    || Object.keys(options).some(k => !['authorizedRoots', 'processes', 'confirmProcessIdentity', 'limits', 'integrationRepair', 'allowDetachedHead'].includes(k))
     || !Array.isArray(options.authorizedRoots) || !options.authorizedRoots.length
     || typeof options.confirmProcessIdentity !== 'function'
     || (options.processes !== undefined && typeof options.processes?.start !== 'function')) fail('invalid_input');
@@ -113,6 +115,7 @@ interface GitSnapshot {
   readonly tracked: ReadonlyMap<string, { indexObject: string | null; indexMode: string | null }>;
   readonly untracked: ReadonlySet<string>;
   readonly ignored: ReadonlySet<string>;
+  readonly excludedGeneratedPaths: readonly string[];
   readonly identity: string;
 }
 
@@ -127,10 +130,33 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
   });
   const processes = options.processes ?? createCommandProcessAdapter();
   const confirm = options.confirmProcessIdentity;
-  return { async inspect(input) {
+  return { inspectDetachedSource(input) {
+    return createWorkspaceInspector({ ...options, allowDetachedHead: true }).inspect(input);
+  }, async assertUncreated(input) {
+    const baseline = validateWorkspaceBaseline(input);
+    if (!roots.some(root => inside(root, baseline.canonicalPath))) fail('outside_authorized_root');
+    const evidence = observeRepoIdentityEvidence(baseline.gitCommonDir);
+    if (evidence.kind !== 'entity' || !matchesRepositoryIdentity(evidence.repoIdentity, baseline.repoIdentity)) fail('repository_mismatch');
+    try { await lstat(baseline.canonicalPath); fail('registration_damaged'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    existingCanonical(baseline.gitCommonDir);
+    const handle = await processes.start({ cwd: baseline.gitCommonDir,
+      argv: [...GIT_PREFIX, 'worktree', 'list', '--porcelain', '-z'], environment: ENVIRONMENT,
+      timeoutMs: limits.gitTimeoutMs, maxInputBytes: 65536, maxOutputBytes: limits.maxOutputBytes }, confirm);
+    const chunks: Buffer[] = [];
+    let outputFailed = false;
+    try { for await (const event of handle.output) if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes)); }
+    catch { outputFailed = true; await handle.cancel(); }
+    const result = await handle.result;
+    if (!result.stop.confirmed || !(await handle.stopped).confirmed) fail('stop_unconfirmed');
+    if (outputFailed || result.exitCode !== 0 || result.reason !== null || result.droppedOutputBytes !== 0) fail('git_failed');
+    if (nulRecords(Buffer.concat(chunks)).includes(`worktree ${baseline.canonicalPath}`)) fail('registration_damaged');
+    try { await lstat(baseline.canonicalPath); fail('registration_damaged'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  }, async inspect(input) {
     let baseline: WorkspaceBaseline;
     try { baseline = validateWorkspaceBaseline(input); } catch { return fail('invalid_input'); }
-    if (baseline.branch === 'HEAD' && options.integrationRepair !== true) fail('invalid_input');
+    if (baseline.branch === 'HEAD' && options.integrationRepair !== true && options.allowDetachedHead !== true) fail('invalid_input');
     if (!roots.some(root => inside(root, baseline.canonicalPath))) fail('outside_authorized_root');
     /* P07-1 / F-002 恢复入口实体身份核验：现代（P06）身份以 Git common dir
      * 的文件系统对象标识（dev/ino）核对真实实体；旧路径派生身份保持已支持
@@ -139,7 +165,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
      * 时保持隔离并报告兼容限制，不以路径摘要回退证明安全；显式迁移沿用 P06
      * 授权入口，不在此自动重写历史 binding 或 operation 身份。 */
     const identityEvidence = observeRepoIdentityEvidence(baseline.gitCommonDir);
-    if (identityEvidence.kind !== 'entity' || identityEvidence.repoIdentity !== baseline.repoIdentity) {
+    if (identityEvidence.kind !== 'entity' || !matchesRepositoryIdentity(identityEvidence.repoIdentity, baseline.repoIdentity)) {
       if (baseline.repoIdentity === deriveRepoIdentity(baseline.gitCommonDir)) {
         fail('repository_identity_unverifiable');
       }
@@ -182,7 +208,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         if (result.reason === 'timed_out') fail('git_timeout');
         if (result.reason === 'permission_denied') fail('permission_denied');
         if (detachedAllowed && result.exitCode === 1 && result.reason === null) {
-          if (options.integrationRepair === true && baseline.branch === 'HEAD') return Buffer.from('HEAD\n');
+          if ((options.integrationRepair === true || options.allowDetachedHead === true) && baseline.branch === 'HEAD') return Buffer.from('HEAD\n');
           fail('detached_head');
         }
         if (result.reason !== null || result.exitCode !== 0 || result.signal !== null) {
@@ -264,7 +290,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         const headCommit = text(headBytes!).trim();
         if (!oid(headCommit)) fail('invalid_git_output');
         const branch = text(branchBytes!).trim();
-        const detached = options.integrationRepair === true && baseline.branch === 'HEAD';
+        const detached = (options.integrationRepair === true || options.allowDetachedHead === true) && baseline.branch === 'HEAD';
         if (branch !== (detached ? 'HEAD' : `refs/heads/${baseline.branch}`)) fail('branch_mismatch');
         const records = nulRecords(registrationBytes!);
         const registrations: Record<string, string>[] = [];
@@ -306,8 +332,8 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         }
         // Index/tree validation must reject gitlinks before status is allowed to run.
         const [untrackedBytes, ignoredBytes, statusBytes] = await readBatch([
-          ['ls-files', '--others', '--exclude-standard', '-z'],
-          ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+          ['ls-files', '--others', '--exclude-standard', '-z', '--', '.', ':(glob,exclude)**/node_modules/**'],
+          ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '.', ':(glob,exclude)**/node_modules/**'],
           ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all'],
         ]);
         const untracked = new Set(nulRecords(untrackedBytes!).map(safeRelative).filter(path => !isDependencyPath(path)));
@@ -315,11 +341,21 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         for (const [path, entry] of tracked) {
           if (entry.indexObject !== null) { untracked.delete(path); ignored.delete(path); }
         }
+        // Installer bundles contain standard framework links and large binaries.
+        // Exclude only the conventional root output when all Git-visible contents
+        // are ignored, with no tracked (including HEAD-only) or untracked paths.
+        const excludedGeneratedPaths = ['release','dist','out','coverage','playwright-report','test-results'].filter(root=>{
+          const within=(path:string)=>path===root||path.startsWith(`${root}/`);
+          return [...ignored].some(within)&&![...tracked.keys()].some(within)&&![...untracked].some(within);
+        });
+        for (const path of ignored) if (excludedGeneratedPaths.some(root=>path===root||path.startsWith(`${root}/`))) ignored.delete(path);
         // Reject gitlinks before status could recurse into a nested repository.
         const status = statusBytes!.toString('base64');
         const registration = { path: baseline.canonicalPath, headCommit, branch };
-        const identity = JSON.stringify({ meta, registrations, refs, status, ...(options.integrationRepair === true ? { index: indexBytes!.toString('base64') } : {}), tracked: [...tracked], untracked: [...untracked], ignored: [...ignored] });
-        return { headCommit, branch, registration, refs, status, tracked, untracked, ignored, identity };
+        // Peer worktrees share refs and the registration list. Their commits do
+        // not change this workspace; bind stability to its validated row/HEAD.
+        const identity = JSON.stringify({ meta, registration: matches[0], headCommit, branch, status, ...(options.integrationRepair === true ? { index: indexBytes!.toString('base64') } : {}), tracked: [...tracked], untracked: [...untracked], ignored: [...ignored], excludedGeneratedPaths });
+        return { headCommit, branch, registration, refs, status, tracked, untracked, ignored, excludedGeneratedPaths, identity };
       }
       async function scan(snapshot: GitSnapshot) {
         let count = 0, bytes = 0;
@@ -351,6 +387,10 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
               const absolute = join(directory, entry.name);
               const before = await lstat(absolute, { bigint: true });
               if (before.isSymbolicLink()) fail('symlink_rejected');
+              if (snapshot.excludedGeneratedPaths.includes(path) && before.isDirectory()) {
+                stamps.set(path, fingerprint(before));
+                continue;
+              }
               if (before.isDirectory()) { directories.push(path); await walk(absolute, path, depth + 1); continue; }
               if (!before.isFile()) fail('special_file');
               const index = snapshot.tracked.get(path);
@@ -432,7 +472,8 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         statusPorcelainBase64: firstGit.status, refsDigest: sha(firstGit.refs), codeDigest, ignoredDigest, contents: first.contents,
         ...(options.integrationRepair === true ? { conflictMarkerPaths: first.conflictMarkerPaths } : {}),
         ...(excludedDependencyPaths.size ? { excludedDependencyPaths: [...excludedDependencyPaths].sort() } : {}),
-        ignoredProtection: first.contents.ignored.length ? 'preserve' as const : 'none_present' as const,
+        ...(firstGit.excludedGeneratedPaths.length ? { excludedGeneratedPaths: firstGit.excludedGeneratedPaths } : {}),
+        ignoredProtection: first.contents.ignored.length || firstGit.excludedGeneratedPaths.length ? 'preserve' as const : 'none_present' as const,
         directoryProtection: first.contents.directories.length ? 'preserve' as const : 'none_present' as const,
         observedFileCount: first.count, observedBytes: first.bytes, boundary: 'trusted_project_not_os_sandbox' as const };
       return { ...facts, evidenceId: `sha256:${sha(JSON.stringify(facts))}`, startedAt,

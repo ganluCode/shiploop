@@ -9,6 +9,28 @@ const model = getModel('anthropic', 'claude-sonnet-4-5');
 const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: 1 }] });
 
 describe('F-007 installed provider SDK retry boundary', () => {
+  it.each([
+    ['wlb API error (503): {"code":"gateway_draining"}', 'transient_server', 3],
+    ['wlb API error (429): rate limited', 'quota_blocked', 1],
+    ['wlb API error (401): rejected', 'authentication', 1],
+    ['file contents mention 503 gateway_draining', 'unknown', 1],
+  ])('classifies wrapped provider status without guessing from arbitrary text: %s', async (message, category, requests) => {
+    let calls = 0;
+    const classifications: unknown[] = [];
+    const controller = createRuntimeRequestRetryController({ policy: { maxRetries: 2, maxTotalRetries: 2,
+      baseBackoffMs: 0, maxBackoffMs: 0 }, deadlineUtcMs: Date.now() + 60_000,
+      nowUtcMs: Date.now, runnerAlive: () => true, wait: async () => {} });
+    const wrapped = wrapPiRequestStream(async () => {
+      calls++;
+      throw new Error(message);
+    }, controller, () => {}, failure => classifications.push(failure));
+    const result = await wrapped(model, context);
+    for await (const _event of result) { /* Drain the bounded request retries. */ }
+    expect((await result.result()).stopReason).toBe('error');
+    expect(calls).toBe(requests);
+    expect(classifications).toEqual(Array(requests).fill(expect.objectContaining({ category })));
+  });
+
   it('[case:unverified-provider-boundary] never multiplies an unverified provider SDK retry loop', async () => {
     let invocations = 0, lowerRequests = 0;
     const controller = createRuntimeRequestRetryController({ policy: { maxRetries: 2, maxTotalRetries: 2,

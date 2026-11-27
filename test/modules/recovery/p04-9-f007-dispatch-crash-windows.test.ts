@@ -91,6 +91,31 @@ describe.skipIf(process.platform !== 'darwin')('P04-9 F-007 crash windows', () =
     } finally { f.close(); }
   }, 20_000);
 
+  it('[case:failed-verification-before-dispatch-settlement] releases a stopped writer without changing the failed task', async () => {
+    const f = await openProcessRecoveryFixture();
+    try {
+      const db = f.session.database;
+      db.prepare('DELETE FROM workspace_leases').run();
+      db.prepare("UPDATE attempts SET status='failed', execution_stage='verification', error_kind='code_failure', ended_at=?, diagnostic_ref=?, exit_code=0")
+        .run(NOW, f.requirementArtifactId);
+      db.prepare('UPDATE sessions SET result_ref=?').run(f.requirementArtifactId);
+      db.prepare("UPDATE tasks SET status='failed' WHERE id='t-1'").run();
+      db.prepare("UPDATE runs SET status='paused', reason='code_attempts_exhausted'").run();
+      const attempts = db.prepare('SELECT * FROM attempts').all();
+      const tasks = db.prepare('SELECT * FROM tasks ORDER BY id').all();
+      const runs = db.prepare('SELECT * FROM runs').all();
+      const before = budgets(f);
+      const store = createSqliteWorkStartupRecoveryStore(f.session, { nowUtcMs: () => NOW });
+      expect(store.settleFailedVerificationDispatch?.(f.projectId, f.runId)).toBe(true);
+      expect(store.settleFailedVerificationDispatch?.(f.projectId, f.runId)).toBe(false);
+      expectState(f, 'released', 0);
+      expect(db.prepare('SELECT * FROM attempts').all()).toEqual(attempts);
+      expect(db.prepare('SELECT * FROM tasks ORDER BY id').all()).toEqual(tasks);
+      expect(db.prepare('SELECT * FROM runs').all()).toEqual(runs);
+      expect(budgets(f)).toEqual(before);
+    } finally { f.close(); }
+  }, 20_000);
+
   it.each(['dispatch-link', 'legacy-resource-group'])('[case:corrupt-%s] 持久关联缺失时 fail-closed 保留认领和资源', async fault => {
     const f = await openProcessRecoveryFixture(false);
     try {

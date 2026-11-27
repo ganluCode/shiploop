@@ -118,6 +118,14 @@ export function createSqlitePlanningRecoveryStore(session: SqliteStorageSession,
         const rows = db.prepare<[], PlanningRow>(`SELECT pc.project_id, pc.feature_id, pc.run_id, pc.planning_task_id,
           pc.candidate_id, pc.status AS context_status FROM planning_contexts pc
           JOIN runs r ON r.project_id = pc.project_id AND r.id = pc.run_id
+          WHERE (pc.status IN ('open', 'candidate_published') AND r.status IN ('queued', 'running', 'paused', 'interrupted'))
+            OR (r.status = 'succeeded' AND pc.status IN ('candidate_published', 'applied', 'rejected') AND (
+              EXISTS (SELECT 1 FROM run_dispatch_claims c WHERE c.run_id = r.id AND c.state <> 'released')
+              OR EXISTS (SELECT 1 FROM workspace_leases l WHERE l.owner_id = (
+                SELECT a.id FROM attempts a WHERE a.project_id = pc.project_id AND a.task_id = pc.planning_task_id
+                ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1
+              ))
+            ))
           ORDER BY pc.id LIMIT ${SCAN_LIMIT + 1}`).all();
         if (rows.length > SCAN_LIMIT) fail('planning_recovery_scan_limit');
         const results: PlanningRecoveryScanRow[] = [];
@@ -135,18 +143,20 @@ export function createSqlitePlanningRecoveryStore(session: SqliteStorageSession,
           ).get(row.run_id) ?? null;
           const leaseCount = attempt === null ? 0 : Number(db.prepare<[string], { n: number }>(
             'SELECT COUNT(*) AS n FROM workspace_leases WHERE owner_id = ?').get(attempt.id)!.n);
-          const candidatePrefix = `planning/candidates/${row.run_id}/${row.candidate_id}/`.replace(/([%_\\])/g, '\\$1');
-          const candidateArtifacts = db.prepare<[string, string], { artifactId: string; contentHash: string | null; locator: string; status: string }>(
+          const runTerminal = ['succeeded', 'failed', 'cancelled'].includes(runStatus);
+          const runOpen = ['queued', 'running', 'paused', 'interrupted'].includes(runStatus);
+          const candidatePath = `planning/candidates/${row.run_id}/${row.candidate_id}`;
+          // '/' and '0' are adjacent in SQLite's binary collation.
+          const candidateArtifacts = row.context_status === 'open' && runOpen
+            ? db.prepare<[string, string, string], { artifactId: string; contentHash: string | null; locator: string; status: string }>(
             `SELECT id AS artifactId, content_hash AS contentHash, storage_locator AS locator, status FROM artifacts
-            WHERE project_id = ? AND kind = 'planning-candidate' AND storage_locator LIKE ? ESCAPE '\\' ORDER BY id`,
-          ).all(row.project_id, `${candidatePrefix}%`);
-          const settlementArtifact = sessionRow === null ? null
+            WHERE project_id = ? AND kind = 'planning-candidate' AND storage_locator >= ? AND storage_locator < ? ORDER BY id`,
+          ).all(row.project_id, `${candidatePath}/`, `${candidatePath}0`) : [];
+          const settlementArtifact = sessionRow === null || !runOpen || row.context_status !== 'candidate_published' ? null
             : db.prepare<[string, string], { artifactId: string; contentHash: string | null; locator: string; status: string }>(
               `SELECT id AS artifactId, content_hash AS contentHash, storage_locator AS locator, status FROM artifacts
               WHERE project_id = ? AND kind = 'runtime-settlement' AND storage_locator = ? LIMIT 1`,
             ).get(row.project_id, `sessions/${sessionRow.id}/runtime-settlement.json`) ?? null;
-          const runTerminal = ['succeeded', 'failed', 'cancelled'].includes(runStatus);
-          const runOpen = ['queued', 'running', 'paused', 'interrupted'].includes(runStatus);
           let window: PlanningRecoveryScanRow['window'];
           if (row.context_status === 'open' && runOpen && candidateArtifacts.length > 0) {
             window = 'candidate_publication_incomplete';

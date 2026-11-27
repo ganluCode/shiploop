@@ -120,6 +120,21 @@ function dirtyWorktree(worktree: string) {
   writeFileSync(join(worktree, 'local.ignored'), Buffer.from([9, 9, 9]));
 }
 
+it('shows ignored installer outputs as protected in discard previews', async () => {
+  const f = await fixture();
+  try {
+    await f.succeed();
+    const worktree = f.token.canonicalPath;
+    writeFileSync(join(f.prepared.workspace.gitCommonDir, 'info', 'exclude'), 'release/\n');
+    mkdirSync(join(worktree, 'release'));
+    writeFileSync(join(worktree, 'release', 'installer.zip'), 'preserve');
+    const preview = await f.preview();
+    expect(preview.contents.excludedGeneratedPaths).toEqual(['release']);
+    expect(preview.blockers).toContain('generated_content_protected');
+    expect(readFileSync(join(worktree, 'release', 'installer.zip'), 'utf8')).toBe('preserve');
+  } finally { f.box.close(); }
+});
+
 it('previews the exact discard scope and discards only the previewed managed worktree after authorized confirmation', async () => {
   const f = await fixture();
   try {

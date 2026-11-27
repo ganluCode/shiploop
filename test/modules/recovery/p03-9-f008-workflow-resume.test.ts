@@ -286,6 +286,22 @@ describe('P04-4 / F-006 recovery command and fencing matrix', () => {
 });
 
 describe('P03-9 / F-008 显式工作流 resume', () => {
+  it('directs a queued Run blocked before its first Attempt to integration reverification', async () => {
+    const f = await openClaimFixture();
+    try {
+      f.box.session.database.prepare("UPDATE runs SET reason='verification_failed' WHERE id=?").run(f.ids.runId);
+      const before = readRun(f, f.ids.runId);
+      expect(before).toMatchObject({ status: 'queued', attempts_created: 0 });
+      const signals = f.box.services.signals.length;
+      const receipt = await submit(f, 'execution.resume', { runId: f.ids.runId, batchId: null }, before.revision);
+      expect(receipt).toMatchObject({ status: 'rejected', error: { details: { reason: 'integration_reverification_required' } } });
+      expect(readRun(f, f.ids.runId)).toEqual(before);
+      expect(f.box.services.signals).toHaveLength(signals);
+    } finally {
+      f.box.close();
+    }
+  });
+
   it('暂停中的 Run 重新授权后解除暂停、写事件/回执并唤醒；resume 本身不创建 Attempt/worktree', async () => {
     const f = await openClaimFixture();
     try {

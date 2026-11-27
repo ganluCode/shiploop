@@ -244,6 +244,7 @@ export const artifacts = sqliteTable('artifacts', {
   ),
   uniqueIndex('artifacts_project_id_id_unique').on(table.projectId, table.id),
   index('artifacts_project_id_status_index').on(table.projectId, table.status),
+  index('artifacts_project_locator_index').on(table.projectId, table.storageLocator, table.id),
 ]);
 
 /**
@@ -3256,7 +3257,7 @@ export const integrationRepairAuthorizations = sqliteTable('integration_repair_a
   runId: text('run_id').notNull(), commandId: text('command_id').notNull(), commandDigest: text('command_digest').notNull(),
   request: text('request').notNull(), fence: text('fence').notNull(), receipt: text('receipt').notNull(), createdAt: integer('created_at').notNull(),
 }, table => [primaryKey({ columns: [table.projectId, table.repairId] }),
-  uniqueIndex('integration_repair_authorizations_operation_unique').on(table.projectId, table.operationId),
+  index('integration_repair_authorizations_operation_index').on(table.projectId, table.operationId),
   uniqueIndex('integration_repair_authorizations_command_unique').on(table.projectId, table.commandId),
   foreignKey({ columns: [table.projectId, table.operationId], foreignColumns: [integrationExecutionClaims.projectId, integrationExecutionClaims.operationId] }).onDelete('restrict'),
   foreignKey({ columns: [table.projectId, table.runId], foreignColumns: [runs.projectId, runs.id] }).onDelete('restrict'),

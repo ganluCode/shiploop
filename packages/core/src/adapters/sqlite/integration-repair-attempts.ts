@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { validateGitAgentRuntimeRequest } from '../../ports/git-agent-runtime.js';
 import { validateGitAgentRepairRequest, validateGitAgentRepairRuntimeOutput } from '../../ports/git-agent-repair.js';
 import { validateStableId, validatePositiveInteger } from '../../ports/validation.js';
@@ -79,7 +80,7 @@ export function createSqliteIntegrationRepairAttempts(session: SqliteStorageSess
       const request = authorization.request;
       const run = tx.getExecutionRun(claim.projectId, request.runId), batch = tx.getExecutionBatch(claim.projectId, request.parentBatchId);
       const nowValue = now(), deadline = Math.min(request.budget.deadlineUtcMs, nowValue + request.budget.remainingRuntimeMs, batch.deadlineAtUtcMs,
-        run.startedAtUtcMs === null ? nowValue + run.runTimeLimitMs : run.startedAtUtcMs + run.runTimeLimitMs);
+        runDeadlineUtcMs(run, nowValue));
       if (deadline <= nowValue || request.budget.remainingTokens < 1 || request.budget.remainingAttempts < 1) fail('budget_exhausted');
       if (run.status !== 'queued' || run.startedAtUtcMs !== null || run.pauseRequestedAtUtcMs !== null
         || !['queued','running'].includes(batch.status) || batch.pauseRequestedAtUtcMs !== null
@@ -118,13 +119,19 @@ export function createSqliteIntegrationRepairAttempts(session: SqliteStorageSess
       }
       const claimId = randomUUID();
       if (db.prepare("SELECT id FROM run_dispatch_claims WHERE project_id=? AND run_id=? AND state<>'released'").get(claim.projectId,run.id)) fail('dispatch_already_held');
-      if (db.prepare('SELECT id FROM run_dispatch_claims WHERE project_id=? AND run_id=?').get(claim.projectId,run.id)) fail('dispatch_recovery_required');
-      db.prepare(`INSERT INTO run_dispatch_claims(id,created_at,project_id,revision,updated_at,feature_id,run_id,claim_version,origin,owner_id,host_instance_id,acquired_at,lease_until,state)
-        VALUES(?,?,?,1,?,?,?,1,'dispatch',?,?,?,?,'held')`).run(claimId,nowValue,claim.projectId,nowValue,request.featureId,run.id,claim.ownerId,claim.hostInstanceId,nowValue,deadline);
+      const previousDispatch = db.prepare('SELECT id,claim_version,feature_id,state FROM run_dispatch_claims WHERE project_id=? AND run_id=? ORDER BY claim_version DESC LIMIT 1')
+        .get(claim.projectId,run.id) as { id: string; claim_version: number; feature_id: string; state: string } | undefined;
+      if (previousDispatch && (previousDispatch.state !== 'released' || previousDispatch.feature_id !== request.featureId)) fail('dispatch_recovery_required');
+      const claimVersion = (previousDispatch?.claim_version ?? 0) + 1;
+      db.prepare(`INSERT INTO run_dispatch_claims(id,created_at,project_id,revision,updated_at,feature_id,run_id,claim_version,origin,
+        resumed_from_claim_id,resumed_from_claim_version,owner_id,host_instance_id,acquired_at,lease_until,state)
+        VALUES(?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,'held')`).run(claimId,nowValue,claim.projectId,nowValue,request.featureId,run.id,
+          claimVersion,previousDispatch ? 'resume' : 'dispatch',previousDispatch?.id ?? null,previousDispatch?.claim_version ?? null,
+          claim.ownerId,claim.hostInstanceId,nowValue,deadline);
       const slot = createSqliteExecutionSlotAccess(session,{ nowUtcMs: now, capacity: resolveApprovedBatchConcurrency(batch.configSnapshot) })
-        .acquireInTransaction({ projectId: claim.projectId, featureId: request.featureId, runId: run.id, claimId, claimVersion: 1,
+        .acquireInTransaction({ projectId: claim.projectId, featureId: request.featureId, runId: run.id, claimId, claimVersion,
           ownerId: claim.ownerId, hostInstanceId: claim.hostInstanceId, leaseUntilUtcMs: deadline });
-      const dispatch = { claimId, claimVersion: 1, slotId: slot.id };
+      const dispatch = { claimId, claimVersion, slotId: slot.id };
       tx.reserveRuntimeStart({projectId:claim.projectId,batchId:batch.id,runId:run.id,startKey:claim.attemptId});
       db.prepare('UPDATE execution_batches SET attempts_created=attempts_created+1,revision=revision+1,updated_at=? WHERE project_id=? AND id=?')
         .run(nowValue,claim.projectId,batch.id);
@@ -136,7 +143,7 @@ export function createSqliteIntegrationRepairAttempts(session: SqliteStorageSess
           tokens, deadline-nowValue);
       return { attempt: decode(row(claim)!), fresh: true };
     },
-    bind(tx: CommandTransaction, claim: IntegrationRepairAttemptClaim, runtimeRequest: GitAgentRuntimeRequest): IntegrationRepairAttemptRecord {
+    bind(tx: CommandTransaction, claim: IntegrationRepairAttemptClaim, runtimeRequest: GitAgentRuntimeRequest): { attempt: IntegrationRepairAttemptRecord; fresh: boolean } {
       active(); const current = this.read(tx, claim); const validated = validateGitAgentRuntimeRequest(runtimeRequest);
       if (current.runtimeRequest && !isDeepStrictEqual(current.runtimeRequest, validated)) fail('runtime_request_conflict');
       const { schemaVersion: _s, authorizationDigest: _a, commandDigest: _c, budget: _b, ...original } = current.request;
@@ -147,11 +154,12 @@ export function createSqliteIntegrationRepairAttempts(session: SqliteStorageSess
         || !isDeepStrictEqual(original, bound) || budget.remainingAttempts !== 1
         || validated.authorization.budget.remainingTokens !== current.maxTokens || validated.authorization.budget.remainingRuntimeMs > current.maxRuntimeMs
         || validated.authorization.budget.deadlineUtcMs !== current.deadlineUtcMs) fail('runtime_request_identity_mismatch');
-      if (!current.runtimeRequest && (current.stoppedAtUtcMs !== null || current.output !== null || now() >= current.deadlineUtcMs
-        || budget.remainingRuntimeMs > current.deadlineUtcMs - now())) fail('budget_exhausted');
+      // The absolute deadline and maxRuntimeMs above remain authoritative; milliseconds
+      // spent building this immutable envelope cannot turn a valid binding into exhaustion.
+      if (!current.runtimeRequest && (current.stoppedAtUtcMs !== null || current.output !== null || now() >= current.deadlineUtcMs)) fail('budget_exhausted');
       currentOwner(current);
       if (!current.runtimeRequest) db.prepare('UPDATE integration_repair_attempts SET runtime_request=? WHERE project_id=? AND attempt_id=?').run(JSON.stringify(validated), claim.projectId, claim.attemptId);
-      return decode(row(claim)!);
+      return { attempt: decode(row(claim)!), fresh: current.runtimeRequest === null };
     },
     confirmProcess(tx: CommandTransaction, claim: IntegrationRepairAttemptClaim, value: unknown) {
       active(); const current = this.read(tx, claim), process = validateWorkProcessIdentity(value);

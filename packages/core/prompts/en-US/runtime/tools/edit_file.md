@@ -1,1 +1,1 @@
-Replace one exact occurrence of oldText. Reject stale expectedHash and ambiguous matches.
+Replace one exact occurrence of oldText. expectedHash is optional: use the SHA-256 returned by read_file when supplied; omit it or use an empty string when unused. Reject stale non-empty hashes and ambiguous matches.

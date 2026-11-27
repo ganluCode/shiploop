@@ -233,11 +233,14 @@ describe('F-014 应用命令面（§12.1）', () => {
     expect(evaluation.commandId).toBe('retention.evaluation');
 
     const explicit = randomUUID();
-    const cleanup = parseAppCliArgs(['retention', 'cleanup', '--command-id', explicit]);
+    const digest = 'a'.repeat(64);
+    const cleanup = parseAppCliArgs(['retention', 'cleanup', '--command-id', explicit, '--preview-digest', digest]);
     expect(cleanup.kind).toBe('command');
     if (cleanup.kind !== 'command') throw new Error('unreachable');
     expect(cleanup.commandId).toBe('retention.cleanup');
     expect((cleanup as typeof cleanup & { explicitCommandId?: string }).explicitCommandId).toBe(explicit);
+    expect(cleanup).toMatchObject({ previewDigest: digest });
+    expect(() => parseAppCliArgs(['retention', 'cleanup', '--preview-digest', 'invalid'])).toThrow(AppCliParseError);
     expect(() => parseAppCliArgs(['retention'])).toThrow(AppCliParseError);
     expect(() => parseAppCliArgs(['retention', 'purge'])).toThrow(AppCliParseError);
   });

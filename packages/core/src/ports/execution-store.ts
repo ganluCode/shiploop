@@ -221,7 +221,7 @@ export interface ExecutionBatchRecord {
   readonly updatedAtUtcMs: number;
   readonly phaseId: string;
   readonly featureId: string;
-  /** 授权范围快照（JSON 对象；featureIds 恰含一个成员由 DDL CHECK 强制）。 */
+  /** Immutable authorized Feature membership; featureId is the legacy anchor. */
   readonly scopeSnapshot: Readonly<Record<string, unknown>>;
   /** 输入配置依据（脱敏身份级 JSON 对象；不可变）。 */
   readonly configSnapshot: Readonly<Record<string, unknown>>;
@@ -237,6 +237,12 @@ export interface ExecutionBatchRecord {
   readonly reason: string | null;
   /** P03-9 / F-001：持久暂停意图时刻；NULL 表示未请求（不因 Attempt 收尾清除）。 */
   readonly pauseRequestedAtUtcMs: number | null;
+}
+
+/** Compatibility anchor is not membership authority for a Phase Batch. */
+export function executionBatchIncludesFeature(batch: ExecutionBatchRecord, featureId: string): boolean {
+  const members = batch.scopeSnapshot['executionFeatureIds'] ?? batch.scopeSnapshot['featureIds'];
+  return Array.isArray(members) && members.includes(featureId);
 }
 
 /** 执行 Run 记录（迁移 v9 runs 行的应用侧形态）。 */
@@ -262,6 +268,8 @@ export interface RunRecord {
   readonly reason: string | null;
   readonly startedAtUtcMs: number | null;
   readonly endedAtUtcMs: number | null;
+  readonly activeTimeMs?: number;
+  readonly activeSinceUtcMs?: number | null;
   /** P03-9 / F-001：持久暂停意图时刻；NULL 表示未请求（不因 Attempt 收尾清除）。 */
   readonly pauseRequestedAtUtcMs: number | null;
 }
@@ -767,6 +775,7 @@ export function validateExecutionRunInsertInput(
     ['runTimeLimitMs', 1],
   ] as const) {
     const raw = (object as Record<string, unknown>)[field];
+    if (field !== 'dispatchOrdinal' && raw === Infinity) continue;
     if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < min) {
       throw validationError(context, field, `必须是 ≥${min} 的安全整数`, raw);
     }

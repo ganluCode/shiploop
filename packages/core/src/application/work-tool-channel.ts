@@ -12,6 +12,8 @@ import { buildWorkAccessManifest, validateWorkAccessConfiguration } from '../por
 import type { WorkAccessBinding, WorkAccessContext, WorkAccessOperation } from '../ports/work-access.js';
 import type { AtomicCommandStore, CommandTransaction } from '../ports/atomic-commands.js';
 import type { AttemptStore } from '../ports/attempt-store.js';
+import { isPlanningAttemptSnapshot } from '../ports/attempt-store.js';
+import { validatePlanningInputSnapshot } from '../ports/planning-input-prepare.js';
 import type { TaskDagStore } from '../ports/task-dag.js';
 import type { ArtifactVerifier } from './artifact-verify.js';
 import type { ArtifactPublishResult, ArtifactPublisher } from './artifact-publish.js';
@@ -284,8 +286,28 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
         let parsed: unknown;
         try { parsed = JSON.parse(text) as unknown; } catch { rejection = 'candidate_json_invalid'; }
         if (rejection === null) {
+          const attempt = deps.attempts.getAttempt(context.projectId, context.identity.attemptId);
+          const frozen = attempt.inputSnapshot;
+          if (!isPlanningAttemptSnapshot(frozen)) denied('planning_snapshot_missing');
+          const ref = frozen.group.snapshot;
+          const artifact = await deps.verifier.readVerifiedContent(context.projectId, ref.artifactId);
+          if (artifact.projectId !== context.projectId || artifact.artifactId !== ref.artifactId
+            || artifact.contentHash !== ref.contentHash || artifact.sizeBytes !== ref.sizeBytes) {
+            denied('planning_snapshot_identity_mismatch');
+          }
+          const body = validatePlanningInputSnapshot(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(artifact.content)), operation);
+          if (body.projectId !== snapshot.projectId || body.featureId !== snapshot.featureId
+            || body.runId !== snapshot.runId || body.candidateId !== snapshot.candidateId
+            || body.planningTaskId !== snapshot.planningTaskId || body.request.inputDigest !== snapshot.inputDigest) {
+            denied('planning_snapshot_identity_mismatch');
+          }
+          const catalog = body.verificationCatalog;
+          const validation = { operation, ...(catalog === undefined ? {} : {
+            knownChecks: new Set(catalog.checks.map(check => check.id)),
+            knownModules: new Set(catalog.modules),
+          }) };
           try {
-            let validated = validatePlanningCandidatePayload(parsed, { operation });
+            let validated = validatePlanningCandidatePayload(parsed, validation);
             const managedRefs = deps.atomicStore.transact('work.tools.managedDocuments', tx =>
               tx.getTask(context.projectId, snapshot.planningTaskId).requirementsRefs.filter(ref => tx.getArtifactInputRef(context.projectId, ref.artifactId)
                 .locator.startsWith('managed-documents/contexts/')));
@@ -294,7 +316,7 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
               const sources = new Map(validated.plan.feature.sourceRefs.map(ref => [ref.artifactId, ref]));
               for (const ref of managedRefs) sources.set(ref.artifactId, ref);
               const normalized = { ...payload, plan: { ...payload.plan, feature: { ...payload.plan.feature, sourceRefs: [...sources.values()] } } };
-              validated = validatePlanningCandidatePayload(normalized, { operation });
+              validated = validatePlanningCandidatePayload(normalized, validation);
               text = JSON.stringify(normalized);
             }
             if (validated.projectId !== snapshot.projectId || validated.featureId !== snapshot.featureId

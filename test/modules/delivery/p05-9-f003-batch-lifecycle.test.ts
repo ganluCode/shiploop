@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createSqliteBatchFinalizationCandidateStore } from '../../../packages/core/src/adapters/sqlite/batch-finalization-candidate-store.ts';
 import { openBudgetFixture } from '../../helpers/p03-3/budget-fixture.ts';
 import {
@@ -74,6 +74,150 @@ function store(): BatchFinalizationCandidateStore {
 }
 
 describe('P05-9 F-003 batch delivery lifecycle gates', () => {
+  it('recovers the original candidate under a new command when verified integration evidence is available', async () => {
+    const fixture = await openBudgetFixture();
+    try {
+      const started = await fixture.start();
+      fixture.session.database.prepare("UPDATE execution_batches SET status = 'succeeded' WHERE id = ?").run(started.batchId);
+      const candidates = createSqliteBatchFinalizationCandidateStore(fixture.session);
+      let evidenceReady = false;
+      const service = createBatchLeafFinalizationService({
+        batches: { read: () => ({ ...snapshot('succeeded'), projectId: fixture.projectId, batchId: started.batchId }) },
+        leaves: { read: (_project, id) => evidence(id, id === 'feature-a' ? 'a' : 'b') },
+        candidates,
+        integrate: async () => { throw new Error('must reuse existing integration'); },
+        verify: async () => { throw new Error('must reuse existing checks'); },
+        recoverVerification: async () => evidenceReady
+          ? { status: 'passed', evidenceId: 'check-evidence', evidenceDigest: DIGEST('f') } : null,
+      });
+      const request = { projectId: fixture.projectId, batchId: started.batchId, commandId: 'first-integration' };
+      const prepared = await service.prepare(request);
+      const candidateId = prepared.candidate!.candidateId;
+      candidates.recordIntegrationResult(candidateId, { status: 'succeeded', commitSha: SHA('d'), treeSha: SHA('e'),
+        evidenceId: 'git-evidence', evidenceDigest: DIGEST('e'), workspacePreserved: true });
+      expect(await service.run({ ...request, commandId: 'missing-proof' })).toMatchObject({
+        status: 'awaiting_verification', blockReasons: ['batch_integration_reconciliation_required'],
+      });
+      evidenceReady = true;
+      expect(await service.run({ ...request, commandId: 'recover-proof' })).toMatchObject({
+        status: 'ready_for_phase_approval', candidate: { candidateId, commandId: request.commandId },
+      });
+      expect(await service.run({ ...request, commandId: 'recover-proof' })).toMatchObject({
+        status: 'ready_for_phase_approval', candidate: { candidateId },
+      });
+      expect(fixture.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_candidates').get()).toEqual({ count: 1 });
+    } finally { fixture.close(); }
+  });
+
+  it('rejects a new command while a prior integration outcome is uncertain', async () => {
+    const fixture = await openBudgetFixture();
+    try {
+      const started = await fixture.start();
+      fixture.session.database.prepare("UPDATE runs SET status = 'succeeded' WHERE id = ?").run(started.runId);
+      fixture.session.database.prepare("UPDATE execution_batches SET status = 'succeeded' WHERE id = ?").run(started.batchId);
+      const candidates = createSqliteBatchFinalizationCandidateStore(fixture.session);
+      let integrations = 0;
+      const service = createBatchLeafFinalizationService({
+        batches: { read: () => ({ ...snapshot('succeeded'), projectId: fixture.projectId, batchId: started.batchId }) },
+        leaves: { read: (_project, id) => evidence(id, id === 'feature-a' ? 'a' : 'b') },
+        candidates,
+        integrate: async () => {
+          integrations++;
+          return { status: 'unknown', commitSha: null, treeSha: null, evidenceId: null,
+            evidenceDigest: null, reason: 'host_interrupted', workspacePreserved: true };
+        },
+        verify: async () => { throw new Error('Unknown integration must never be verified'); },
+      });
+      const request = { projectId: fixture.projectId, batchId: started.batchId, commandId: 'first-integration' };
+      expect(await service.run(request)).toMatchObject({ status: 'reconciliation_required' });
+      expect(await service.run(request)).toMatchObject({ status: 'reconciliation_required' });
+      expect(await service.run({ ...request, commandId: 'next-integration' })).toMatchObject({
+        status: 'blocked', blockReasons: ['batch_integration_reconciliation_required'], candidate: null,
+      });
+      expect(integrations).toBe(1);
+    } finally { fixture.close(); }
+  });
+
+  it('reconciles an interrupted integration on the original candidate with a fresh command', async () => {
+    const fixture = await openBudgetFixture();
+    try {
+      const started = await fixture.start();
+      fixture.session.database.prepare("UPDATE runs SET status='succeeded' WHERE id=?").run(started.runId);
+      fixture.session.database.prepare("UPDATE execution_batches SET status='succeeded' WHERE id=?").run(started.batchId);
+      const candidates = createSqliteBatchFinalizationCandidateStore(fixture.session);
+      const recovered = { status: 'succeeded' as const, commitSha: SHA('d'), treeSha: SHA('e'),
+        evidenceId: 'recovered-git-evidence', evidenceDigest: DIGEST('e'), workspacePreserved: true };
+      const recoverIntegration = vi.fn(async () => recovered);
+      const verify = vi.fn(async () => ({ status: 'passed' as const, evidenceId: 'check-evidence', evidenceDigest: DIGEST('f') }));
+      const integrate = vi.fn(async () => { throw new Error('host interrupted'); });
+      const service = createBatchLeafFinalizationService({
+        batches: { read: () => ({ ...snapshot('succeeded'), projectId: fixture.projectId, batchId: started.batchId }) },
+        leaves: { read: (_project, id) => evidence(id, id === 'feature-a' ? 'a' : 'b') },
+        candidates, integrate, verify, recoverIntegration,
+      });
+      const request = { projectId: fixture.projectId, batchId: started.batchId, commandId: 'interrupted-integration' };
+      const first = await service.run(request);
+      expect(first.status).toBe('reconciliation_required');
+      expect(await service.run(request)).toMatchObject({ status: 'reconciliation_required' });
+      expect(recoverIntegration).not.toHaveBeenCalled();
+      expect(await service.run({ ...request, commandId: 'recover-integration' })).toMatchObject({
+        status: 'ready_for_phase_approval', candidate: { candidateId: first.candidate!.candidateId, integration: recovered },
+      });
+      expect(integrate).toHaveBeenCalledOnce();
+      expect(verify).toHaveBeenCalledOnce();
+      expect(recoverIntegration).toHaveBeenCalledOnce();
+      expect(fixture.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_candidates').get()).toEqual({ count: 1 });
+    } finally { fixture.close(); }
+  });
+
+  it('projects recorded verification on replay without repeating integration or checks', async () => {
+    const candidates = store();
+    const recovered = { status: 'passed' as const, evidenceId: 'check-evidence', evidenceDigest: DIGEST('f') };
+    const request = { projectId: 'project-1', batchId: 'batch-1', commandId: 'command-1' };
+    const service = createBatchLeafFinalizationService({
+      batches: { read: () => snapshot('succeeded') },
+      leaves: { read: (_project, id) => evidence(id, id === 'feature-a' ? 'a' : 'b') },
+      candidates,
+      recoverVerification: async () => recovered,
+    });
+    const prepared = await service.prepare(request);
+    candidates.recordIntegrationResult(prepared.candidate!.candidateId, { status: 'succeeded',
+      commitSha: SHA('d'), treeSha: SHA('e'), evidenceId: 'git-evidence', evidenceDigest: DIGEST('e'), workspacePreserved: true });
+    const result = await service.run(request);
+    expect(result).toMatchObject({ status: 'ready_for_phase_approval', candidate: { verification: recovered } });
+    expect(await service.run(request)).toEqual(result);
+  });
+
+  it('revalidates unchanged inputs under a new command while preserving the failed candidate and replay', async () => {
+    const fixture = await openBudgetFixture();
+    try {
+      const started = await fixture.start();
+      fixture.session.database.prepare("UPDATE runs SET status = 'succeeded' WHERE id = ?").run(started.runId);
+      fixture.session.database.prepare("UPDATE execution_batches SET status = 'succeeded' WHERE id = ?").run(started.batchId);
+      const stored = createSqliteBatchFinalizationCandidateStore(fixture.session);
+      let checks = 0;
+      const service = createBatchLeafFinalizationService({
+        batches: { read: () => ({ ...snapshot('succeeded'), projectId: fixture.projectId, batchId: started.batchId }) },
+        leaves: { read: (_project, id) => evidence(id, id === 'feature-a' ? 'a' : 'b') },
+        candidates: stored,
+        integrate: async () => ({ status: 'succeeded', commitSha: SHA('d'), treeSha: SHA('e'),
+          evidenceId: 'integration', evidenceDigest: DIGEST('e'), workspacePreserved: true }),
+        verify: async () => ({ status: ++checks === 1 ? 'failed' : 'passed', evidenceId: `check-${checks}`,
+          evidenceDigest: DIGEST('f'), reason: checks === 1 ? 'verification_failed' : null }),
+      });
+      const request = { projectId: fixture.projectId, batchId: started.batchId, commandId: 'first-validation' };
+      const failed = await service.run(request);
+      expect(failed.status).toBe('blocked');
+      const retry = await service.run({ ...request, commandId: 'explicit-revalidation' });
+      expect(retry.status).toBe('ready_for_phase_approval');
+      expect(retry.candidate?.candidateId).not.toBe(failed.candidate?.candidateId);
+      expect(retry.candidate?.inputDigest).toBe(failed.candidate?.inputDigest);
+      expect(await service.run(request)).toMatchObject({ status: failed.status, candidate: failed.candidate });
+      expect(await service.run({ ...request, commandId: 'explicit-revalidation' })).toEqual(retry);
+      expect(checks).toBe(2);
+      expect(fixture.session.database.prepare('SELECT COUNT(*) AS count FROM phase_delivery_candidates').get()).toEqual({ count: 2 });
+    } finally { fixture.close(); }
+  });
   it.each(['queued', 'running'] as const)('[case:delivery-candidate-requires-terminal-batch] does not create a Phase candidate for a %s Batch', async status => {
     const persistence = store();
     const service = createBatchLeafFinalizationService({

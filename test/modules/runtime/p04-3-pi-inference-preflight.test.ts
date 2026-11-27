@@ -85,7 +85,12 @@ it('[case:pi-exact-auth-binding] cannot use another auth source, endpoint or mod
 
 it.each(['disabled', 'failed', 'passed'] as const)(
   '[case:core-before-claim-%s] audits admission before Task claim, work preparation or budget use', async mode => {
-    const binding = await openBindingFixture({ strategy });
+    const binding = await openBindingFixture({ strategy, verificationPolicy: {
+      checkDefinitions: [{ checkKey: 'local', scope: 'task', kind: 'command',
+        argv: [process.execPath, '-e', 'process.exit(0)'], cwdRef: null, environmentRef: null,
+        timeout: 5000, required: true, requirementRefs: [] }],
+      fullFallback: { checkRefs: ['local'] }, featureChecks: ['local'],
+    } });
     const start = vi.fn(async () => { throw new Error('Test Runner intentionally unavailable'); });
     const seen = vi.fn(async () => true);
     const probe = vi.fn(async () => {

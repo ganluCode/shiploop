@@ -32,6 +32,8 @@ export interface WorkRecoveryReconciliationSnapshot {
   readonly runStatus: string;
   /** Only permits an explicit retry with a new Session after independent failed-settlement verification. */
   readonly failedRuntimeRetryEligible?: boolean;
+  /** Current pending Task after a non-code verifier failure; old checks cannot be reused. */
+  readonly failedVerificationRetryEligible?: boolean;
   /** Adapter snapshot seal across asynchronous inspection/publication. */
   readonly recoveryFingerprint?: string;
   readonly verificationGaps?: readonly string[];
@@ -138,6 +140,8 @@ export interface WorkRecoveryReconciliationEvidence {
   readonly gitOperations: readonly WorkRecoveryGitOperationFacts[];
   readonly taskPassed: false;
   readonly newAttemptCreated: false;
+  /** Old verification is retained as history; changed code requires a new check. */
+  readonly verificationRequiresRecheck?: boolean;
   /** Manual operator actions are durable with the diagnosis when recovery is unsafe. */
   readonly manualNextSteps: readonly string[];
   readonly observedAtUtcMs: number;

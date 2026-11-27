@@ -32,6 +32,13 @@ export function integrationRepairCandidatePaths(before: WorkspaceInspection, aft
   return changed;
 }
 
+/** A new authorization freezes current refs and scoped partial edits; HEAD, index and protected bytes stay fixed. */
+export function assertIntegrationRepairRetryWorkspace(before: WorkspaceInspection, after: WorkspaceInspection, writablePaths: readonly string[] = []): void {
+  const changed = integrationRepairCandidatePaths({ ...before, refsDigest: after.refsDigest }, after, writablePaths);
+  if (before.codeDigest !== after.codeDigest && changed.length === 0 || before.statusPorcelainBase64 !== after.statusPorcelainBase64)
+    fail('repair_workspace_changed');
+}
+
 /** Concrete trusted authority for the existing Host driver. No LLM-facing metadata API. */
 export function createIntegrationRepairRuntimeAuthority(options: {
   atomic: AtomicCommandStore; claim: IntegrationRepairAttemptClaim;

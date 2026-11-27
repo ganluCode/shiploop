@@ -1,5 +1,13 @@
 # 项目 YAML 配置与备用模型
 
+## 显式外部输入
+
+项目配置可在 `policies.verification.inputPrerequisitesByTask` 中按 Task ID 声明外部交付的文件路径，例如 `{ "task-id": ["src/views/Workbench.tsx"] }`。路径相对受管工作区，只接受普通文件，不跟随符号链接。声明参与本 Feature 的检查政策摘要，变更后需走正常计划审批。
+
+上游 Task 提供的文件应同时声明 Task DAG 依赖。预检在上游通过后检查文件，实际启动 Task 前会再检查。由当前 Task 创建的文件或测试应写入验收要求。View 或接口的功能完整性由确认过的验收检查验证。
+
+只声明开工前必须由外部交付的输入；当前 Task 或前置 Task 将要新建的代码和测试不是外部前置输入。不要把全部测试目标填进这里。缺失时在 Runtime 启动前暂停，保留 Task/历史和预算事实；补齐后通过正式 resume 重新检查。文件存在仅代表输入就绪，不代表 View 已验收。
+
 界面/回复语言 `locale` 仅属全局配置，支持 `en-US`（默认）和 `zh-CN`。不要加入项目 shiploop.yaml；通过 `--scope global` 提交。更新是整个 payload 替换，必须保留现有模型、政策和其他字段。
 
 ## 用户要求创建配置时
@@ -56,11 +64,11 @@ fallbacks 是同一 Task 获批策略中的有序备用链。无备用列表时�
 
 每次切换仍需 Core 核验旧执行已停止、必要录制完整、工作区可复用、授权有效和预算充足，才创建新 Attempt。工具错误、测试失败、协议/配置问题不通过换模型掩盖。全部备用不可用或停止不确定时停止。不能承诺同一 Session 跨模型恢复。
 
-每个新 Task 从其冻结的首选模型重新开始，不把前一个 Task 的备用模型变成全局默认。当前生产入口没有持久接入厂商重置时间，不猜测冷却时间，也不发送 hi 探测。
+每个新 Task 在认领前读取最新有效默认模型，认领后固定本次模型及备用链，不把前一个 Task 的备用模型变成全局默认。当前生产入口没有持久接入厂商重置时间，不猜测冷却时间，也不发送 hi 探测。
 
 ## 生效范围
 
-修改文件/数据库只更新默认配置；当前 Task、已批准的 Task、已有 Attempt/Batch 快照不被自动改写。已有未执行 Task 要改模型或备用链，使用 task strategy-preview / task strategy-reapply 的显式预览、CAS 和确认流程；可能需要重新批准，不绕过门禁。
+配置文件经 config apply/config watch 同步后，下一 Task 按最新 modelMap 选择模型和备用链；正在执行的 Task 保持认领时的模型。更新默认模型不需要取消 Batch、重新规划或重新批准业务计划。历史 Task/Batch 副本保留用于审计，实际执行以 Attempt 固定输入和 selectedStrategy 为准。显式 task_edit/user_override 覆盖仍优先；需要取消覆盖时，对无执行历史且无活动授权的 pending Task 使用 task strategy-preview / task strategy-reapply。不要直接修改生产 SQLite。
 
 这里的 shiploop.yaml 是项目策略，不是私有 pi/runtime.json 能力清单或 pi/auth.json 凭据库。能力清单仍需重启 Host；普通策略保存不需重启。
 

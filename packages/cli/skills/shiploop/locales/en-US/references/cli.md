@@ -56,6 +56,9 @@ execution recordings|recording-body|result-diagnostics
 execution pause|cancel|resume|retry-final|control|batch-control|recovery
 receipt get <command-id>
 events observe
+debug on [--project <id>]
+debug off|status
+debug logs [--batch <id> | --run <id>] [--after <cursor>] [--limit <n>] [--follow]
 ```
 
 Execution normally requires frozen scope, budget input, previewDigest, --confirm and commandId. accepted is not completion; query receipt then Run/Attempt/diagnostics.

@@ -26,7 +26,8 @@
  */
 import { randomUUID, createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
 import type { CommandReceipt } from '../../../packages/core/src/ports/commands.ts';
 import { createSqliteArtifactStore } from '../../../packages/core/src/adapters/sqlite/artifact-store.ts';
 import { createArtifactFileStore } from '../../../packages/core/src/adapters/fs/artifact-files.ts';
@@ -35,6 +36,8 @@ import { createArtifactVerifier } from '../../../packages/core/src/application/a
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createSqliteRunDispatchSettlement } from '../../../packages/core/src/adapters/sqlite/dispatch-settlement.ts';
 import { createWorkWorkspaceAuthority } from '../../../packages/core/src/adapters/fs/work-workspace.ts';
+import { startHost } from '../../../packages/host/src/index.ts';
+import { runAppCli } from '../../../packages/cli/src/app-execute.ts';
 import {
   F007_NOW_BASE,
   F007_STANDARD_STEPS,
@@ -73,6 +76,28 @@ function attemptCount(f: F007Fixture): number {
   return Number((f.query('SELECT COUNT(*) AS n FROM attempts WHERE task_id = ?', f.planningTaskId) as { n: number }).n);
 }
 
+function seedPlanningHistory(f: F007Fixture, count = 80, artifactCount = 100_000): void {
+  f.session.transactWrite('f010.fixture.seed-history', () => {
+    const db = f.session.database;
+    db.prepare(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<?)
+      INSERT INTO runs (id, created_at, project_id, updated_at, batch_id, feature_id, purpose, input_snapshot,
+        config_snapshot, status, scope_digest, work_key, dispatch_ordinal, max_attempts_per_run, run_time_limit_ms, ended_at)
+      SELECT 'historical-run-' || n, created_at, project_id, updated_at, batch_id, feature_id, purpose, input_snapshot,
+        config_snapshot, 'cancelled', scope_digest, work_key, n+100, max_attempts_per_run, run_time_limit_ms, updated_at
+      FROM runs CROSS JOIN history WHERE id=?`).run(count, f.planningRunId);
+    db.prepare(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<?)
+      INSERT INTO planning_contexts (id,created_at,project_id,updated_at,phase_id,feature_id,run_id,planning_task_id,
+        candidate_id,input_digest,target_revision,status)
+      SELECT 'historical-context-' || n,created_at,project_id,updated_at,phase_id,feature_id,'historical-run-' || n,
+        planning_task_id,'historical-candidate-' || n,input_digest,target_revision,'cancelled'
+      FROM planning_contexts CROSS JOIN history WHERE run_id=?`).run(count, f.planningRunId);
+    db.prepare(`WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<?)
+      INSERT INTO artifacts (id,created_at,project_id,updated_at,kind,media_type,expected_hash,storage_locator)
+      SELECT 'historical-artifact-' || n,1,?,1,'planning-candidate','application/json',?,
+        'planning/candidates/old/old/' || n || '.json' FROM history`).run(artifactCount, f.projectId, 'a'.repeat(64));
+  });
+}
+
 /** 重绑受管工作区现场行到当前 planning Attempt（模拟真实执行期占用归属；
  * 基线列不可 UPDATE，测试直接按 seed 同构重建行）。 */
 function rebindManagedWorkspace(f: F007Fixture, attempt: PlanningAttemptRow): void {
@@ -95,6 +120,13 @@ function rebindManagedWorkspace(f: F007Fixture, attempt: PlanningAttemptRow): vo
       binding.repo_identity, prior.canonical_path, prior.git_common_dir ?? binding.git_common_dir,
       prior.branch, prior.base_commit, prior.code_digest,
       randomUUID(), attempt.owner_id, attempt.host_instance_id, attempt.execution_version, f.planningRunId, attempt.id);
+    if (attempt.status === 'preparing') {
+      // Legacy pre-launch claims used the managed worktree, including its lease key.
+      const workspaceKey = `workspace:${createHash('sha256')
+        .update(JSON.stringify([binding.repo_identity, prior.canonical_path])).digest('hex')}`;
+      f.session.database.prepare("UPDATE workspace_leases SET resource_key=? WHERE owner_id=? AND resource_kind='workspace'")
+        .run(workspaceKey, attempt.id);
+    }
   });
 }
 
@@ -171,6 +203,87 @@ function planningEvents(f: F007Fixture, phase: string): { payload: string }[] {
 }
 
 describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
+  it('reaches Host ready with a large planning history', async () => {
+    const f = await openF007ControlFixture({ prefix: 'shiploop-planning-ready-', deferInitialDispatch: true });
+    fixtures.push(f);
+    const benchmark = process.env.SHIPLOOP_BENCHMARK_PLANNING_RECOVERY === '1';
+    seedPlanningHistory(f, 49, benchmark ? 500_000 : 100_000);
+    f.session.transactWrite('f010.fixture.cancel-before-host-start', () => {
+      f.session.database.prepare("UPDATE runs SET status='cancelled', ended_at=updated_at WHERE id=?").run(f.planningRunId);
+      f.session.database.prepare("UPDATE planning_contexts SET status='cancelled' WHERE run_id=?").run(f.planningRunId);
+    });
+    const queryPlan = f.query(`EXPLAIN QUERY PLAN SELECT id FROM artifacts WHERE project_id=?
+      AND kind='planning-candidate' AND storage_locator>=? AND storage_locator<? ORDER BY id`, f.projectId,
+    'planning/candidates/old/old/', 'planning/candidates/old/old0');
+    expect(queryPlan.detail).toMatch(/artifacts_project_locator_index .*storage_locator>\? AND storage_locator<\?/);
+
+    const start = async (checkCli = false) => {
+      const started = performance.now();
+      const host = await startHost({ dataRoot: f.box.dataRoot,
+        capabilityCatalog: f.box.capabilityCatalog, env: {} });
+      try {
+        expect(host.lifecycleState).toBe('ready');
+        const elapsed = Math.round(performance.now() - started);
+        if (checkCli) {
+          let stdout = '';
+          const commandId = randomUUID();
+          const batchId = String(f.query('SELECT batch_id FROM runs WHERE id=?', f.planningRunId).batch_id);
+          const result = await runAppCli({
+            args: ['execution', 'reverify-integration', 'a'.repeat(64), '--project', f.projectId,
+              '--feature', f.featureId, '--run', f.planningRunId, '--batch', batchId, '--revision', '1',
+              '--expected-head', 'b'.repeat(40), '--command-id', commandId, '--confirm', '--json',
+              '--data-root', f.box.dataRoot],
+            env: {}, io: { stdout: text => { stdout += text; }, stderr: () => {} },
+          });
+          expect(result.exitCode).toBe(1);
+          expect(JSON.parse(stdout)).toMatchObject({ ok: false, command: 'execution.reverify-integration',
+            error: { commandId, details: { reason: 'integration_claim_missing' } } });
+        }
+        return elapsed;
+      } finally {
+        await host.close();
+      }
+    };
+
+    const currentMs = await start(true);
+    if (benchmark) {
+      const warmCurrentMs = await start();
+      // Run the prior startup scan over the same data with all other Host code held constant.
+      const prepare = Database.prototype.prepare;
+      let scans = 0;
+      let candidateQueries = 0;
+      const legacy = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql: string) {
+        if (!sql.includes('pc.status AS context_status') || !sql.includes('FROM planning_contexts pc')) {
+          return prepare.call(this, sql);
+        }
+        const database = this;
+        const rows = prepare.call(database, sql.replace(/WHERE \(pc\.status[\s\S]*?(?=ORDER BY pc\.id)/, '')) as Database.Statement<[]>;
+        return new Proxy(rows, { get(target, key, receiver) {
+          if (key !== 'all') return Reflect.get(target, key, receiver);
+          return () => {
+            const history = target.all() as { project_id: string; run_id: string; candidate_id: string }[];
+            scans++;
+            const prior = prepare.call(database, `SELECT id,content_hash,storage_locator,status FROM artifacts
+              WHERE project_id=? AND kind='planning-candidate' AND storage_locator LIKE ? ESCAPE '\\' ORDER BY id`) as Database.Statement<[string, string]>;
+            for (const row of history) {
+              candidateQueries++;
+              prior.all(row.project_id, `planning/candidates/${row.run_id}/${row.candidate_id}/%`);
+            }
+            return history;
+          };
+        } });
+      });
+      try {
+        const priorMs = await start();
+        expect(scans).toBeGreaterThan(0);
+        expect(candidateQueries).toBeGreaterThanOrEqual(49);
+        console.info(`planning startup to ready (ms): prior=${priorMs} current=${warmCurrentMs} current-first=${currentMs}, legacy candidate queries=${candidateQueries}`);
+      } finally {
+        legacy.mockRestore();
+      }
+    }
+  }, 120_000);
+
   it('[case:planning-window-publication-incomplete-completes-once] 候选文件已发布但登记未完成：核验后补完登记，重复恢复不二次发布', async () => {
     const f = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-wina-', steps: standardSteps });
     fixtures.push(f);
@@ -181,6 +294,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
 
     /* 崩溃窗口 A：制品已发布（Core 受控暂存），登记事务未提交。 */
     const published = await publishCandidateArtifact(f, f.candidateBody());
+    seedPlanningHistory(f);
     expect(f.query('SELECT status FROM planning_contexts WHERE run_id = ?', f.planningRunId)).toMatchObject({ status: 'open' });
 
     /* Host 重启：fence → 规划窗口恢复 → 通用核对；证据不足的 Run 结算保留 interrupted。 */
@@ -201,7 +315,9 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
     expect(again.status).toBe('blocked');
     expect(f.query('SELECT status, candidate_artifact_id FROM planning_contexts WHERE run_id = ?', f.planningRunId))
       .toMatchObject({ status: 'candidate_published', candidate_artifact_id: published.artifactId });
-    expect(Number((f.query('SELECT COUNT(*) AS n FROM artifacts WHERE kind = ?', 'planning-candidate') as { n: number }).n)).toBe(1);
+    expect(Number(f.query('SELECT COUNT(*) AS n FROM artifacts WHERE kind = ? AND storage_locator >= ? AND storage_locator < ?',
+      'planning-candidate', `planning/candidates/${f.planningRunId}/${f.candidateId}/`,
+      `planning/candidates/${f.planningRunId}/${f.candidateId}0`).n)).toBe(1);
     expect(attemptCount(f)).toBe(1);
     expect(f.runtimeStarts()).toBe(startsBefore);
     /* 恢复未完成（blocked）时调度扫描不认领、不启动。 */
@@ -339,7 +455,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
   }, 120_000);
 
   it('[case:planning-explicit-resume-creates-new-attempt] 无可复用完成证据的非终态工作：显式 resume 后按政策创建新 Attempt 并完成规划', async () => {
-    const f = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-resume-', steps: standardSteps, attemptBudget: 2 });
+    const f = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-resume-', steps: standardSteps, attemptBudget: 2, deferInitialDispatch: true });
     fixtures.push(f);
     const startsBefore = f.runtimeStarts();
     let firstAttemptId = '';
@@ -429,7 +545,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
 
   it('[case:planning-resume-rejections] 额度耗尽、输入漂移与候选已发布上下文明确拒绝 resume', async () => {
     /* 额度耗尽：Run 尝试上限 1 已被中断 Attempt 消耗。 */
-    const exhausted = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-quota-', steps: standardSteps });
+    const exhausted = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-quota-', steps: standardSteps, deferInitialDispatch: true });
     fixtures.push(exhausted);
     const quotaCrash = await exhausted.box.openApplication({
       planningExecution: {
@@ -439,7 +555,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
     try {
       await quotaCrash.workExecution.scan();
       rebindManagedWorkspace(exhausted, latestPlanningAttempt(exhausted));
-      expect((await quotaCrash.workExecution.recover())).toEqual({ status: 'complete', reason: null });
+      expect(await quotaCrash.workExecution.recover()).toEqual({ status: 'complete', reason: null });
     } finally {
       await quotaCrash.close();
     }
@@ -452,7 +568,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
     expect(exhausted.runtimeStarts()).toBe(0);
 
     /* 输入漂移：上下文输入摘要与当前规划输入不一致 → resume 后认领被拒。 */
-    const drifted = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-drift-', steps: standardSteps, attemptBudget: 2 });
+    const drifted = await openF007ControlFixture({ prefix: 'shiploop-p051-f010-drift-', steps: standardSteps, attemptBudget: 2, deferInitialDispatch: true });
     fixtures.push(drifted);
     const driftCrash = await drifted.box.openApplication({
       planningExecution: {
@@ -498,7 +614,9 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
     expect(blockedState).toEqual({ status: 'blocked', reason: 'planning_recovery_required' });
     expect(publishedContext.query('SELECT status FROM planning_contexts WHERE run_id = ?', publishedContext.planningRunId))
       .toMatchObject({ status: 'candidate_published' });
-    await expect(submitResume(publishedContext)).rejects.toMatchObject({ details: { reason: 'startup_recovery' } });
+    await expect(submitResume(publishedContext)).resolves.toMatchObject({
+      status: 'rejected', error: { code: 'conflict', details: { reason: 'recovery_unsafe' } },
+    });
     /* 补齐结算证据：新宿主实例重启后恢复补完 Run 终态，resume 因终态被拒绝
      *（不重开 succeeded Run，也不重置预算）。 */
     const sessionIdC = String(publishedContext.query('SELECT id FROM sessions WHERE attempt_id = ?', attemptC.id).id);

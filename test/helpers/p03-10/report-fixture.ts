@@ -61,10 +61,11 @@ export function reportAttempt(f: BudgetFixture, options: {
   id: string; runId: string; taskId?: string; number?: number; status?: AttemptStatus;
   session?: boolean; start?: number; end?: number | null; previousAttemptId?: string; failureEvidenceId?: string;
   parentSessionId?: string | null;
+  snapshotBody?: unknown;
 }) {
   const { id, runId, taskId = 't-1', number = 1, status = 'failed', session = true, start = NOW, end = NOW + 100,
     parentSessionId = null } = options;
-  const snapshot = reportArtifact(f, `${id}-input`);
+  const snapshot = reportArtifact(f, `${id}-input`, undefined, options.snapshotBody);
   const manifest = reportArtifact(f, `${id}-manifest`);
   const prompt = reportArtifact(f, `${id}-prompt`);
   const rework = options.previousAttemptId === undefined ? undefined : {

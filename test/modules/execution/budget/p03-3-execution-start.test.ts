@@ -21,6 +21,7 @@
  *    占用检查不被内存锁绕过。
  */
 import { randomUUID } from 'node:crypto';
+import { validateExecutionPreviewResultWire } from '../../../../packages/host/src/client/app-wire.ts';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCommandService } from '../../../../packages/core/src/application/command-service.ts';
 import type { CommandService } from '../../../../packages/core/src/application/command-service.ts';
@@ -571,6 +572,19 @@ describe('F-008 受信结算后的真实命令重试边界', () => {
 });
 
 describe('F-005 首次明确授权：原子创建 Batch/Run/回执/事件（验收 2/6）', () => {
+  it('only an explicit new authorization requeues cancelled Tasks and preserves passed Tasks', async () => {
+    const s = await setup();
+    s.session.database.prepare("UPDATE tasks SET status = 'passed' WHERE id != 't-2'").run();
+    s.session.database.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = 't-2'").run();
+    const before = s.session.database.prepare('SELECT id,status,revision FROM tasks ORDER BY id').all();
+    const digest = await freshPreviewWithBudget(s, VALID_BUDGET);
+    expect(s.session.database.prepare('SELECT id,status,revision FROM tasks ORDER BY id').all()).toEqual(before);
+    const accepted = acceptedOf(await s.startOnce({ payload: { previewDigest: digest } }));
+    expect(accepted.runId).toBeTruthy();
+    expect(s.session.database.prepare('SELECT id,status FROM tasks ORDER BY id').all()).toEqual([
+      {id:'t-1',status:'passed'}, {id:'t-2',status:'pending'}, {id:'t-3',status:'passed'},
+    ]);
+  });
   it('创建单 Feature Batch + Run：runsCreated=1、真实 Batch/Run ID、runtime_starts=0、queued+可查询原因、初始预算修订行与脱敏事件同事务', async () => {
     const s = await setup();
     const receipt = await s.startOnce();
@@ -1071,6 +1085,7 @@ async function freshPreviewWithBudget(
     throw new Error(`预览失败：${JSON.stringify((receipt as { error?: unknown }).error ?? null).slice(0, 300)}`);
   }
   const digest = (receipt.result as { previewDigest: string | null }).previewDigest;
+  expect(validateExecutionPreviewResultWire(receipt.result)).toEqual(receipt.result);
   if (digest === null) throw new Error('预览未返回 ready 摘要');
   return digest;
 }

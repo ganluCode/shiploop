@@ -191,13 +191,18 @@ function gitDeliveryFor(f: EligibleFinalizationFixture, nowMs: () => number = ()
 
 function completionFor(
   f: EligibleFinalizationFixture,
-  options: { readonly delivery?: ReturnType<typeof gitDeliveryFor>['delivery']; readonly nowMs?: () => number } = {},
+  options: { readonly delivery?: ReturnType<typeof gitDeliveryFor>['delivery']; readonly nowMs?: () => number; readonly phaseBatch?: boolean;
+    readonly confirmDelivery?: (operationId: string) => Promise<void> } = {},
 ) {
   return createFinalizationCompletionService({
-    facts: createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }),
+    facts: { ...createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }), readFacts(input) {
+      const facts = createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }).readFacts(input);
+      return options.phaseBatch ? { ...facts, batch: { ...facts.batch, featureId: 'legacy-anchor' } } : facts;
+    } },
     planner: plannerFor(f),
     atomic: createSqliteAtomicCommandStore(f.box.session, { nowUtcMs: () => NOW }),
     delivery: options.delivery ?? gitDeliveryFor(f).delivery,
+    ...(options.confirmDelivery ? { confirmDelivery: options.confirmDelivery } : {}),
     attempts: createSqliteAttemptAccess(f.box.session),
     readDeliveryConfig: () => ({ message: MESSAGE, gitIdentity: GIT_IDENTITY, deliveryPolicyDigest: DELIVERY_POLICY }),
     nowMs: options.nowMs ?? (() => NOW),
@@ -250,13 +255,37 @@ function removeHook(f: EligibleFinalizationFixture): void {
 }
 
 describe('P03-9 / F-012 finalization completion', () => {
-  it('[case:final-no-change] 无差异时记录 no_change 并 CAS 完成 Feature，不启动 Runtime、不新增提交', async () => {
+  it('preserves a committed operation when delivery confirmation fails, then reuses it', async () => {
+    const f = await prepareEligibleFixture({ taskCount: 1, budget: retryBudget() });
+    try {
+      await bindEvidenceToCurrentSource(f, 'export const project = "delivery-retry";\n');
+      const firstRun = await createFinalizationRun(f);
+      await verifyFinalization(f, firstRun);
+      const before = counts(f);
+      let operationId = '';
+      const failed = await completionFor(f, { async confirmDelivery(id) {
+        operationId = id;
+        throw new Error('remote_confirmation_failed');
+      } }).execute({ projectId: f.box.projectId, runId: firstRun });
+      expect(failed).toMatchObject({ status: 'reconcile_required', runStatus: 'failed', deliveryStatus: 'pending' });
+      expect(operationId).toBeTruthy();
+      expect(counts(f).commits).toBe(before.commits + 1);
+      const retryRun = await createFinalizationRun(f);
+      await verifyFinalization(f, retryRun);
+      const recovered = await completionFor(f, { async confirmDelivery(id) {
+        expect(id).toBe(operationId);
+      } }).execute({ projectId: f.box.projectId, runId: retryRun });
+      expect(recovered).toMatchObject({ runStatus: 'succeeded', deliveryStatus: 'succeeded', commit: { reused: true } });
+      expect(counts(f)).toMatchObject({ commits: before.commits + 1, attempts: before.attempts, runtimeStarts: before.runtimeStarts });
+    } finally { f.box.close(); }
+  }, 120_000);
+  it.each([false, true])('[case:final-no-change] 无差异收尾不启动 Runtime，Phase Batch=%s', async phaseBatch => {
     const f = await prepareEligibleFixture({ taskCount: 1, budget: retryBudget() });
     try {
       const runId = await createFinalizationRun(f);
       await verifyFinalization(f, runId);
       const before = counts(f);
-      const result = await completionFor(f).execute({ projectId: f.box.projectId, runId });
+      const result = await completionFor(f, { phaseBatch }).execute({ projectId: f.box.projectId, runId });
       expect(result, JSON.stringify(result)).toMatchObject({
         status: 'no_change',
         reason: 'delivery_no_change',
@@ -273,6 +302,44 @@ describe('P03-9 / F-012 finalization completion', () => {
       expect(row(f, 'SELECT status FROM runs WHERE id = ?', runId)).toMatchObject({ status: 'succeeded' });
     } finally { f.box.close(); }
   }, 60_000);
+
+  it('finalizes a repository with over 512 tracked files using only the changed write set', async () => {
+    const f = await prepareEligibleFixture({ taskCount: 1, budget: retryBudget() });
+    try {
+      for (let i = 0; i < 520; i++) {
+        writeFileSync(join(f.box.box.repoDirA, `unchanged-${i}.ts`), 'export {};\n');
+      }
+      git(['add', '--all'], f.box.box.repoDirA);
+      git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Existing repository'], f.box.box.repoDirA);
+      await bindEvidenceToCurrentSource(f, 'export const project = "large-repository";\n');
+      const runId = await createFinalizationRun(f);
+      await verifyFinalization(f, runId);
+      const before = counts(f);
+      const result = await completionFor(f).execute({ projectId: f.box.projectId, runId });
+      expect(result, JSON.stringify(result)).toMatchObject({ runStatus: 'succeeded', runtimeStarts: 0, newAttempts: 0 });
+      expect(counts(f)).toMatchObject({ attempts: before.attempts, runtimeStarts: before.runtimeStarts, commits: before.commits + 1 });
+      expect(git(['show', '--format=', '--name-only', 'HEAD'], f.box.box.repoDirA).trim()).toBe('src/a.ts');
+    } finally { f.box.close(); }
+  }, 180_000);
+
+  it('reconciles a lost no-change receipt without creating a commit or starting Runtime', async () => {
+    const f = await prepareEligibleFixture({ taskCount: 1, budget: retryBudget() });
+    try {
+      const firstRun = await createFinalizationRun(f);
+      await verifyFinalization(f, firstRun);
+      const before = counts(f);
+      f.box.session.database.exec(`CREATE TRIGGER receipt_fault BEFORE UPDATE ON git_operations
+        WHEN NEW.status <> 'pending' BEGIN SELECT RAISE(ABORT, 'injected receipt fault'); END`);
+      expect(await completionFor(f).execute({ projectId: f.box.projectId, runId: firstRun }))
+        .toMatchObject({ status: 'reconcile_required' });
+      f.box.session.database.exec('DROP TRIGGER receipt_fault');
+      const retryRun = await createFinalizationRun(f);
+      await verifyFinalization(f, retryRun);
+      expect(await completionFor(f).execute({ projectId: f.box.projectId, runId: retryRun }))
+        .toMatchObject({ runStatus: 'succeeded', runtimeStarts: 0, newAttempts: 0, commit: { reused: true, status: 'no_change' } });
+      expect(counts(f)).toMatchObject({ attempts: before.attempts, runtimeStarts: before.runtimeStarts, commits: before.commits });
+    } finally { f.box.close(); }
+  }, 90_000);
 
   it('审批缺失保持等待；批准命令只更新审批，显式 resume 后才提交并完成', async () => {
     const f = await prepareEligibleFixture({ taskCount: 1, budget: retryBudget(), approvalStatus: 'pending' });
@@ -326,16 +393,22 @@ describe('P03-9 / F-012 finalization completion', () => {
       expect(counts(f)).toMatchObject({ runs: before.runs, attempts: before.attempts, runtimeStarts: before.runtimeStarts, commits: before.commits });
       expect(existsSync(f.box.box.repoDirA)).toBe(true);
 
-      removeHook(f);
       const secondRun = await createFinalizationRun(f);
       await verifyFinalization(f, secondRun);
-      const retried = await completionFor(f).execute({ projectId: f.box.projectId, runId: secondRun });
+      const failedAgain = await completionFor(f).execute({ projectId: f.box.projectId, runId: secondRun });
+      expect(failedAgain).toMatchObject({ status: 'commit_failed', runStatus: 'failed', runtimeStarts: 0, newAttempts: 0 });
+      expect(counts(f)).toMatchObject({ attempts: before.attempts, runtimeStarts: before.runtimeStarts, commits: before.commits });
+
+      removeHook(f);
+      const thirdRun = await createFinalizationRun(f);
+      await verifyFinalization(f, thirdRun);
+      const retried = await completionFor(f).execute({ projectId: f.box.projectId, runId: thirdRun });
       expect(retried, JSON.stringify(retried)).toMatchObject({
         status: 'completed', runStatus: 'succeeded', featureStatus: 'completed', deliveryStatus: 'succeeded',
         runtimeStarts: 0, newAttempts: 0,
       });
       expect(tableRows<{ status: string }>(f, "SELECT status FROM git_operations WHERE operation_type = 'feature_final_commit' ORDER BY rowid"))
-        .toEqual([{ status: 'failed' }, { status: 'succeeded' }]);
+        .toEqual([{ status: 'failed' }, { status: 'failed' }, { status: 'succeeded' }]);
       expect(counts(f).commits).toBe(before.commits + 1);
       expect(counts(f).attempts).toBe(before.attempts);
     } finally { f.box.close(); }

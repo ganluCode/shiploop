@@ -22,6 +22,8 @@ import { StorageError } from '../ports/errors.js';
 import type { MaintenanceWriteGate } from '../ports/data-maintenance.js';
 import type { NotificationDeliveryService } from './notification-delivery.js';
 import type { NotificationProjectionService } from './notification-projection.js';
+import type { NotificationHealth } from '../ports/notification-health.js';
+import { debugEvent } from './execution-debug.js';
 
 /** 可注入定时器（与 work-scheduler 同一纪律；测试手动驱动）。 */
 export interface NotificationRuntimeTimers {
@@ -52,7 +54,7 @@ export interface NotificationRuntimeError {
   readonly reason: string;
 }
 
-export interface NotificationRuntimeStateView {
+export interface NotificationRuntimeStateView extends NotificationHealth {
   readonly started: boolean;
   readonly quiescing: boolean;
   readonly roundInFlight: boolean;
@@ -62,6 +64,7 @@ export interface NotificationRuntimeStateView {
 }
 
 export interface NotificationRuntimeOptions {
+  readonly nowUtcMs?: () => number;
   readonly projection: NotificationProjectionService;
   readonly delivery: NotificationDeliveryService;
   /** 维护占用预检查（可选；写事务内的权威门控在存储适配器）。 */
@@ -135,6 +138,14 @@ export function createNotificationRuntime(options: NotificationRuntimeOptions): 
   let roundsExecuted = 0;
   let lastSkipReason: NotificationRuntimeSkipReason | null = null;
   let lastError: NotificationRuntimeError | null = null;
+  let consecutiveFailures = 0;
+  let lastFailureStage: NotificationHealth['lastFailureStage'] = null;
+  let blockedSequence: number | null = null;
+  let lastScannedSequence: number | null = null;
+  let lastSuccessfulRoundAtUtcMs: number | null = null;
+  let lastRoundAtUtcMs: number | null = null;
+  let lastMoreEventsAvailable = false;
+  const now = options.nowUtcMs ?? Date.now;
   let timerHandle: unknown = null;
   let roundInFlight: Promise<NotificationRuntimeRoundResult> | undefined;
 
@@ -160,7 +171,7 @@ export function createNotificationRuntime(options: NotificationRuntimeOptions): 
       lastError = {
         kind: error.kind,
         operation: error.operation,
-        reason: typeof reason === 'string' ? reason : 'notification_storage_rejected',
+        reason: typeof reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(reason) ? reason : 'notification_storage_rejected',
       };
       return;
     }
@@ -172,21 +183,50 @@ export function createNotificationRuntime(options: NotificationRuntimeOptions): 
     let deliveriesCreated = 0;
     let deliveriesClaimed = 0;
     let moreEventsAvailable = false;
+    let failureStage: NotificationHealth['lastFailureStage'] = null;
+    let failureSequence: number | null = null;
     const completion = (async () => {
       try {
         const projected = options.projection.runProjectionRound();
         eventsScanned = projected.eventsScanned;
         deliveriesCreated = projected.deliveriesCreated;
         moreEventsAvailable = projected.moreAvailable;
+        lastScannedSequence = projected.lastScannedSequence;
       } catch (error) {
         // 投影失败不阻断发送阶段，也不抛出到生命周期；结构化留痕。
         recordRoundError(error);
+        failureStage = 'projection';
+        const sequence = error instanceof StorageError ? error.details?.sequence : undefined;
+        if (Number.isSafeInteger(sequence) && Number(sequence) > 0) failureSequence = Number(sequence);
       }
       try {
         const worked = await options.delivery.runOnce({ owner, channelId: 'local-results' });
         deliveriesClaimed = worked.claimedCount;
+        const failed = worked.results.find(result => result.status !== 'delivered');
+        if (failureStage === null && failed) {
+          const reason = failed.failureReason;
+          lastError = { kind: 'delivery', operation: 'NotificationRuntime.delivery',
+            reason: typeof reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(reason) ? reason : 'delivery_unconfirmed' };
+          failureStage = 'delivery';
+        }
       } catch (error) {
-        recordRoundError(error);
+        if (failureStage === null) { recordRoundError(error); failureStage = 'delivery'; }
+      }
+      lastRoundAtUtcMs = now();
+      lastMoreEventsAvailable = moreEventsAvailable;
+      if (failureStage === null && lastFailureStage === 'delivery' && deliveriesClaimed === 0) {
+        return Object.freeze({ skipped: false, skipReason: null, eventsScanned, deliveriesCreated, deliveriesClaimed, moreEventsAvailable });
+      }
+      lastFailureStage = failureStage;
+      blockedSequence = failureSequence;
+      if (failureStage === null) {
+        consecutiveFailures = 0;
+        lastError = null;
+        lastSuccessfulRoundAtUtcMs = lastRoundAtUtcMs;
+      } else {
+        consecutiveFailures += 1;
+        debugEvent('notification.health.degraded', { stage: failureStage, blockedSequence,
+          consecutiveFailures, lastScannedSequence, reason: lastError?.reason });
       }
       return Object.freeze({
         skipped: false, skipReason: null, eventsScanned, deliveriesCreated, deliveriesClaimed, moreEventsAvailable,
@@ -265,6 +305,9 @@ export function createNotificationRuntime(options: NotificationRuntimeOptions): 
     state(): NotificationRuntimeStateView {
       return Object.freeze({
         started, quiescing, roundInFlight: roundInFlight !== undefined, roundsExecuted, lastSkipReason, lastError,
+        health: consecutiveFailures > 0 ? 'degraded' : lastSuccessfulRoundAtUtcMs === null ? 'idle' : 'healthy',
+        consecutiveFailures, lastFailureStage, blockedSequence, lastScannedSequence,
+        lastSuccessfulRoundAtUtcMs, lastRoundAtUtcMs, moreEventsAvailable: lastMoreEventsAvailable,
       });
     },
   });

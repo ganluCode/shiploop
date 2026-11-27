@@ -225,7 +225,7 @@ async function expectBaselineIntact(
 ): Promise<void> {
   expect(await app.projectService.getProject(projectId)).toEqual(project);
   const globalSettings = await app.configurationService.getCurrentSettings({ kind: 'global' });
-  expect(globalSettings.payload).toEqual(fixture.businessInput.globalSettings);
+  expect(globalSettings.payload).toEqual({ ...fixture.businessInput.globalSettings, locale: 'en-US' });
   const projectSettings = await app.configurationService.getCurrentSettings({
     kind: 'project',
     projectId,

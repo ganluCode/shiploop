@@ -154,7 +154,7 @@ export function createSqliteRuntimeFallbackSwitchService(session: SqliteStorageS
           eventType: ATTEMPT_UPDATED_EVENT_TYPE, aggregateType: 'task', aggregateId: task.id,
           aggregateRevision: counters.revision, payload: { updated: true, fallback: {
             runId: valid.runId, category: metadata.triggerCategory,
-            fromModel: `${(old.inputSnapshot.runtimeFallback?.strategy ?? task.executionConfig).provider}/${(old.inputSnapshot.runtimeFallback?.strategy ?? task.executionConfig).model}`,
+            fromModel: `${(old.inputSnapshot.runtimeFallback?.strategy ?? ('selectedStrategy' in old.inputSnapshot ? old.inputSnapshot.selectedStrategy : undefined) ?? task.executionConfig).provider}/${(old.inputSnapshot.runtimeFallback?.strategy ?? ('selectedStrategy' in old.inputSnapshot ? old.inputSnapshot.selectedStrategy : undefined) ?? task.executionConfig).model}`,
             provider: metadata.strategy.provider, model: metadata.strategy.model,
           } } });
         const attempt = attempts.getAttempt(valid.projectId, nextAttemptId);

@@ -17,6 +17,7 @@ import type { ProjectProfileDetectionService, PreparedProfileDetection } from '.
 import { submitFeaturePhaseMove } from './feature-phase.js';
 import { submitFeatureDagUpdate } from './feature-dag-update.js';
 import { createHash, randomBytes } from 'node:crypto';
+import { debugEvent } from './execution-debug.js';
 import { createFeatureDeliveryCommandHandler, type FeatureDeliveryDependencies } from './feature-delivery-commands.js';
 import {
   assertTrustedPrincipal,
@@ -272,6 +273,7 @@ export interface CommandServiceOptions {
    * computeWorkspaceDiscardRequestDigest），命令层重放预检同源比对。
    */
   readonly workspaceDiscard?: WorkspaceDiscardService;
+  readonly workspaceCleanup?: (input:{projectId:string;featureId:string;workspaceId:string;expectedWorkspaceRevision:number})=>Promise<Readonly<Record<string,unknown>>>;
   /**
    * P07-3 / F-009：项目删除只读预览服务（不传则 project.delete.preview
    * unsupported，不冒充能力）。预览事务外只读清点，事务内仅持久化 completed
@@ -794,7 +796,38 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
       try {
         const envelope = validateCommandEnvelope(input);
         operation = envelope.operation;
+        debugEvent('entry.command', { operation, commandId: envelope.commandId, ...envelope.scope,
+          result: envelope.payload });
         authorizeCommand(principal, envelope);
+        if(envelope.operation==='workspace.cleanup'){
+          const payload=envelope.payload as {featureId:string;workspaceId:string;expectedWorkspaceRevision:number};
+          const digest=createHash('sha256').update(JSON.stringify([envelope.operation,envelope.scope.projectId,
+            payload.featureId,payload.workspaceId,payload.expectedWorkspaceRevision])).digest('hex');
+          const key=`${principal.principalId}:${envelope.commandId}`;
+          const pending=integrationCommands.get(key);
+          if(pending){
+            if(pending.digest!==digest)throw new PublicError('conflict',operation,undefined,{details:{reason:'command_reused'}});
+            return {...await pending.promise,replayed:true};
+          }
+          const work=(async()=>{
+            const prior=store.transact(operation,tx=>replay(principal,tx.findReceipt(principal.principalId,envelope.commandId),digest,operation));
+            if(prior)return prior;
+            checkTiming(envelope,nowUtcMs());maintenanceGate?.assertCanWrite('git');
+            if(!options.workspaceCleanup)throw new PublicError('unsupported',operation);
+            store.transact(operation,tx=>tx.getProject(envelope.scope.projectId));
+            const result=await options.workspaceCleanup({...payload,projectId:envelope.scope.projectId});
+            return store.transact(operation,tx=>{
+              const previous=replay(principal,tx.findReceipt(principal.principalId,envelope.commandId),digest,operation);
+              if(previous)return previous;
+              const receipt=createCompletedReceipt({principalId:principal.principalId,commandId:envelope.commandId,
+                operation:envelope.operation,scope:envelope.scope,requestDigest:digest,issuedAt:envelope.issuedAt,
+                completedAt:new Date(nowUtcMs()).toISOString(),resultRef:createResultRef(randomBytes(32)),result});
+              tx.saveReceipt(receipt);return receipt;
+            });
+          })();
+          integrationCommands.set(key,{digest,promise:work});
+          try{return await work;}finally{integrationCommands.delete(key);}
+        }
         if (envelope.operation === 'git.operation.start' && envelope.payload.resolution !== undefined) {
           const digest = computeCommandRequestDigest(envelope);
           const key = `${principal.principalId}:${envelope.commandId}`;
@@ -1259,6 +1292,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
           executionResumePrepared = await executionResume!.prepareExecutionResume(
             envelope.scope.projectId,
             envelope.payload,
+            envelope.expectedRevision,
           );
         }
         // P03-9 / F-010：retryFinal 先复用 F-009 只读资格/scope，再核验父 Batch
@@ -2025,6 +2059,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         return receipt;
       } catch (error) {
         // A transport retry can finish its Git preflight after the original
+        debugEvent('entry.command.failure', { operation }, 'error', error);
         // request commits. The durable receipt wins over that stale CAS error.
         if (continuationReplay !== undefined) {
           const original = replay(principal, store.findReceipt(principal.principalId, continuationReplay.commandId),

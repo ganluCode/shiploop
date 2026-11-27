@@ -51,7 +51,7 @@ export interface DiskUsageObserver {
 }
 
 /** 受管数据根的一级受管区域（数据库文件按所在根统计，不跟随符号链接）。 */
-export const MANAGED_USAGE_AREAS = ['projects', 'staging', 'backups', 'database'] as const;
+export const MANAGED_USAGE_AREAS = ['projects', 'staging', 'backups', 'database', 'logs', 'cache'] as const;
 export type ManagedUsageArea = (typeof MANAGED_USAGE_AREAS)[number];
 
 /** 单个受管区域的用量观测：observed（完整）/partial（预算内部分）/unknown。 */
@@ -113,8 +113,8 @@ export interface RetentionTriggerAssessment {
 
 /** 可清理量分项：not_configured（政策未配置该维度）/assessed/unknown。 */
 export interface RetentionCleanableComponent {
-  readonly kind: 'backup_rotation' | 'evidence_retention';
-  readonly status: 'not_configured' | 'assessed' | 'unknown';
+  readonly kind: 'backup_rotation' | 'evidence_retention' | 'progress_logs';
+  readonly status: 'not_configured' | 'assessed' | 'partial' | 'unknown';
   readonly reason?: string;
   readonly bytes?: number;
   /** backup_rotation 的候选包数（含备份期限到期与份数超限并集，扣除始终保留的最新一包）。 */
@@ -163,4 +163,5 @@ export interface RetentionEvaluationReport {
     readonly components: readonly RetentionRetainedComponent[];
   };
   readonly managedUsage: ManagedUsageScan;
+  readonly cleanupPreview?: { readonly digest: string; readonly items: number; readonly bytes: number };
 }

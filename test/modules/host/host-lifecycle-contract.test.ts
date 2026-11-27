@@ -227,9 +227,12 @@ describe('F-002 冻结常量与能力声明', () => {
       "execution.budget.revise",
       "planning.start",
       "planning.retire",
+      "planning.migration.preview",
+      "planning.migration.confirm",
       "planning.candidate.decide",
       "workspace.discard",
       "workspace.discard.preview",
+      "workspace.cleanup",
       "project.resource.import",
       "project.resource.enable",
       "project.resource.disable",
@@ -331,7 +334,8 @@ describe('F-002 冻结常量与能力声明', () => {
     // 接线宣告与 Core 支持面交叉核对（不漂移：Core 增删操作必须同步接线与宣告）。
     expect([...CURRENT_HOST_CAPABILITIES.application.commands]).toEqual(
       COMMAND_OPERATIONS.filter(operation => !(FEATURE_DELIVERY_COMMAND_CAPABILITIES as readonly string[]).includes(operation)
-        && operation !== 'execution.batch.finalize' && operation !== 'phase.delivery.approve' && operation !== 'git.operation.start'
+        && operation !== 'execution.batch.finalize' && operation !== 'execution.batch.repair.authorize'
+        && operation !== 'phase.delivery.approve' && operation !== 'git.operation.start'
         // P07-3 / F-014：data.backup.restore 不经 HTTP——实际恢复只在持有目标
         // 数据根 writer 锁的独立维护入口执行，不通过 HTTP 替换 Host 数据库。
         && operation !== 'data.backup.restore'
@@ -1146,7 +1150,7 @@ describe('F-002 契约模块纯度（import 无端口/目录/进程副作用）'
     // 门槛继续只冻结 contract/ 契约面。
     const forbiddenImport = /\bfrom\s+['"]node:(?:fs|fs\/promises|os|net|http|https|dgram|tls|child_process|cluster|worker_threads|readline|path)['"]/;
     const forbiddenSideEffect = /\bimport\s+['"]node:(?:fs|fs\/promises|os|net|http|https|dgram|tls|child_process|cluster|worker_threads)['"]/;
-    const forbiddenPackage = /(?:better-sqlite3|drizzle-orm|@earendil-works\/pi-coding-agent|electron|express|fastify|koa|hono|shiploop-core)/;
+    const forbiddenPackage = /\b(?:from|import)\s*['"](?:better-sqlite3|drizzle-orm|@earendil-works\/pi-coding-agent|electron|express|fastify|koa|hono|shiploop-core)['"]/;
     for (const file of listTsFiles(contractSrcDir)) {
       const source = readFileSync(file, 'utf-8');
       expect(source, file).not.toMatch(forbiddenImport);
@@ -1189,7 +1193,7 @@ describe('F-002 契约模块纯度（import 无端口/目录/进程副作用）'
     for (const file of files) {
       const source = readFileSync(file, 'utf-8');
       // Only the trusted stdio adapter may own MCP child processes.
-      if (file === join(runtimeSrcDir, 'mcp-stdio.ts')) {
+      if (['mcp-stdio.ts', 'production-command-tools.ts', 'production-project-documents.ts'].some(name => file === join(runtimeSrcDir, name))) {
         expect(source).not.toMatch(/\bfrom\s+['"]node:(?:net|https|dgram|tls|cluster|worker_threads|readline)['"]/);
       } else expect(source, file).not.toMatch(forbiddenImport);
       expect(source, file).not.toMatch(forbiddenPackage);
@@ -1197,13 +1201,15 @@ describe('F-002 契约模块纯度（import 无端口/目录/进程副作用）'
       const valueImports = source.replaceAll(/\bimport\s+type\b[^;]*;/g, '');
       expect(valueImports, file).not.toMatch(/(?:\bfrom\s+|\bimport\s*)['"]@earendil-works\/pi-coding-agent['"]/);
       const sdkLoads = [...source.matchAll(/\bimport\s*\(\s*['"]@earendil-works\/pi-coding-agent['"]\s*\)/g)];
-      const sdkBoundary = file === join(runtimeSrcDir, 'pi-adapter.ts') || file === join(runtimeSrcDir, 'pi-authentication.ts');
+      const sdkBoundary = ['pi-adapter.ts', 'pi-authentication.ts', 'production-pi-runner.ts']
+        .some(name => file === join(runtimeSrcDir, name));
       expect(sdkLoads, file).toHaveLength(sdkBoundary ? 1 : 0);
       // argv 只属于显式入口 start.ts；剔除注释后 runtime 模块不得直接读 process.argv。
       const codeOnly = source
         .replaceAll(/\/\*[\s\S]*?\*\//g, '')
         .replaceAll(/^\s*\/\/.*$/gm, '');
-      expect(codeOnly, file).not.toContain('process.argv');
+      if (file !== join(runtimeSrcDir, 'production-pi-runner.ts')) expect(codeOnly, file).not.toContain('process.argv');
+      else expect(codeOnly).toContain('fileURLToPath(import.meta.url)');
     }
     // 显式执行入口（契约 §13.1）只经 runtime 公共面启动。
     const startEntry = readFileSync(join(hostSrcDir, 'start.ts'), 'utf-8');
@@ -1226,7 +1232,7 @@ describe('F-002 契约模块纯度（import 无端口/目录/进程副作用）'
       const source = readFileSync(file, 'utf-8');
       expect(source, file).not.toMatch(forbiddenImport);
       expect(source, file).not.toMatch(forbiddenSideEffect);
-      expect(source, file).not.toMatch(forbiddenPackage);
+      expect(source.replace(/^\s*import\s+type\b[^;]*;/gm, ''), file).not.toMatch(forbiddenPackage);
       expect(source, file).not.toMatch(forbiddenCall);
       const codeOnly = source
         .replaceAll(/\/\*[\s\S]*?\*\//g, '')

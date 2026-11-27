@@ -65,7 +65,8 @@ interface FixtureDistribution {
 const smokeEnvironment = (() => {
   let cached: TodoInstallSmokeEnvironment | undefined;
   return (): TodoInstallSmokeEnvironment => {
-    cached ??= createProcessTodoInstallSmokePorts({ repoRoot: REPO_ROOT }).environment;
+    cached ??= { ...createProcessTodoInstallSmokePorts({ repoRoot: REPO_ROOT }).environment,
+      nodeVersion: '22.19.0', npmVersion: '10.9.3', platform: 'darwin' };
     return cached;
   };
 })();
@@ -161,7 +162,7 @@ const EXPECTED_CHECK_IDS = [
 ];
 
 function smokePorts() {
-  return createProcessTodoInstallSmokePorts({ repoRoot: REPO_ROOT });
+  return { ...createProcessTodoInstallSmokePorts({ repoRoot: REPO_ROOT }), environment: smokeEnvironment() };
 }
 
 describe('P08-2 F-007 干净安装目录启动打包 CLI 冒烟', () => {

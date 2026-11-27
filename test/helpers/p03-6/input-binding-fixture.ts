@@ -68,6 +68,8 @@ export const FAKE_STRATEGY = { runtime: 'fake', provider: 'test-provider', model
 const sha256 = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex');
 
 export interface BindingFixtureOptions {
+  readonly runTimeLimitMs?: number | null;
+  readonly batchDeadlineUtcMs?: number;
   readonly runtimeStartLimit?: number;
   readonly verificationPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').VerificationPolicyV2;
   readonly featureAutoFixPolicy?: import('../../../packages/core/src/ports/settings-schema.ts').FeatureAutoFixPolicyV2;
@@ -96,6 +98,8 @@ export interface BindingFixtureOptions {
     readonly commitMode: 'task_and_feature';
     readonly gitIdentity: { readonly name: string; readonly email: string; readonly confirmed: true };
     readonly deliveryActions?: readonly ['commit'];
+    readonly auto_push?: boolean;
+    readonly push_remote?: string;
   };
   /** 第二 Task（独立 spec 输入、无依赖；用于 Task 上下文隔离）。 */
   readonly secondTask?: boolean;
@@ -397,6 +401,8 @@ export async function openBindingFixture(options: BindingFixtureOptions = {}): P
         promptBytes: result['promptBytes'] as number,
         tokenEstimate: result['tokenEstimate'] as PreparedExecutionInputGroup['tokenEstimate'],
         preparedAtUtcMs: Date.parse(result['preparedAt'] as string),
+        ...(result['strategyBinding'] === undefined ? {} : { strategyBinding: 'task_start' as const,
+          selectedStrategy: result['selectedStrategy'] as PreparedExecutionInputGroup['selectedStrategy'] }),
       };
     };
     const prepared = new Map<string, PreparedExecutionInputGroup>();
@@ -409,9 +415,13 @@ export async function openBindingFixture(options: BindingFixtureOptions = {}): P
     }
 
     /* 显式执行启动（真实 Batch/Run）。 */
+    const runTimeLimitMs = options.runTimeLimitMs === undefined ? BINDING_BUDGET.run.runTimeLimitMs : options.runTimeLimitMs;
+    const deadlineUtcMs = options.batchDeadlineUtcMs ?? (runTimeLimitMs === null ? null : BINDING_NOW + runTimeLimitMs);
     const previewResult = await preview.previewExecution(projectId, {
       featureIds: [featureId], budget: { ...BINDING_BUDGET, batch: { ...BINDING_BUDGET.batch,
-        maxRuntimeStarts: options.runtimeStartLimit ?? BINDING_BUDGET.batch.maxRuntimeStarts } },
+        maxRuntimeStarts: options.runtimeStartLimit ?? BINDING_BUDGET.batch.maxRuntimeStarts,
+        deadlineUtcMs },
+        run: { ...BINDING_BUDGET.run, runTimeLimitMs } },
     });
     if (previewResult.status !== 'ready') {
       throw new Error(`夹具预览失败: ${JSON.stringify(previewResult)}`);
@@ -419,7 +429,9 @@ export async function openBindingFixture(options: BindingFixtureOptions = {}): P
     const startEnvelope = { schemaVersion: 5, commandId: randomUUID(), issuedAt: new Date(now).toISOString(),
       operation: 'execution.start', scope,
       payload: { featureIds: [featureId], budget: { ...BINDING_BUDGET, batch: { ...BINDING_BUDGET.batch,
-        maxRuntimeStarts: options.runtimeStartLimit ?? BINDING_BUDGET.batch.maxRuntimeStarts } }, previewDigest: previewResult.previewDigest } };
+        maxRuntimeStarts: options.runtimeStartLimit ?? BINDING_BUDGET.batch.maxRuntimeStarts,
+        deadlineUtcMs },
+        run: { ...BINDING_BUDGET.run, runTimeLimitMs } }, previewDigest: previewResult.previewDigest } };
     const started = await commands.submit(owner, startEnvelope as never);
     if (started.status !== 'accepted' || !('runId' in started)) {
       throw new Error(`夹具启动失败: ${JSON.stringify(started)}`);

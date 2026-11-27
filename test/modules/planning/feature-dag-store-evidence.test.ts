@@ -108,6 +108,28 @@ function passPlan(box: Box, options: Parameters<typeof planInput>[0], at: number
 }
 
 describe('P07 DAG F-004 SQLite Feature DAG integration evidence projection', () => {
+  it('preserves the Feature dependency plan when a newer Batch finalization borrows its anchor', async () => {
+    const box = openBox();
+    try {
+      await seed(box, { edges: [['feature-c', 'feature-a']] });
+      const featurePlanId = passPlan(box, { successor: 'feature-c', predecessors: ['feature-a'] }, T0);
+      const atomic = createSqliteAtomicCommandStore(box.session, { nowUtcMs: () => T0 + 10 });
+      const batchPlan = atomic.transact('batch-finalization-plan', tx => tx.createIntegrationPlan({
+        ...planInput({ successor: 'feature-c', targetBaseline: BASELINE_2 }),
+        strategySummary: { finalizationCandidateId: 'f'.repeat(64) },
+      }));
+      expect(batchPlan.integrationId).not.toBe(featurePlanId);
+      const dag = box.session.transactWrite('read-evidence', db => readFeatureDagIntegrationEvidenceInView(db, {
+        projectId: 'project-a', phaseId: 'phase-a', operation: 'test-preview',
+        featureIds: new Set(['feature-a', 'feature-b', 'feature-c']),
+        edges: [{ featureId: 'feature-c', dependsOnId: 'feature-a' }],
+      }));
+      expect([...dag.edgeEvidence.values()]).toEqual([
+        expect.objectContaining({ integrationId: featurePlanId, status: 'passed' }),
+      ]);
+    } finally { box.session.close(); box.sandbox.cleanup(); }
+  });
+
   it('retains cancelled integration history but excludes it from fresh execution authorization', async () => {
     const box = openBox();
     try {

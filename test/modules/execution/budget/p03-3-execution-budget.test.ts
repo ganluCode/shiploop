@@ -142,7 +142,7 @@ describe('P03-3 / F-001 Batch 预算上限结构化校验', () => {
   it.each([
     ['maxRuns', 1.5],
     ['maxRuns', '3'],
-    ['maxTotalAttempts', null],
+    ['maxTotalAttempts', false],
   ] as const)('非整数/类型非法：%s=%s 拒绝（not_integer / invalid_type）', (field, value) => {
     const input = { ...validBatchBudget(), [field]: value };
     const reason = typeof value === 'number' ? 'not_integer' : 'invalid_type';

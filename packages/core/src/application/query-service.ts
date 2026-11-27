@@ -3018,6 +3018,35 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
           const artifact = ref == null ? undefined : artifactsById.get(ref);
           results.set(detail.attempt.id, await readAttemptResultEvidence(projectId, detail.attempt, detail.session, ref ?? null, artifact, operation));
         }
+        // Old settlements recorded routing only for fallback attempts. Recover the
+        // executed choice from immutable input, never from today's project settings.
+        for (const detail of view.attempts) {
+          const resolved = results.get(detail.attempt.id);
+          if (!resolved?.evidence || resolved.evidence.kind !== 'runtime-settlement' || resolved.evidence.routing?.selected || !detail.session) continue;
+          const attempt = detail.attempt;
+          let strategy = attempt.inputSnapshot.runtimeFallback?.strategy ?? ('selectedStrategy' in attempt.inputSnapshot ? attempt.inputSnapshot.selectedStrategy : undefined);
+          if (!strategy) {
+            const ref = attempt.inputSnapshot.group.snapshot;
+            const artifact = artifactsById.get(ref.artifactId);
+            if (!artifact || artifact.projectId !== projectId || artifact.status !== 'ready' || artifact.contentHash !== ref.contentHash || artifact.sizeBytes !== ref.sizeBytes) continue;
+            try {
+              const verified = await settlementVerifier.readVerifiedContent(projectId, artifact.id);
+              if (verified.contentHash !== ref.contentHash || verified.sizeBytes !== ref.sizeBytes) continue;
+              const snapshot = JSON.parse(Buffer.from(verified.content).toString('utf8'));
+              if (snapshot.projectId !== projectId || snapshot.featureId !== featureId || snapshot.taskId !== attempt.taskId) continue;
+              const candidate = snapshot.task?.executionConfig;
+              if (candidate && typeof candidate.runtime === 'string' && typeof candidate.provider === 'string' && typeof candidate.model === 'string') strategy = candidate;
+            } catch { continue; }
+          }
+          if (!strategy || strategy.runtime !== detail.session.runtime) continue;
+          const safe = (value: string) => /^[A-Za-z0-9._:-]{1,200}$/.test(value);
+          if (![strategy.runtime, strategy.provider, strategy.model].every(safe)) continue;
+          results.set(attempt.id, { ...resolved, evidence: { ...resolved.evidence, routing: {
+            category: resolved.evidence.routing?.category ?? null,
+            previousFailures: resolved.evidence.routing?.previousFailures ?? [],
+            selected: { runtime: strategy.runtime, provider: strategy.provider, model: strategy.model, source: 'input_snapshot' },
+          } } });
+        }
         return buildFeatureExecutionReport(view, results);
       } catch (error) {
         throw mapToPublicError(error, { operation });

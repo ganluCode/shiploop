@@ -4,6 +4,7 @@ import type { SqliteStorageSession } from './session.js';
 import { createSqliteVerificationStore } from './verification-store.js';
 import { verifyDeliveredPlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
 import { isFinalizationOnlyRun } from '../../ports/finalization-execution.js';
+import { readTaskEvidenceRunIds } from './task-evidence-runs.js';
 
 function fail(reason: string): never {
   throw new StorageError('conflict', 'DagIntegration.predecessor', 'Delivered predecessor evidence is not current', { details: { reason } });
@@ -33,14 +34,16 @@ export function createSqliteDeliveredPredecessorReader(session: SqliteStorageSes
         || closure.deliveryStatus !== 'succeeded' || typeof closure.runId !== 'string') fail('delivery_not_current');
       const run = tx.getExecutionRun(projectId, closure.runId);
       if (run.status !== 'succeeded' || closure.batchId !== run.batchId) fail('delivery_not_current');
-      const lineage = new Set<string>();
+      const lineage = readTaskEvidenceRunIds(session, { projectId, featureId, runId: run.id });
+      const controlLineage = new Set<string>();
       let historical = run;
       while (true) {
-        if (lineage.size >= 8 || lineage.has(historical.id) || historical.projectId !== projectId
+        if (controlLineage.size >= 8 || controlLineage.has(historical.id) || historical.projectId !== projectId
           || historical.featureId !== featureId || historical.batchId !== run.batchId
           || historical.inputSnapshot.planDigest !== feature.planDigest
           || !['succeeded', 'failed', 'cancelled'].includes(historical.status)) fail('delivery_not_current');
         lineage.add(historical.id);
+        controlLineage.add(historical.id);
         if (!isFinalizationOnlyRun(historical)) break;
         const scope = historical.inputSnapshot.finalization as { historicalRunId?: unknown };
         if (typeof scope.historicalRunId !== 'string') fail('delivery_not_current');

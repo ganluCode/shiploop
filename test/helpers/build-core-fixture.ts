@@ -14,7 +14,7 @@
  * 本文件不是测试用例（不匹配 *.test.*），由 vitest 配置排除。
  */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 
@@ -48,6 +48,9 @@ export function buildCoreToTemp(root: string, repoRoot: string): BuiltCoreFixtur
   const tsconfigPath = resolve(packageDir, 'tsconfig.json');
   mkdirSync(distDir, { recursive: true });
   copyFileSync(resolve(repoRoot, 'packages/core/package.json'), manifestPath);
+  // Prompt resources are shipped alongside dist and must be present in the
+  // temporary package just as they are in the real distribution.
+  cpSync(resolve(repoRoot, 'packages/core/prompts'), resolve(packageDir, 'prompts'), { recursive: true });
   // 临时项目：rootDir=src、outDir=dist，其余继承受测基础配置；不启用 composite
   // 以免写入 tsbuildinfo。src/node_modules 以软链指向真实受测资源。
   writeFileSync(

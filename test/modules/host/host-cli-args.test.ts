@@ -295,6 +295,7 @@ describe('F-011 start 专有选项（§13.2）', () => {
   it.each([
     ['1000', 1000],
     ['60000', 60_000],
+    ['300000', 300_000],
     ['2500', 2500],
   ])('接受边界内整数 --start-timeout-ms=%s', (value, expected) => {
     const parsed = parseHostCliArgs(['host', 'start', '--start-timeout-ms', value]);
@@ -306,7 +307,7 @@ describe('F-011 start 专有选项（§13.2）', () => {
 
   it.each([
     ['999', 'integer_out_of_range'],
-    ['60001', 'integer_out_of_range'],
+    ['300001', 'integer_out_of_range'],
     ['0', 'integer_out_of_range'],
     ['-1', 'missing_value'],
     ['1.5', 'invalid_integer'],
@@ -614,7 +615,8 @@ describe('F-011 纯面层边界 + F-012 执行层接线（解析/执行分离、
   const pureLayerFiles = (): string[] =>
     listTsFiles(CLI_SRC_DIR).filter((file) => {
       const relative = file.slice(CLI_SRC_DIR.length + 1);
-      return relative === 'index.ts' || (!relative.includes('bin.ts') && !relative.includes('execute.ts') && relative !== 'shiploop-skills.ts');
+      return relative === 'index.ts' || (!relative.includes('bin.ts') && !relative.includes('execute.ts')
+        && !['shiploop-skills.ts', 'config-file.ts', 'debug.ts', 'config-watch.ts', 'managed-workflow.ts', 'provider-auth.ts'].includes(relative));
     });
 
   it('F-012 显式执行入口 bin.ts 存在（shebang），package.json 声明 bin 且仅依赖 shiploop-host', () => {
@@ -625,7 +627,7 @@ describe('F-011 纯面层边界 + F-012 执行层接线（解析/执行分离、
     const pkg = readCliPackageJson();
     expect(pkg.bin).toEqual({ shiploop: './dist/bin.js' });
     // 仅声明 shiploop-host 工作区依赖（公共面），不直连 core，无第三方依赖。
-    expect(pkg.dependencies).toEqual({ 'shiploop-host': '0.0.0' });
+    expect(pkg.dependencies).toEqual({ 'shiploop-host': '0.0.0', yaml: '2.9.0' });
   });
 
   it('F-011 纯面层（args/help/output/barrel）不直接导入任何 node 内置模块', () => {
@@ -654,7 +656,8 @@ describe('F-011 纯面层边界 + F-012 执行层接线（解析/执行分离、
         if (specifier.startsWith('.') || specifier.startsWith('node:')) {
           continue;
         }
-        expect(specifier, `${file} -> ${specifier}`).toBe('shiploop-host');
+        expect(specifier, `${file} -> ${specifier}`).toBe(
+          file.endsWith('/config-file.ts') && specifier === 'yaml' ? 'yaml' : 'shiploop-host');
       }
     }
   });

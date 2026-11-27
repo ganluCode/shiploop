@@ -13,6 +13,35 @@ function category(input: Parameters<typeof classifyRuntimeFailure>[0]) {
 }
 
 describe('P04-3 Runtime failure classification', () => {
+  it('classifies a provider HTTP 400 without requiring an English message', () => {
+    const errorChain = [{ source: 'sdk' as const, message: '400: {"code":"1210","message":"API 调用参数有误，请检查文档。"}' }];
+    const result = category({ terminal: 'failed', terminalObserved: true, http: { status: 400 }, errorChain });
+    expect(result).toMatchObject({ category: 'configuration', reason: 'configuration_invalid' });
+    expect(toRuntimeSettlementFailure(result)).toEqual({ kind: 'configuration', reason: 'configuration_invalid' });
+    expect(category({ http: { status: 400, body: 'context_length_exceeded' } }).category).toBe('configuration');
+  });
+  it('recognizes bare SDK fetch failures without treating tool or unknown text as transport evidence', () => {
+    for (const source of ['sdk', 'transport'] as const) {
+      const errorChain = [{ source, message: 'fetch failed' }];
+      expect(category({ terminal: 'failed', errorChain })).toMatchObject({
+        category: 'transient_connection', reason: 'connection_interrupted',
+      });
+      expect(category({ errorChain, http: { status: 401 } }).category).toBe('authentication');
+      expect(category({ errorChain, http: { status: 400, body: 'invalid_request' } }).category).toBe('configuration');
+    }
+    expect(category({ errorChain: [{ source: 'tool', message: 'fetch failed' }] }).category).toBe('unknown');
+    expect(category({ errorChain: [{ message: 'fetch failed' }] }).category).toBe('unknown');
+    expect(category({ errorChain: [{ source: 'sdk', message: 'validation failed' }] }).category).toBe('unknown');
+  });
+  it('treats SDK request timeouts as transient connections while preserving execution deadlines', () => {
+    const errorChain = [{ source: 'sdk' as const, message: 'Request timed out.' }];
+    expect(category({ terminal: 'failed', terminalObserved: true, errorChain }))
+      .toMatchObject({ category: 'transient_connection', reason: 'connection_interrupted' });
+    expect(category({ terminal: 'failed', terminalObserved: true, errorChain, timeoutObserved: true }))
+      .toMatchObject({ category: 'timeout', reason: 'runtime_timeout' });
+    expect(category({ errorChain, lastStage: 'tool:shell' }).category).toBe('tool_failure');
+    expect(category({ errorChain: [{ source: 'tool', message: 'Request timed out.' }] }).category).toBe('unknown');
+  });
   it('distinguishes model length truncation from an interrupted connection', () => {
     const result = category({ terminal: 'failed', terminalObserved: true, stream: 'interrupted',
       errorChain: [{ source: 'sdk', message: 'Response incomplete: length' }] });

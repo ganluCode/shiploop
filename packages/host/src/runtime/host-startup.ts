@@ -33,6 +33,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { homedir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { createLocalOwnerPrincipal, deriveDefaultDataRoot } from 'shiploop-core';
 import type { RuntimeCapabilityCatalog, RuntimeRecoveryCapabilities, RuntimeRecoverySourceReader, WorkToolChannelDeps, NotificationChannel } from 'shiploop-core';
 import { openCoreApplication } from 'shiploop-core/assembly';
@@ -407,9 +408,17 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
   const recoveryDescriptors = options.runtimeRecoveryDescriptors ?? (
     options.capabilityCatalog.resolve('pi') === undefined ? [] : [PI_RUNTIME_RECOVERY_DESCRIPTOR]
   );
+  const hostInstanceId = randomUUID();
   const locked = await openLockedWriter<CoreApplication>(lockOptions, () =>
     openCoreApplication({
       dataRoot: canonicalRoot,
+      debugHostInstanceId: hostInstanceId,
+      debugSourceRevision: (() => {
+        try {
+          const value = JSON.parse(readFileSync(new URL('../build-info.json', import.meta.url), 'utf8')).sourceRevision;
+          return typeof value === 'string' && /^[a-zA-Z0-9.]{1,100}$/.test(value) ? value : 'unknown';
+        } catch { return 'source-worktree'; }
+      })(),
       workStartupRecoveryRequired: true,
       capabilityCatalog: options.capabilityCatalog,
       ...(options.executionReadiness ? { executionReadiness: options.executionReadiness } : {}),
@@ -438,7 +447,6 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
   let lifecycle: LifecycleState = 'starting';
   let stopTeardownCompleted = false;
   const authority = options.workToolAuthority;
-  const hostInstanceId = randomUUID();
   const workTools = createHostWorkToolAccess(authority === undefined ? undefined : locked.writer.createWorkToolChannel({
     currentBinding(context) {
       const current = authority.currentBinding(context);
@@ -518,6 +526,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
               activeServer.close();
             }
           })
+          .then(() => locked.writer.executionDebug.close())
           .then(() => locked.writer.close())
           .then(() => {
             const cleanup = store.cleanupInstanceFiles(hostInstanceId);
@@ -550,6 +559,8 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       getLifecycleState: () => lifecycle,
     });
     server = createHostLifecycleServer({
+      debug: locked.writer.executionDebug,
+      notificationHealth: () => locked.writer.notificationRuntime.state(),
       hostInstanceId,
       dataRootIdentity,
       startedAt,
@@ -671,6 +682,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
             lifecycle = 'stopping';
             await eventStreams.closeAll();
             await closeServer(listeningServer);
+            await locked.writer.executionDebug.close();
             await locked.close();
           }
           closed = true;

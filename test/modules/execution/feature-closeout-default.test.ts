@@ -71,11 +71,12 @@ it.each([0, 1, 2])('default Core scan settles a Feature check exit=%i without re
   } finally { await f.close(); }
 }, 120_000);
 
-it('repairs the failed Feature check then independently verifies and delivers without replaying passed Tasks', async () => {
+it.each([0, 3, null])('repairs the failed Feature check without replaying passed Tasks, parent days=%s', async parentDays => {
   const check = { checkKey: 'tests', scope: 'task' as const, kind: 'command' as const,
     argv: [process.execPath, '-e', "const fs=require('node:fs');const ok=fs.readFileSync('README.md','utf8')==='downstream\\n';console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['tests']}));process.exitCode=ok?0:1;"],
     cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] };
   const f = await openDeliveryVertical({ reserveFinalResources: false, repairReadme: 'downstream\n',
+    ...(parentDays === null ? { runTimeLimitMs: null } : parentDays ? { runTimeLimitMs: parentDays * 86400000 } : {}),
     verificationPolicy: { checkDefinitions: [check], fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'] },
     featureAutoFixPolicy: { enabled: true,
       strategy: { runtime: 'fake', provider: 'test-provider', model: 'fake-model' } } });

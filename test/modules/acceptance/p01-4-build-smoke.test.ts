@@ -339,7 +339,7 @@ describe('F-009 非源码 cwd 构建产物冒烟（项目/配置/制品关闭重
 
     expect(result.error).toBeUndefined();
     expect(result.signal).toBeNull();
-    expect(result.status).toBe(0);
+    expect(result.status, String(result.stderr)).toBe(0);
     const stdout = String(result.stdout);
     expect(stdout).toContain('migrated=true');
     expect(stdout).toContain('artifact=');

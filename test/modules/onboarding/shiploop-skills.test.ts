@@ -11,6 +11,11 @@ describe('ShipLoop official Skills sync', () => {
     try {
       for (const locale of ['en-US','zh-CN'] as const) {
         const result = syncShiploopSkills(root,locale);
+        expect(result.files).toContain('references/debug.md');
+        for (const harness of ['.agents', '.claude']) {
+          expect(readFileSync(join(root, harness, 'skills/shiploop/references/debug.md'), 'utf8'))
+            .toBe(readFileSync(new URL(`../../../packages/cli/skills/shiploop/locales/${locale}/references/debug.md`, import.meta.url), 'utf8'));
+        }
         for (const file of files) {
           expect(result.files).toContain(`shiploop-design-ui/${file}`);
           const source=readFileSync(new URL(`../../../packages/cli/skills/shiploop-design-ui/locales/${locale}/${file}`,import.meta.url),'utf8');

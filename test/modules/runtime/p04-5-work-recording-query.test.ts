@@ -69,6 +69,8 @@ it('[case:recording-page] reads a bounded public recording page by Run, Attempt 
         records: [{ id: f.message.id, sessionId: f.identity.sessionId, sequence: 1,
           source: 'live', contentRef: { artifactId: f.ref.artifactId, contentHash: f.ref.contentHash, sizeBytes: f.ref.sizeBytes } }] });
       expect(page.records[0]).not.toHaveProperty('contentRef.locator');
+      const body = await q.readWorkRecordingBody(owner, { projectId: f.projectId, ...parent, artifactId: f.ref.artifactId });
+      expect(Buffer.from(body.content).toString('utf8')).toBe('{"public":"body"}');
     }
   } finally { f.close(); }
 });
@@ -221,7 +223,7 @@ it('[case:body-membership] only indexed same-project ready bodies, attachments a
     await expect(q.readWorkRecordingBody(owner, bodyInput(f, unindexed.artifactId))).rejects.toMatchObject({ code: 'not_found' });
     await expect(q.readWorkRecordingBody(owner, { ...bodyInput(f), sessionId: 'other-session' })).rejects.toMatchObject({ code: 'not_found' });
     await expect(q.readWorkRecordingBody(owner, { ...bodyInput(f), path: f.ref.locator })).rejects.toMatchObject({ code: 'invalid_input' });
-    await expect(q.readWorkRecordingBody(owner, { projectId: f.projectId, runId: f.runId, artifactId: f.ref.artifactId })).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(q.readWorkRecordingBody(owner, { projectId: f.projectId, runId: 'other-run', artifactId: f.ref.artifactId })).rejects.toMatchObject({ code: 'not_found' });
     corruptIndex(f, 'recording_artifact_identity_guard', () => {
       f.session.database.prepare("UPDATE artifacts SET status = 'pending', content_hash = NULL, size_bytes = NULL WHERE id = ?").run(f.ref.artifactId);
     });

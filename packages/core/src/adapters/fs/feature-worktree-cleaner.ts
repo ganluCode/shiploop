@@ -29,6 +29,7 @@ import type { WorkspaceBaseline } from '../../ports/workspace.js';
 import { validateWorkspaceBaseline } from '../../ports/workspace.js';
 import { WorkspaceInspectionError } from '../../ports/workspace-inspector.js';
 import type { WorkspaceInspector } from '../../ports/workspace-inspector.js';
+import { isRegenerableWorkspacePath } from '../../ports/workspace-generated-content.js';
 
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 type GitRun = (args: string[], allowed?: number[]) => Promise<{ output: string; exitCode: number }>;
@@ -131,10 +132,13 @@ export function createFeatureWorktreeCleaner(options: {
     }
     async function verifyContentsMatch() {
       const inspection = await options.inspector.inspect(baseline);
-      if (inspection.excludedDependencyPaths?.length) throw new Error('dependency_content_protected');
+      if (inspection.excludedGeneratedPaths?.some(path=>!isRegenerableWorkspacePath(path))) throw new Error('generated_content_protected');
       if (inspection.repository.headCommit !== expected.headCommit) throw new Error('head_or_digest_changed');
       if (inspection.codeDigest !== expected.codeDigest || inspection.ignoredDigest !== expected.ignoredDigest) {
         throw new Error('workspace_contents_changed');
+      }
+      if (inspection.contents.untracked.length || inspection.contents.ignored.some(entry=>!isRegenerableWorkspacePath(entry.path))) {
+        throw new Error('workspace_contents_protected');
       }
     }
     async function remove(verified: WorkspaceCleanerVerified): Promise<WorkspaceCleanerOutcome> {

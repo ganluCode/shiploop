@@ -13,6 +13,7 @@ import type { SqliteStorageSession } from './session.js';
 import { createSqliteBackup } from './backup.js';
 import { assertBackupSchemaReadable } from './backup-schema.js';
 import { StorageError } from '../../ports/errors.js';
+import { writeChunkedJsonFile } from '../fs/chunked-json-file.js';
 
 const OPERATION = 'data.backup.create';
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -336,7 +337,7 @@ export function createBackupPackageService(options: BackupPackageServiceOptions)
         throw new BackupPackageError('备份包清单不完整，拒绝发布', 'incomplete', backupId, reportPath, report);
       }
       const manifestPath = join(stagingPath, 'manifest.json');
-      await writeFile(manifestPath, JSON.stringify(manifest!, null, 2), { mode: 0o600, flag: 'wx' });
+      await writeChunkedJsonFile(manifestPath, manifest!);
       if (existsSync(finalPath)) throw new BackupPackageError('备份包目标已存在，拒绝覆盖', 'target_exists', backupId);
       renameSync(stagingPath, finalPath); stagingPath = undefined;
       const report: BackupPackageReport = { status: 'complete', backupId, scannedProjects, scannedArtifacts, copiedFiles, totalBytes, durationMs: Math.max(0, now() - started), reasons: [], manifest };

@@ -32,11 +32,13 @@ import { createPlanningDispatchPrepareService } from '../application/planning-di
 import type { MaintenanceWriteGate } from '../ports/data-maintenance.js';
 import { createSqlitePlanningClaimStore } from './sqlite/planning-claim-store.js';
 import { createSqlitePlanningContextStore } from './sqlite/planning-context-store.js';
+import { createPlanningPreparationJournal } from './sqlite/planning-preparation-journal.js';
 import { transactSqliteConsistentRead } from './sqlite/state-store.js';
 import { evaluateTaskDag } from '../application/task-dag.js';
 import { createFeatureDagService } from '../application/feature-dag.js';
 import { validateTaskExecutionConfig } from '../application/task-strategy-selection.js';
-import { DEFAULT_TOOL_TIME_LIMIT_MS, DEFAULT_WORK_TIME_LIMIT_MS, resolveExecutionDeadlines } from '../ports/execution-time-limits.js';
+import { resolveTaskRuntimeStrategy } from '../application/task-runtime-strategy.js';
+import { DEFAULT_TOOL_TIME_LIMIT_MS, DEFAULT_WORK_TIME_LIMIT_MS, resolveExecutionDeadlines, runElapsedMs } from '../ports/execution-time-limits.js';
 import { WORK_TIMEOUT_MS_MIN } from '../ports/settings-schema.js';
 import { createRuntimeExecutionService } from '../application/runtime-execution.js';
 import { createExecutionService, type ExecutionService } from '../application/execution-service.js';
@@ -80,7 +82,9 @@ import type { WorkToolBridge } from '../application/work-tool-channel.js';
 import type { WorkAccessBinding } from '../ports/work-access.js';
 import { mergeEffectiveSettings, type EffectiveSettings } from '../application/effective-settings.js';
 import { publishRuntimeDocumentContext } from './runtime-document-context.js';
-import { selectFrozenTaskChecks, taskVerificationFailureReason } from './work-task-verification.js';
+import { selectFrozenTaskChecks, recordTaskVerificationFailure } from './work-task-verification.js';
+import { inspectInputPrerequisites } from './fs/input-prerequisites.js';
+import { validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
 
 export interface WorkRuntimeContext {
   readonly capabilityCatalog: import('../ports/runtime-capabilities.js').RuntimeCapabilityCatalog;
@@ -155,6 +159,7 @@ export function assembleWorkExecution(options: {
     close(): Promise<void>;
   };
   readonly nowUtcMs?: () => number;
+  readonly shutdownSafeProbe?: (identity: import('../ports/work-resources.js').WorkResourceIdentity) => Promise<boolean>;
   readonly startupRecovery: ReturnType<typeof createWorkStartupRecovery>;
   /** P03-9 / F-011：finalization-only Run 在编码认领前分流到受信重验执行。 */
   readonly finalizationExecution?: FinalizationExecutionPort;
@@ -227,6 +232,15 @@ export function assembleWorkExecution(options: {
   const settlementNotes = new Map<string, { readonly decision: string; readonly reason: string | null;
     readonly atUtcMs: number }>();
   const runKey = (projectId: string, runId: string) => `${projectId}\u0000${runId}`;
+  const runtimeCompletions = new Map<string, string>();
+  function runtimeSettlementPending(projectId: string, runId: string): boolean {
+    for (const [attemptId, key] of runtimeCompletions) {
+      if (key !== runKey(projectId, runId)) continue;
+      const attempt = attempts.getAttempt(projectId, attemptId);
+      if (!['preparing', 'executing', 'verifying'].includes(attempt.status)) return true;
+    }
+    return false;
+  }
   const DISPATCH_LEASE_MS = 180_000;
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
   let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
@@ -242,6 +256,12 @@ export function assembleWorkExecution(options: {
    * `attempt` 为关联 Attempt 围栏：迟到结果只能命中旧代次并被拒绝。
    */
   function settleRun(projectId: string, runId: string, attempt?: DispatchAttemptFence): DispatchSettlementResult | null {
+    // A terminal row precedes async stop/retention/fallback completion. That
+    // temporary workspace quarantine is not an unknown, abandoned consumer.
+    if (runtimeSettlementPending(projectId, runId)) {
+      settlementNotes.set(runKey(projectId, runId), { decision: 'retained', reason: 'runtime_settlement_pending', atUtcMs: now() });
+      return null;
+    }
     let facts: ReturnType<typeof dispatchSettlement.read>;
     try {
       facts = dispatchSettlement.read({ projectId, runId });
@@ -296,6 +316,7 @@ export function assembleWorkExecution(options: {
     const outcome = { renewed: 0, unchanged: 0, quarantined: 0, failed: 0 };
     for (const [attemptId, entry] of [...dispatches]) {
       try {
+        if (runtimeSettlementPending(entry.projectId, entry.runId)) { outcome.unchanged += 1; continue; }
         const settled = settleRun(entry.projectId, entry.runId, entry.attempt);
         if (settled?.decision === 'released' || settled?.decision === 'absent') {
           dispatches.delete(attemptId);
@@ -515,6 +536,7 @@ export function assembleWorkExecution(options: {
       recording: { store: createSqliteWorkRecordingStore(session, { nowUtcMs: now, maintenanceGate: app.maintenanceGate }), nowUtcMs: now,
         publisher: createWorkRecordingPublisher({ artifacts: publisher, limits: recordingPolicy.publish }) },
       limits: recordingPolicy.recorder }),
+    ...(options.shutdownSafeProbe === undefined ? {} : { shutdownSafeProbe: options.shutdownSafeProbe }),
     eventIdentityPrefix: runtimeAssembly?.eventIdentityPrefix ?? (() => 'unregistered.'),
     ...(runtimeAssembly?.prepareRequest === undefined ? {} : { prepareRuntimeRequest: runtimeAssembly.prepareRequest }),
     nowUtcMs: now,
@@ -608,6 +630,7 @@ export function assembleWorkExecution(options: {
   });
   const active = new Set<string>();
   const cancelRequested = new Set<string>();
+  const planningPreparation = new Map<string, Promise<void>>();
   const pending = () => [...new Set([...active, ...(
     session.database.prepare(`SELECT DISTINCT l.owner_id FROM workspace_leases l
       JOIN attempts a ON a.id = l.owner_id
@@ -698,6 +721,9 @@ export function assembleWorkExecution(options: {
       scheduleHeartbeat();
     }
     active.add(attempt.id);
+    runtimeCompletions.set(attempt.id, runKey(attempt.projectId, attempt.runId));
+    let finishPreparation!: () => void;
+    planningPreparation.set(attempt.id, new Promise<void>(resolve => { finishPreparation = resolve; }));
     try {
       /* 冻结 planner 策略（planning Task executionConfig 副本）+ 行级事实/摘要重核。 */
       const taskRow = session.database.prepare<[string], { kind: string; status: string; execution_version: number;
@@ -740,9 +766,12 @@ export function assembleWorkExecution(options: {
       }
       const binding = await app.stateStore.getRepositoryBinding(attempt.projectId);
       let planningCanonicalPath: string;
+      const preparation = createPlanningPreparationJournal(session, attempt, now);
+      preparation.begin();
       try {
         planningCanonicalPath = (await planningWorkspacePreparer.ensure({
           binding, featureId: attempt.featureId, headCommit: planningBaseline.headCommit,
+          recordProcess: preparation.process, recordStop: preparation.stop,
           admit: () => {
             const freshAttempt = attempts.getAttempt(attempt.projectId, attempt.id);
             if (freshAttempt.executionVersion !== attempt.executionVersion || freshAttempt.status !== 'preparing') {
@@ -758,8 +787,10 @@ export function assembleWorkExecution(options: {
           details: { reason },
           ...(error instanceof Error ? { cause: error } : {}),
         });
-      }
-      const workspace = await app.workWorkspaceAuthority.verify(binding, planningCanonicalPath);
+      } finally { preparation.finish(); }
+      const authority = app.workWorkspaceAuthority;
+      const workspace = await (authority.verifyPlanning?.(binding, planningCanonicalPath)
+        ?? authority.verify(binding, planningCanonicalPath));
       const view = dag.readTaskDagView(attempt.projectId, attempt.runId);
       const nowMs = now();
       const batchDeadline = Math.min(view.batch.deadlineAtUtcMs, view.batch.budgetSnapshot.batch.deadlineUtcMs);
@@ -773,6 +804,7 @@ export function assembleWorkExecution(options: {
         sessionTimeLimitMs: Math.max(1, sessionLimit),
         toolTimeLimitMs: config.toolTimeoutMs ?? DEFAULT_TOOL_TIME_LIMIT_MS,
         runStartedAtUtcMs: view.run.startedAtUtcMs,
+        runElapsedMs: runElapsedMs(view.run, nowMs),
         runTimeLimitMs: view.run.runTimeLimitMs,
         batchDeadlineUtcMs: batchDeadline,
       });
@@ -796,6 +828,26 @@ export function assembleWorkExecution(options: {
       const planningRecovery = priorAttempts.length === 0
         ? { mode: 'new' as const }
         : { mode: 'auto' as const, kind: 'conversation' as const };
+      if (cancelRequested.delete(attempt.id)) {
+        // Workspace preparation has returned, including stop confirmation for its Git commands.
+        // This owner still holds the preflight claim and has not called execution.start.
+        const body = Buffer.from(JSON.stringify({ ...identity, runtimeStarted: false }));
+        const evidence = await publisher.publishArtifact({
+          projectId: attempt.projectId, kind: 'planning-preflight-cancel', mediaType: 'application/json',
+          expectedHash: createHash('sha256').update(body).digest('hex'),
+          locator: `planning/stop/${attempt.id}/${attempt.executionVersion}.json`,
+          content: [body],
+        });
+        createSqliteAtomicCommandStore(session).transact('PlanningRuntime.cancelBeforeLaunch', tx => {
+          planningLifecycle.applyPreparationFailureInTransaction(tx, { ...identity, taskId: attempt.taskId,
+            runId: attempt.runId, notificationId: `planning-preflight-cancel-${attempt.id}`,
+            kind: 'preparation_failed', errorKind: 'workspace', evidenceRef: evidence.artifact.id }, 'unstarted');
+        });
+        runtimeCompletions.delete(attempt.id);
+        dispatches.delete(attempt.id);
+        active.delete(attempt.id);
+        return;
+      }
       const started = await execution.start({
         claim: receipt, workspace,
         sessionId: receipt.launch?.sessionId ?? randomUUID(),
@@ -825,6 +877,7 @@ export function assembleWorkExecution(options: {
       }
       if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
       void started.context.completion!.then(result => {
+        runtimeCompletions.delete(attempt.id);
         if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
         readers.delete(started.context.request.invocationId);
         dispatches.delete(attempt.id);
@@ -832,8 +885,9 @@ export function assembleWorkExecution(options: {
         settleRun(attempt.projectId, attempt.runId, fence);
         // 终态事件已提交后立即提示通知运行时；wake 只是内存优化，周期补扫仍是兜底。
         try { options.notificationWake?.(); } catch { /* 通知唤醒不改变业务结算结果。 */ }
-      }, () => undefined);
+      }, () => { runtimeCompletions.delete(attempt.id); settleRun(attempt.projectId, attempt.runId, fence); });
     } catch (error) {
+      runtimeCompletions.delete(attempt.id);
       cancelRequested.delete(attempt.id);
       dispatches.delete(attempt.id);
       active.delete(attempt.id);
@@ -841,6 +895,9 @@ export function assembleWorkExecution(options: {
       // 已由 ExecutionService 的 rejectLaunch/settlement 路径承担）。
       store.recordRunReason(attempt.projectId, attempt.runId, 'not_ready');
       throw error;
+    } finally {
+      planningPreparation.delete(attempt.id);
+      finishPreparation();
     }
   }
 
@@ -910,7 +967,7 @@ export function assembleWorkExecution(options: {
       await options.integration?.ensure(projectId,candidate.run.id);
       const view = dag.readTaskDagView(projectId, candidate.run.id);
       const task = view.plan.tasks.find(task => task.id === taskId)!;
-      const config = validateTaskExecutionConfig(task.executionConfig, 'WorkRuntime.prepare');
+      const config = validateTaskExecutionConfig(resolveTaskRuntimeStrategy(task, view.settings).executionConfig, 'WorkRuntime.prepare');
       if (options.taskVerificationFactory) {
         const settings = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project });
         selectFrozenTaskChecks(settings.policies.verification?.value, taskId);
@@ -980,6 +1037,10 @@ export function assembleWorkExecution(options: {
       const inputSnapshot = await app.executionInputPrepare.prepareExecutionInput(projectId, { featureId: task.featureId, taskId,
         items: buildRequirementInputItems(refs.map(ref => ref.artifactId)),
         ...(rework === undefined ? {} : { rework }) });
+      if (stableStringify(inputSnapshot.selectedStrategy) !== stableStringify(probeStrategy)) {
+        throw new StorageError('conflict','WorkRuntime.prepare','Model configuration changed during preparation',
+          {details:{reason:'task_strategy_changed'}});
+      }
       const binding = await app.stateStore.getRepositoryBinding(projectId);
       const workspace = await app.workWorkspaceAuthority.verifyPreparation(binding, task.featureId);
       const fact = view.facts.find(fact => fact.taskId === taskId)!;
@@ -1002,6 +1063,7 @@ export function assembleWorkExecution(options: {
       const identity = { projectId: attempt.projectId, attemptId: attempt.id, owner: attempt.owner,
         hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion };
       active.add(attempt.id);
+      runtimeCompletions.set(attempt.id, runKey(attempt.projectId, attempt.runId));
       const fence: DispatchAttemptFence = { attemptId: attempt.id, executionVersion: attempt.executionVersion,
         ownerId: attempt.owner, hostInstanceId: attempt.hostInstanceId };
       if (claim.dispatch !== undefined) {
@@ -1025,7 +1087,37 @@ export function assembleWorkExecution(options: {
         const workspace = await app.workWorkspaceAuthority.verify(binding, prepared.workspace.canonicalPath);
         const view = dag.readTaskDagView(attempt.projectId, attempt.runId);
         const task = view.plan.tasks.find(task => task.id === attempt.taskId)!;
-        const config = validateTaskExecutionConfig(task.executionConfig, 'WorkRuntime.start');
+        const frozenBody = JSON.parse(Buffer.from((await verifier.readVerifiedContent(attempt.projectId,
+          attempt.inputSnapshot.group.snapshot.artifactId)).content).toString('utf8'));
+        const prerequisites = validateConfirmedTaskVerificationPolicy(frozenBody.checkPolicy?.copy ?? {}, { operation: 'WorkRuntime.inputs' })
+          .inputPrerequisitesByTask?.[attempt.taskId] ?? [];
+        // Check the prepared workspace so missing inputs use the same durable pause for every Task.
+        const inputIssues = await inspectInputPrerequisites(workspace.canonicalPath, prerequisites);
+        if (inputIssues.length) {
+          const body = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'execution-input-blocked',
+            projectId: attempt.projectId, taskId: attempt.taskId, attemptId: attempt.id, issues: inputIssues }));
+          const evidence = await publisher.publishArtifact({ projectId: attempt.projectId, kind: 'execution_input_blocked',
+            mediaType: 'application/json', expectedHash: createHash('sha256').update(body).digest('hex'),
+            locator: `attempts/${attempt.id}/input-blocked.json`, content: [body] });
+          createSqliteAtomicCommandStore(session).transact('WorkRuntime.blockInputs', tx => {
+            const result = planningLifecycle.applyPreparationFailureInTransaction(tx, { ...identity,
+              taskId: attempt.taskId, runId: attempt.runId, notificationId: `input-blocked-${attempt.id}`,
+              kind: 'preparation_failed', errorKind: 'input', evidenceRef: evidence.artifact.id }, 'unstarted');
+            if (result.disposition !== 'applied' || !result.stopConfirmed) throw new StorageError('conflict', 'WorkRuntime.inputs', 'Unstarted identity changed');
+            session.database.prepare("UPDATE tasks SET status='pending',revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND execution_version=? AND status='failed'")
+              .run(now(), attempt.projectId, attempt.taskId, attempt.executionVersion);
+            const run = tx.getExecutionRun(attempt.projectId, attempt.runId);
+            session.database.prepare("UPDATE runs SET status='paused',reason=?,revision=revision+1,updated_at=? WHERE project_id=? AND id=? AND revision=?")
+              .run(inputIssues[0]!.reason, now(), attempt.projectId, attempt.runId, run.revision);
+            tx.appendExecutionEvent({ projectId: attempt.projectId, eventType: 'execution.run.paused', aggregateType: 'run',
+              aggregateId: attempt.runId, aggregateRevision: run.revision + 1, payload: { paused: true } });
+          });
+          runtimeCompletions.delete(attempt.id); active.delete(attempt.id); routes.delete(attempt.id);
+          settleRun(attempt.projectId, attempt.runId, fence);
+          try { options.notificationWake?.(); } catch { /* State is already durable. */ }
+          return;
+        }
+        const config = validateTaskExecutionConfig(frozenBody.task?.executionConfig, 'WorkRuntime.start');
         const {
           schemaVersion: _,
           maxCodeAttempts: __,
@@ -1047,6 +1139,7 @@ export function assembleWorkExecution(options: {
           sessionTimeLimitMs: Math.max(1, sessionLimit),
           toolTimeLimitMs: configuredToolLimit ?? DEFAULT_TOOL_TIME_LIMIT_MS,
           runStartedAtUtcMs: view.run.startedAtUtcMs,
+          runElapsedMs: runElapsedMs(view.run, nowMs),
           runTimeLimitMs: view.run.runTimeLimitMs,
           batchDeadlineUtcMs: batchDeadline,
         });
@@ -1069,6 +1162,7 @@ export function assembleWorkExecution(options: {
           recovery: attempt.inputSnapshot.recovery?.selection ?? { mode: 'new' }, cwdRoot: 'managed-work' });
         if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
         void started.context.completion!.then(async result => {
+          runtimeCompletions.delete(attempt.id);
           if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
           readers.delete(started.context.request.invocationId);
           routes.delete(attempt.id);
@@ -1076,8 +1170,7 @@ export function assembleWorkExecution(options: {
             && attempts.getAttempt(attempt.projectId, attempt.id).status === 'verifying') {
             try { await taskVerification?.execute(attempt.projectId, attempt.id); }
             catch (error) {
-              store.recordRunReason(attempt.projectId, attempt.runId,
-                taskVerificationFailureReason(error));
+              recordTaskVerificationFailure(session, attempt, error, now());
             }
           }
           // Verification and code rework still own the Run after Runtime completion.
@@ -1087,8 +1180,9 @@ export function assembleWorkExecution(options: {
           settleRun(attempt.projectId, attempt.runId, fence);
           scheduler.wake(attempt.projectId, attempt.runId);
           try { options.notificationWake?.(); } catch { /* notifications do not change settlement */ }
-        }, () => undefined);
+        }, () => { runtimeCompletions.delete(attempt.id); settleRun(attempt.projectId, attempt.runId, fence); });
       } catch (error) {
+        runtimeCompletions.delete(attempt.id);
         cancelRequested.delete(attempt.id);
         dispatches.delete(attempt.id);
         // Preparation/launch uncertainty must keep this Host occupied.
@@ -1145,6 +1239,12 @@ export function assembleWorkExecution(options: {
       return { projectId, attemptId, owner: attempt.owner, hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion };
     },
     async cancel(identity: WorkResourceIdentity) {
+      const preparing = planningPreparation.get(identity.attemptId);
+      if (preparing && !execution.get(identity.projectId, identity.attemptId)) {
+        cancelRequested.add(identity.attemptId);
+        await preparing;
+        if (!execution.get(identity.projectId, identity.attemptId)) return null;
+      }
       if (!execution.get(identity.projectId, identity.attemptId)) { cancelRequested.add(identity.attemptId); return null; }
       const completion = await execution.cancel(identity);
       // 取消停止后同样走持久事实结算：停止未确认/现场仍保留时保留或隔离占槽。
@@ -1184,7 +1284,10 @@ export function assembleWorkExecution(options: {
       await finalization?.close();
       await scheduler.close();
       const result = await execution.close();
-      const pendingAttemptIds = [...new Set([...pending(), ...result.pendingAttemptIds])];
+      const pendingAttemptIds = [...new Set([...pending(), ...result.pendingAttemptIds])].filter(attemptId => {
+        const attempt = session.database.prepare('SELECT project_id FROM attempts WHERE id=?').get(attemptId) as { project_id: string } | undefined;
+        return !attempt || !execution.isShutdownSafe(attempt.project_id, attemptId);
+      });
       const integration = options.integration?.awaitQuiesce ? await options.integration.awaitQuiesce(1000) : {confirmed:true};
       closed = result.closed && pendingAttemptIds.length === 0 && integration.confirmed;
       return { closed, pendingAttemptIds };

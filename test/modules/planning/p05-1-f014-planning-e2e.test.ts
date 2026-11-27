@@ -118,6 +118,9 @@ async function seedDraft(rig: Rig): Promise<{ projectId: string; featureId: stri
     schemaVersion: 2,
     strategies: { defaultStrategy: FAKE_STRATEGY, purposeStrategies: { planner: FAKE_STRATEGY } },
   });
+  await submit('settings.project.create', { kind: 'project', projectId }, {
+    schemaVersion: 2, policies: { verification: planningVerificationPolicy },
+  });
   await submit('phase.create', { kind: 'project', projectId }, {
     id: 'phase-1', title: 'P05-1 F-014', description: null, labels: [],
   });
@@ -349,3 +352,4 @@ function authorityBinding(
     strategy: TOOL_STRATEGY,
   };
 }
+import { planningVerificationPolicy } from '../../helpers/planning/verification-catalog-fixture.ts';

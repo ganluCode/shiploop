@@ -60,7 +60,7 @@ export function publicWorkRecordingManifestSummary(record: WorkRecordingManifest
 }
 export function validateWorkRecordingTarget(input: unknown, operation: string, body = false) {
   const raw = requirePlainObject(input, { operation }, 'input');
-  rejectUnknownKeys(raw, body ? ['projectId', 'sessionId', 'attemptId', 'artifactId']
+  rejectUnknownKeys(raw, body ? ['projectId', 'runId', 'sessionId', 'attemptId', 'artifactId']
     : ['projectId', 'runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor'], { operation }, 'input');
   const keys = ['runId', 'attemptId', 'sessionId'].filter(key => raw[key] !== undefined);
   if (keys.length !== 1) throw validationError({ operation }, 'input', 'Exactly one recording parent is required');

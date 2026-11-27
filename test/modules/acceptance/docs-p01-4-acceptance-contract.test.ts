@@ -100,7 +100,7 @@ describe('F-001 P01-4 验收契约文档', () => {
 
   it('声明的 schemaVersion / 导出格式版本 / 迁移版本与实现的真实常量一致', () => {
     expect(SETTINGS_SCHEMA_VERSION).toBe(2);
-    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(1);
+    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(2);
     expect(GLOBAL_SETTINGS_ID).toBe('global');
     // P01-4 时期事实：当时迁移止于 v2；P02-2 / F-006 起新增 v3 command_receipts，
     // P01-4 时期的 v1/v2 必须原样保留为前缀（历史事实不改写）。

@@ -297,7 +297,35 @@ export function createSqliteRunDispatchSettlement(
            AND ((a.invocation_id IS NULL AND a.started_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.attempt_id = a.id))
              OR EXISTS (SELECT 1 FROM sessions s WHERE s.attempt_id = a.id AND s.id = a.session_id
-               AND s.project_id = a.project_id AND s.status = 'stopped' AND s.stopped_at IS NOT NULL))
+               AND s.project_id = a.project_id AND (
+                 (s.status = 'stopped' AND s.stopped_at IS NOT NULL)
+                 OR (s.status = 'ended' AND EXISTS (
+                   SELECT 1 FROM state_events e JOIN artifacts proof
+                     ON proof.project_id=e.project_id AND proof.id=json_extract(e.payload,'$.evidenceRef')
+                     AND proof.status='ready'
+                   WHERE e.project_id=a.project_id AND e.run_id=a.run_id AND e.attempt_id=a.id
+                     AND e.event_type='work.recovery.updated'
+                     AND e.sequence=(SELECT MAX(latest.sequence) FROM state_events latest
+                       WHERE latest.project_id=a.project_id AND latest.run_id=a.run_id AND latest.attempt_id=a.id
+                         AND latest.event_type='work.recovery.updated'
+                         AND json_extract(latest.payload,'$.phase') IN ('observed','recorded','reprobed'))
+                     AND json_extract(e.payload,'$.phase') IN ('recorded','reprobed')
+                     AND json_extract(e.payload,'$.kind')='work-startup-recovery'
+                     AND json_extract(e.payload,'$.stopConfirmed')=1
+                     AND json_extract(e.payload,'$.owner')=a.owner_id
+                     AND json_extract(e.payload,'$.hostInstanceId')=a.host_instance_id
+                     AND json_extract(e.payload,'$.executionVersion')=a.execution_version
+                     AND json_type(e.payload,'$.processIdentity')='object'
+                     AND json_type(e.payload,'$.gaps')='array'
+                     AND NOT EXISTS (SELECT 1 FROM json_each(e.payload,'$.gaps') gap
+                       WHERE gap.value IS NULL
+                         OR gap.value NOT IN ('workspace_not_reconciled','terminal_attempt_reconciliation_required'))
+                 ))
+               )))
+           AND NOT EXISTS (SELECT 1 FROM git_operations g WHERE g.attempt_id=a.id
+             AND (g.status IN ('pending','unknown') OR g.delivery_status='pending'))
+           AND NOT EXISTS (SELECT 1 FROM workspace_operations w WHERE w.attempt_id=a.id
+             AND w.status IN ('pending','reconcile_required'))
            AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.owner_id = a.id
              AND l.state IN ('held', 'quarantined')))` ,
     ).get(projectId, runId)!.count;

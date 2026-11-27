@@ -83,10 +83,11 @@ export const ACTIVE_EXECUTION_STATUSES = [
 export type ActiveExecutionStatus = (typeof ACTIVE_EXECUTION_STATUSES)[number];
 
 /**
- * 待执行工作的 Task 状态集合：pending（尚未执行）与 failed（显式返工候选）。
- * passed/skipped/cancelled 视为本次范围内无待执行工作（no_work 判定输入）。
+ * Explicit authorization candidates: pending, failed and cancelled.
+ * Preview is read-only; start atomically requeues only cancelled candidates.
+ * passed/skipped are never requeued.
  */
-export const EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES = ['pending', 'failed'] as const;
+export const EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES = ['pending', 'failed', 'cancelled'] as const;
 
 /** 预览状态词汇（冻结）：ready / no_work / blocked。 */
 export const EXECUTION_PREVIEW_STATUSES = ['ready', 'authorization_ready', 'no_work', 'blocked'] as const;
@@ -177,7 +178,7 @@ export interface RequiredInputUnavailableBlockedReason {
 export type ExecutionPreviewBlockedReason =
   | import('./execution-preflight.js').ExecutionPreflightIssue
   | PlanApprovalBlockedReason
-  | { readonly kind: 'verification_policy'; readonly featureId: string; readonly reason: 'task_check_policy_missing' | 'feature_check_scope_missing' }
+  | { readonly kind: 'verification_policy'; readonly featureId: string; readonly taskId?: string; readonly reason: 'task_check_policy_missing' | 'feature_check_scope_missing' }
   | ProjectNotActiveBlockedReason
   | PhaseNotExecutableBlockedReason
   | FeatureDependencyBlockedReason
@@ -320,6 +321,7 @@ export interface ExecutionPreviewCodeIdentity {
 
 /** 逐 Task 策略摘要（策略副本内容身份 = computeExecutionStrategyCopyDigest）。 */
 export interface ExecutionPreviewTaskSummary {
+  readonly checkKeys?: readonly string[];
   readonly taskId: string;
   readonly status: string;
   readonly strategyCopyDigest: string;

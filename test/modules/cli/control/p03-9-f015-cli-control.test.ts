@@ -82,6 +82,18 @@ describe('F-015 控制命令参数映射（纯解析）', () => {
       expectedRevision: 2,
     });
 
+    const recoveryOnly = parseAppCliArgs(
+      ['execution', 'resume', '--project', PROJECT_ID, '--run', RUN_ID, '--revision', '2', '--recovery-only'],
+      {},
+    );
+    expect(recoveryOnly).toMatchObject({
+      commandId: 'execution.resume',
+      targetKind: 'run',
+      targetId: RUN_ID,
+      expectedRevision: 2,
+      recoveryOnly: true,
+    });
+
     /* 显式 --command-id 保留原身份（重复提交命中服务端摘要重放）。 */
     const explicit = parseAppCliArgs(
       ['execution', 'pause', '--project', PROJECT_ID, '--run', RUN_ID, '--revision', '1',
@@ -235,6 +247,14 @@ describe('F-015 提交前输入拒绝', () => {
         ),
       ).toThrow(AppCliParseError);
     }
+    expect(() => parseAppCliArgs(
+      ['execution', 'resume', '--project', PROJECT_ID, '--batch', BATCH_ID, '--revision', '1', '--recovery-only'],
+      {},
+    )).toThrow(AppCliParseError);
+    expect(() => parseAppCliArgs(
+      ['execution', 'pause', '--project', PROJECT_ID, '--run', RUN_ID, '--revision', '1', '--recovery-only'],
+      {},
+    )).toThrow(AppCliParseError);
   });
 });
 
@@ -244,6 +264,14 @@ describe('F-015 提交前输入拒绝', () => {
  * ------------------------------------------------------------------ */
 
 describe('F-015 控制命令回执视图（不宣称已暂停/停止/完成）', () => {
+  it('reports a completed recovery-only operation with the Run still paused', () => {
+    const view = buildExecutionControlCommandView(COMMAND_ID, false, 'execution.resume', {
+      ...{ resumed: false, recoveryOnly: true } as const,
+      targetKind: 'run', targetId: RUN_ID, status: 'paused', revision: 2, runIds: [],
+    });
+    expect(view).toMatchObject({ outcome: 'recovery_only', status: 'paused', finalState: true });
+    expect(view.note).toContain('保持暂停');
+  });
   it('pausing/cancelling 输出等待收尾说明与查询下一步，不写成已暂停/已停止', () => {
     const pausing = buildExecutionControlCommandView(
       COMMAND_ID, false, 'execution.pause',
@@ -412,6 +440,15 @@ function runControlFixture(
 }
 
 describe('F-015 控制诊断视图（显式下一步与证据引用）', () => {
+  it('points a queued Planner with a repository binding mismatch to Run cancellation', () => {
+    const fixture = runControlFixture(['none']);
+    const result = { ...fixture,
+      run: { ...fixture.run, purpose: 'plan' as const, status: 'queued' as const, reason: 'repository_binding_changed' },
+      attempts: { records: [], truncated: false } };
+    expect(formatExecutionControlQueryView(buildExecutionControlQueryView(result))).toContain('execution cancel --run');
+    expect(buildExecutionControlQueryView({ ...result, attempts: fixture.attempts }).nextActionNotes).toEqual([]);
+  });
+
   it('nextActions 附带可理解说明；stop_reconcile 指向停止证据核对', () => {
     const view = buildExecutionControlQueryView(
       runControlFixture(['stop_reconcile', 'resume_blocked_occupancy']),

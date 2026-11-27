@@ -92,6 +92,28 @@ async function fixture() {
   return { box, db, ids, inputSnapshot, insertAttempt, insertArtifact, store, createInput, progressInput };
 }
 
+it.each([false,true])('retains the first real Run start across Sessions; missing historical projection=%s', async(historical)=>{
+  const f=await fixture();
+  try {
+    f.insertAttempt();
+    const store=f.store(()=>NOW+1000);
+    store.createWorkSession(f.createInput());
+    expect(f.db.prepare('SELECT started_at FROM runs WHERE id=?').get(f.ids.runId)).toEqual({started_at:null});
+    if(historical)f.db.prepare("UPDATE sessions SET status='started',started_at=?,last_activity_at=? WHERE id='session-1'").run(NOW+1000,NOW+1000);
+    else {
+      store.applyWorkSessionProgress(f.progressInput({kind:'started'}));
+      expect(f.db.prepare('SELECT started_at,status FROM runs WHERE id=?').get(f.ids.runId)).toEqual({started_at:NOW+1000,status:'running'});
+    }
+    f.db.prepare("UPDATE sessions SET status='stopped',ended_at=?,stopped_at=? WHERE id='session-1'").run(NOW+1000,NOW+1000);
+    f.db.prepare("UPDATE attempts SET status='failed',ended_at=? WHERE id='attempt-1'").run(NOW+1000);
+    f.insertAttempt({id:'attempt-2',number:2});
+    const later=f.store(()=>NOW+2000);
+    later.createWorkSession(f.createInput({sessionId:'session-2',attemptId:'attempt-2'}));
+    later.applyWorkSessionProgress(f.progressInput({kind:'started',sessionId:'session-2',attemptId:'attempt-2'}));
+    expect(f.db.prepare('SELECT started_at FROM runs WHERE id=?').get(f.ids.runId)).toEqual({started_at:NOW+1000});
+  } finally {f.box.close();}
+});
+
 describe('P03-6 F-006 migration v20 work session schema', () => {
   it('appends v20 without changing the delivered v1-v19 checksums', () => {
     expect(SQLITE_MIGRATIONS[19]?.version).toBe(20);
@@ -470,7 +492,9 @@ describe('P03-6 F-006 work session store on real SQLite', () => {
       store.applyWorkSessionProgress(f.progressInput({ kind: 'stopped', expectedRevision: 3 }));
       expect(f.db.prepare('SELECT * FROM tasks WHERE id = ?').get('t-1')).toEqual(before.task);
       expect(f.db.prepare('SELECT * FROM execution_batches').all()).toEqual(before.batch);
-      expect(f.db.prepare('SELECT * FROM runs').all()).toEqual(before.runs);
+      expect(f.db.prepare('SELECT * FROM runs').all()).toMatchObject(before.runs.map((row:any)=>{
+        const {status,reason,started_at,revision,updated_at,...identityAndLimits}=row;return identityAndLimits;
+      }));
       // Attempt 的业务状态/预算身份不变，仅阶段随执行推进。
       const attempt = f.db.prepare('SELECT status, number, execution_version, owner_id FROM attempts WHERE id = ?').get('attempt-1');
       expect(attempt).toMatchObject({ status: 'preparing', number: 1, execution_version: 1, owner_id: 'owner-1' });

@@ -373,7 +373,7 @@ export function buildExecutionBudgetStatus(
     const runNow = run.endedAtUtcMs ?? now;
     const runDecision = evaluateRunBudgetReservation(
       { maxAttemptsPerRun: run.maxAttemptsPerRun, runTimeLimitMs: run.runTimeLimitMs },
-      { attemptsCreated: run.attemptsCreated, startedAtUtcMs: run.startedAtUtcMs },
+      run,
       runNow,
     );
     if (!isExecutionTerminalStatus(run.status)) {
@@ -404,8 +404,7 @@ export function buildExecutionBudgetStatus(
       attemptsCreated: run.attemptsCreated,
       startedAt: isoOr(run.startedAtUtcMs),
       endedAt: isoOr(run.endedAtUtcMs),
-      elapsedMs:
-        run.startedAtUtcMs === null ? null : runNow - requirePositiveSafeInteger(run.startedAtUtcMs, 'startedAtUtcMs'),
+      elapsedMs: runDecision.dimensions.runTimeLimitMs.used,
       reason: run.reason,
       createdAt: new Date(requirePositiveSafeInteger(run.createdAtUtcMs, 'createdAtUtcMs')).toISOString(),
     };

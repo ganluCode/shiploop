@@ -39,6 +39,8 @@
  *   不追溯既有 Task 副本（F-001 捕获语义），换 Run 不清 Task 累计计数（F-006）。
  */
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { runElapsedMs } from '../ports/execution-time-limits.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import { mapProjectLookupError } from '../ports/authorization.js';
 import { createCompletedReceipt, createRejectedReceipt, mapStorageError, PublicError } from '../ports/commands.js';
@@ -141,6 +143,55 @@ export function submitExecutionBudgetRevise(
     transaction.saveReceipt(receipt);
     return receipt;
   };
+  if (envelope.payload.runId !== undefined) {
+    const run = transaction.getExecutionRun(projectId, envelope.payload.runId);
+    if (run.batchId !== batch.id) return rejected({ reason: 'run_batch_mismatch' });
+    if (run.revision !== envelope.expectedRevision) return rejected({
+      reason: 'budget_revision_stale', expectedRevision: envelope.expectedRevision, actualRevision: run.revision,
+    });
+    const elapsed = runElapsedMs(run, now);
+    const runDeadlineExpired = elapsed !== null && elapsed >= run.runTimeLimitMs;
+    const manualPauseAfterExhaustion = run.reason === 'user_pause' && run.pauseRequestedAtUtcMs !== null
+      && (runDeadlineExpired || run.attemptsCreated >= run.maxAttemptsPerRun);
+    const togglingAttemptCap = Number.isFinite(budget.run.maxAttemptsPerRun) !== Number.isFinite(run.maxAttemptsPerRun);
+    const manualToggle = togglingAttemptCap && run.reason === 'user_pause' && run.pauseRequestedAtUtcMs !== null;
+    const revisableReason = run.reason === 'budget_exhausted'
+      || (runDeadlineExpired && (run.reason === 'parent_deadline' || run.reason === 'category_not_switchable'));
+    if (!['queued', 'running'].includes(batch.status) || batch.pauseRequestedAtUtcMs !== null
+      || run.purpose !== 'execute' || run.status !== 'paused'
+      || !(manualToggle || manualPauseAfterExhaustion || (run.pauseRequestedAtUtcMs === null && revisableReason))) {
+      return rejected({ reason: 'run_budget_not_revisable' });
+    }
+    if (!isDeepStrictEqual(budget.batch, batch.budgetSnapshot.batch)) {
+      return rejected({ reason: 'run_revision_requires_unchanged_batch_budget' });
+    }
+    const previous = { maxAttemptsPerRun: run.maxAttemptsPerRun, runTimeLimitMs: run.runTimeLimitMs };
+    const revised = budget.run;
+    if ((togglingAttemptCap && revised.runTimeLimitMs !== previous.runTimeLimitMs)
+      || Number.isFinite(revised.runTimeLimitMs) !== Number.isFinite(previous.runTimeLimitMs)
+      || (!togglingAttemptCap && revised.maxAttemptsPerRun < previous.maxAttemptsPerRun)
+      || revised.runTimeLimitMs < previous.runTimeLimitMs
+      || isDeepStrictEqual(previous, revised)) return rejected({ reason: 'revision_not_increased' });
+    if (revised.maxAttemptsPerRun <= run.attemptsCreated
+      || (elapsed !== null && elapsed >= revised.runTimeLimitMs)) {
+      return rejected({ reason: 'run_budget_still_exhausted' });
+    }
+    if (!transaction.reviseRunBudget) throw new PublicError('unsupported', operation);
+    const updated = transaction.reviseRunBudget({
+      projectId, batchId: batch.id, runId: run.id, expectedRevision: run.revision, ...revised,
+    });
+    const receipt = createCompletedReceipt({
+      ...identity,
+      resultRef: createResultRef(randomBytes(32)),
+      result: { schemaVersion: 1, batchId: batch.id, runId: run.id, runRevision: updated.revision,
+        approvedBy: identity.principalId, reason: envelope.payload.reason,
+        revisedAt: identity.completedAt,
+        previous: { ...previous, maxAttemptsPerRun: Number.isFinite(previous.maxAttemptsPerRun) ? previous.maxAttemptsPerRun : null },
+        revised: { ...revised, maxAttemptsPerRun: Number.isFinite(revised.maxAttemptsPerRun) ? revised.maxAttemptsPerRun : null } },
+    });
+    transaction.saveReceipt(receipt);
+    return receipt;
+  }
   if (batch.budgetRevision !== envelope.expectedRevision) {
     return rejected({
       reason: 'budget_revision_stale',

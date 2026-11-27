@@ -2,6 +2,19 @@ import { createHmac } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createFeishuResultsChannel } from '../../../packages/host/src/runtime/production-feishu.js';
 
+it('uses the Batch and closeout stage as the subject of composition failures', async () => {
+  const bodies: any[] = [];
+  const channel = createFeishuResultsChannel({ locale: 'zh-CN', webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    fetch: async (_url, init) => { bodies.push(JSON.parse(String(init?.body))); return new Response('{"code":0}'); } });
+  await channel.send({ deliveryId: 'batch-failed', attempt: 1, signal: new AbortController().signal,
+    summary: { kind: 'integration_status', status: 'blocked', notificationScope: 'batch', batchId: 'batch-1',
+      phaseId: 'P05', featureCode: 'P05-F02', executionStage: 'batch_finalization', blockReasons: ['verification_failed'] } });
+  expect(bodies[0].card.header.title.content).toBe('[shiploop] Batch 组合验收失败');
+  expect(JSON.stringify(bodies[0])).toContain('关联 Feature');
+  expect(JSON.stringify(bodies[0])).toContain('batch-1');
+  expect(JSON.stringify(bodies[0])).toContain('batch_finalization');
+});
+
 it('does not turn successful integrations or unknown informational events into execution failures', async () => {
   const bodies: string[] = [];
   const channel = createFeishuResultsChannel({ webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
@@ -117,7 +130,7 @@ it('sends a signed card with a bounded safe summary and supports event switches'
       expect.objectContaining({ tag: 'div', text: { tag: 'lark_md', content: '**项目与任务**' } }),
       expect.objectContaining({ tag: 'div', fields: expect.arrayContaining([
         expect.objectContaining({ text: { tag: 'plain_text', content: '难度\nmedium' } }),
-        expect.objectContaining({ text: { tag: 'plain_text', content: 'Token（不含缓存）\n1.3k' } }),
+        expect.objectContaining({ text: { tag: 'plain_text', content: 'Token（含缓存）\n1.3k（已记录部分）' } }),
       ]),
       }),
     ]) }, timestamp: '1700000000',
@@ -128,6 +141,24 @@ it('sends a signed card with a bounded safe summary and supports event switches'
   await channel.send({ deliveryId: 'delivery-3', attempt: 1, signal,
     summary: { kind: 'model_fallback', resultCategory: 'quota_blocked', provider: 'backup', model: 'model' } });
   expect(JSON.stringify(bodies[1])).toContain('切换备用模型');
+});
+
+it.each([
+  { usage: { inputTokens: 5266687, outputTokens: 71844, cacheReadTokens: 5096704 }, total: '5.3M', rate: '96.8%' },
+  { usage: { inputTokens: 999999, outputTokens: 1, cacheReadTokens: 0 }, total: '1.0M', rate: '0.0%' },
+  { usage: { inputTokens: 8000, outputTokens: 300, cacheReadTokens: 6000 }, total: '8.3k', rate: '75.0%' },
+  { usage: { inputTokens: 8000, outputTokens: 300, cacheReadTokens: 6000, partial: true }, total: '8.3k（已记录部分）', rate: '75.0%（已记录部分）' },
+  { usage: { inputTokens: 1000, outputTokens: 300, cacheReadTokens: 0 }, total: '1.3k', rate: '0.0%' },
+  { usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 }, total: '0.0k', rate: '未知' },
+  { usage: { inputTokens: 1000, outputTokens: 300 }, total: '1.3k（已记录部分）', rate: '未知' },
+])('renders cache-inclusive usage and weighted hit rate: $rate', async ({ usage, total, rate }) => {
+  const bodies: string[] = [];
+  const channel = createFeishuResultsChannel({ locale: 'zh-CN', webhookUrl: 'https://open.feishu.cn/open-apis/bot/v2/hook/test',
+    fetch: async (_url, init) => { bodies.push(String(init?.body)); return new Response('{"code":0}'); } });
+  await channel.send({ deliveryId: 'usage', attempt: 1, signal: new AbortController().signal,
+    summary: { kind: 'task_terminal', status: 'passed', tokenUsage: usage } });
+  expect(bodies[0]).toContain(JSON.stringify(`Token（含缓存）\n${total}`));
+  expect(bodies[0]).toContain(JSON.stringify(`缓存命中率\n${rate}`));
 });
 
 it('confirms cancellation only after the in-flight sender has actually stopped', async () => {

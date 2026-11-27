@@ -59,6 +59,7 @@ import {
   formatExecutionReviseView,
   formatExecutionStartView,
   parseExecutionBudgetDocument,
+  DEFAULT_EXECUTION_BUDGET,
 } from './app/execution.js';
 import type { ExecutionBudgetWire } from './app/execution.js';
 import {
@@ -1355,12 +1356,17 @@ async function executeRetentionCommand(
     for (const component of report.referencedRetained.components) {
       lines.push(`  retained ${component.kind}: ${component.status}${component.bytes === undefined ? '' : ` bytes=${component.bytes}`}`);
     }
+    if (report.cleanupPreview) {
+      const { digest, items, bytes } = report.cleanupPreview;
+      lines.push(`  cleanup preview: digest=${digest} items=${items} bytes=${bytes}`);
+    }
     lines.push('');
     return emitSuccess(io, command, view, lines.join('\n'));
   }
   const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
   const receipt = await client.submitRetentionCleanup(
     { ...(command.explicitCommandId !== undefined ? { commandId: command.explicitCommandId } : {}),
+      ...(command.previewDigest !== undefined ? { previewDigest: command.previewDigest } : {}),
       ...(issuedAt !== undefined ? { issuedAt } : {}) },
     envelopeIdentityOptions(command.explicitCommandId, issuedAt),
   );
@@ -2465,9 +2471,15 @@ async function executeExecutionCommand(
           expectedRevision: command.revision,
           budget: inputs.budget,
           reason: command.reason,
+          ...(command.runId === undefined ? {} : { runId: command.runId }),
         },
         envelopeIdentityOptions(command.explicitCommandId, issuedAt),
       );
+      if (command.runId !== undefined) {
+        return emitDomainReceipt(io, command, receipt,
+          (commandId, replayed, result) => ({ commandId, replayed, result }),
+          view => JSON.stringify(view));
+      }
       return emitDomainReceipt(
         io,
         command,
@@ -2503,6 +2515,7 @@ async function executeExecutionCommand(
       const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
       const receipt = await client.finalizeBatch(
         {
+          ...(command.reverification === undefined ? {} : { reverification: command.reverification }),
           ...(command.repairAuthorizationId===undefined?{}:{repairAuthorizationId:command.repairAuthorizationId}),
           projectId: command.projectId,
           phaseId: command.phaseId,
@@ -2706,6 +2719,32 @@ async function executeExecutionCommand(
       );
       return emitControlCommandReceipt(io, command, 'execution.resume', receipt);
     }
+    case 'execution.reverify-integration': {
+      const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
+      const receipt = await client.submitCommand({ operation: 'git.operation.start',
+        scope: { kind: 'project', projectId: command.projectId }, expectedRevision: command.revision,
+        payload: { featureId: command.featureId, runId: command.runId, batchId: command.batchId,
+          operationId: command.operationId, resolution: { expectedHead: command.expectedHead,
+            files: [], retryVerification: true, ...(command.candidateCommit === undefined ? {} : { candidateCommit: command.candidateCommit }) } },
+      }, envelopeIdentityOptions(command.explicitCommandId, issuedAt));
+      if (receipt.status !== 'completed') return emitCommandReceipt(io, command, receipt);
+      const result = receipt.result as Record<string, unknown> | null;
+      if (result?.operationId !== command.operationId || result.runId !== command.runId || result.runtimeCalled !== false) {
+        throw new Error('integration_reverification_response_invalid');
+      }
+      if (result.outcome === 'verification_failed') {
+        return emitFailure(io, command.json, { exitCode: 1, command: command.commandId,
+          code: 'conflict', message: '集成重验未通过', commandId: receipt.commandId,
+          details: { reason: 'verification_failed', checks: result.checks } });
+      }
+      if (result.outcome === 'verification_authorized') {
+        return emitSuccess(io, command, result, `集成重验已授权，等待检查结果 run=${command.runId}\n`);
+      }
+      if (result.outcome !== 'resolved') {
+        throw new Error('integration_reverification_response_invalid');
+      }
+      return emitSuccess(io, command, result, `集成重验通过 run=${command.runId}\n`);
+    }
     case 'execution.retry-final': {
       const issuedAt = await replayIssuedAt(client, command.explicitCommandId);
       const receipt = await client.retryFinalExecution(
@@ -2773,6 +2812,7 @@ async function controlCommand(
         ? { runId: command.targetId }
         : { batchId: command.targetId }),
       expectedRevision: command.expectedRevision,
+      ...('recoveryOnly' in command && command.recoveryOnly === true ? { recoveryOnly: true as const } : {}),
       ...(command.explicitCommandId !== undefined ? { commandId: command.explicitCommandId } : {}),
     },
     envelopeIdentityOptions(command.explicitCommandId, issuedAt),
@@ -2816,7 +2856,9 @@ function emitControlFailure(
     exitCode: exitCodeForReceiptStatus('rejected'),
     command: command.commandId,
     code: receipt.error.code,
-    message: receipt.error.message,
+    message: receipt.error.details?.reason === 'integration_reverification_required'
+      ? 'Run 正在等待集成重验。请使用 shiploop execution reverify-integration --help。'
+      : receipt.error.message,
     commandId: receipt.commandId,
     ...(receipt.error.details !== undefined ? { details: receipt.error.details } : {}),
   });
@@ -4572,6 +4614,10 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
       : command.commandId === 'execution.start' && command.retryBatchId === undefined
         ? command.inputFile
         : undefined;
+  if (executionBudgetFile === undefined &&
+    (command.commandId === 'execution.preview' || (command.commandId === 'execution.start' && command.retryBatchId === undefined))) {
+    executionBudget = DEFAULT_EXECUTION_BUDGET;
+  }
   if (executionBudgetFile !== undefined) {
     try {
       executionBudget = parseExecutionBudgetDocument(
@@ -4698,7 +4744,9 @@ export async function runAppCli(options: RunAppCliOptions): Promise<AppCliRunRes
   // task.continue 同样同步核对现场并受控提交（含项目 Git hooks）；10s 超时后
   // 重发可能撞上尚未结算的 pending 提交。两类长操作均使用有限预算，注入逐字段优先。
   const commandTimeouts: HostClientTimeouts | undefined =
-    command.commandId === 'execution.finalize'
+    command.commandId === 'execution.resume' || command.commandId === 'execution.reverify-integration'
+      ? { appRequestMs: 300_000, submitBudgetMs: 300_000, ...(options.timeouts ?? {}) }
+      : command.commandId === 'execution.finalize'
       ? { appRequestMs: 60_000, submitBudgetMs: 120_000, ...(options.timeouts ?? {}) }
       : command.commandId === 'workspace.discard' || command.commandId === 'task.continue'
       ? { appRequestMs: 60_000, submitBudgetMs: 120_000, ...(options.timeouts ?? {}) }

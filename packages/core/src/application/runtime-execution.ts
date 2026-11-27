@@ -25,6 +25,7 @@
  *   （超时政策是请求字段，执行与停止路径属 F-010）。
  */
 import { validateRuntimeRecoveryRecording } from '../ports/runtime-recovery-recording.js';
+import { debugSpan } from './execution-debug.js';
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
 import { validateRuntimeStrategyCapabilities } from '../ports/runtime-capabilities.js';
 import { isStorageError } from '../ports/errors.js';
@@ -174,6 +175,8 @@ export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps)
       });
       // 结果拒绝必须由消费方观察；未观察时静默保留在句柄上（不触发 unhandled）。
       result.catch(() => undefined);
+      debugSpan('runtime.result', () => result, { ...request.identity, invocationId: request.invocationId,
+        provider: request.strategy.provider, model: request.strategy.model });
 
       const stopped = new Promise<RuntimeStopEvidence>((resolve, reject) => {
         Promise.resolve(handle.stopped).then((raw) => {

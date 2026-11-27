@@ -73,6 +73,7 @@ import type {
 } from '../ports/planning-query.js';
 import { createArtifactVerifier, isArtifactVerifyError } from './artifact-verify.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
+import { checkAvailableForTask } from '../ports/task-verification-policy.js';
 
 /** 规划查询服务（三个只读入口；principal 由可信装配显式传入）。 */
 export interface PlanningQueryService {
@@ -255,6 +256,8 @@ export function createPlanningQueryService(options: PlanningQueryServiceOptions)
     if (computePlanningCandidateDigest(candidate) !== context.candidateDigest) {
       planningCandidateBodyError(operation, 'candidate_digest_mismatch');
     }
+    const budgetView = executionBudgetReads.readExecutionBudgetView(context.projectId, view.run.batchId);
+    const policy = budgetView && mergeEffectiveSettings(budgetView.settings).policies.verification?.value;
     return {
       state: 'published',
       artifact: {
@@ -285,6 +288,13 @@ export function createPlanningQueryService(options: PlanningQueryServiceOptions)
         checkRefs: [...intent.checkRefs],
         moduleRefs: [...intent.moduleRefs],
         impactScope: [...intent.impactScope],
+        ...(intent.intent === undefined ? {} : { intent: intent.intent, bindingStatus:
+          intent.intent.kind === 'new_test' ? 'registration_required'
+            : intent.intent.kind === 'static_review' ? 'review_required'
+              : intent.checkRefs.every(id => policy?.checkDefinitions?.some(check =>
+                check.checkKey === id && checkAvailableForTask(policy, check, context.featureId)))
+                && intent.moduleRefs.every(id => policy?.modules?.some(module => module.moduleKey === id))
+                ? 'available' : 'policy_changed' }),
       })),
     };
   }

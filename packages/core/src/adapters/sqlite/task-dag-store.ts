@@ -6,6 +6,7 @@ import { createSqliteExecutionAccess } from './execution-store.js';
 import { createSqlitePlanAccess } from './plan-store.js';
 import { createSqliteStateAccess, transactSqliteConsistentRead } from './state-store.js';
 import type { SqliteStorageSession } from './session.js';
+import { recoveredTaskEvidence } from './task-evidence-runs.js';
 
 export function createSqliteTaskDagStore(session: SqliteStorageSession): TaskDagStore {
   const operation = 'TaskDagStore.read';
@@ -43,9 +44,14 @@ export function createSqliteTaskDagStore(session: SqliteStorageSession): TaskDag
               'SELECT id FROM artifacts WHERE id = ? AND project_id = ? AND status = ? AND version = ? AND content_hash = ? AND size_bytes = ? AND storage_locator = ? AND media_type = ?',
             ).get(ref.artifactId, projectId, 'ready', ref.version, ref.contentHash, ref.sizeBytes, ref.locator, ref.mediaType) !== undefined);
           });
+          const recoveredAttemptIds = task.status === 'passed' && history.some(attempt => attempt.status === 'failed')
+            ? (db.prepare(`SELECT a.id FROM attempts a WHERE a.project_id=? AND a.task_id=? AND a.execution_version=?
+                AND ${recoveredTaskEvidence}`).all(projectId, task.id, row.execution_version) as { id: string }[]).map(attempt => attempt.id)
+            : [];
           return { taskId: task.id, kind: row.kind as 'coding' | 'planning', manualBlock: row.manual_block === 1,
             executionVersion: row.execution_version, attemptCounter: row.attempt_counter,
-            codeAttemptsUsed: row.code_attempts_used, attempts: history };
+            codeAttemptsUsed: row.code_attempts_used, attempts: history,
+            ...(recoveredAttemptIds.length ? { recoveredAttemptIds } : {}) };
         });
         const inputs: TaskDagView['inputs'][number][] = [];
         let inputsAvailable = true;

@@ -55,7 +55,7 @@ it('有序备用链、连接未耗尽不切换，新的 Task 重新首选；无�
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-it('真实 SDK 遇本机模拟 429 后，Core 确认旧 Runner 停止再持久切换备用，不修改 Task 默认副本', async () => {
+it.each([false, true])('真实 SDK 遇本机模拟 429 后持久切换备用，收尾交错扫描=%s', async interleaveSettlement => {
   const built = await import(new URL('../../../packages/host/dist/runtime/production-pi.js', import.meta.url).href);
   const factory = built.productionPiOptions as typeof import('../../../packages/host/src/runtime/production-pi.js').productionPiOptions;
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'pi-fallback-work-')));
@@ -77,6 +77,8 @@ it('真实 SDK 遇本机模拟 429 后，Core 确认旧 Runner 停止再持久�
   });
   let binding: Awaited<ReturnType<typeof openBindingFixture>> | undefined;
   let core: Awaited<ReturnType<typeof openCoreApplication>> | undefined;
+  const settlementStates: unknown[] = [];
+  let checkedInterleaving = false;
   try {
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     const port = (server.address() as { port: number }).port;
@@ -92,9 +94,27 @@ it('真实 SDK 遇本机模拟 429 后，Core 确认旧 Runner 停止再持久�
         cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] }],
         fullFallback: { checkRefs: ['local'] } },
     });
+    const runtimeFactory: NonNullable<typeof options.workRuntimeFactory> = context => {
+      const assembled = options.workRuntimeFactory!(context);
+      const routing = assembled.failureRouting!;
+      return { ...assembled, failureRouting: { ...routing, async authorize(input) {
+        if (interleaveSettlement && !checkedInterleaving) {
+          checkedInterleaving = true;
+          core!.workExecution.settleDispatch(input.projectId, input.runId);
+          await core!.workExecution.heartbeat();
+          await core!.workExecution.scan();
+          settlementStates.push(binding!.query('SELECT state FROM run_dispatch_claims ORDER BY claim_version DESC LIMIT 1'));
+        }
+        return routing.authorize(input);
+      } } };
+    };
     core = await openCoreApplication({ dataRoot: binding.box.dataRoot, capabilityCatalog: options.capabilityCatalog,
-      workRuntimeFactory: options.workRuntimeFactory, nowUtcMs: () => BINDING_NOW });
+      workRuntimeFactory: runtimeFactory, nowUtcMs: () => BINDING_NOW });
     await core.workExecution.scan();
+    if (interleaveSettlement) {
+      await expect.poll(() => settlementStates.length, { timeout: 12000 }).toBe(1);
+      expect(settlementStates).toEqual([{ state: 'held' }]);
+    }
     try { await expect.poll(() => calls, { timeout: 12000 }).toEqual(['primary', 'backup']); }
     catch (error) {
       const attempts = binding.session.database.prepare('SELECT id, status, error_kind FROM attempts ORDER BY number').all() as { id: string }[];

@@ -11,6 +11,7 @@ import { createSqliteAttemptDispatchAccess } from './attempt-dispatch.js';
 import { createSqliteExecutionSlotAccess } from './execution-slots.js';
 import type { SqliteStorageSession } from './session.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
+import { recoveredTaskEvidence } from './task-evidence-runs.js';
 
 export interface FeatureCloseoutLease { readonly signal: AbortSignal }
 
@@ -114,7 +115,7 @@ export function createSqliteFeatureCloseoutLease(session: SqliteStorageSession, 
         // it grants no Task launch or Work-lease authority and is never revived.
         const anchor = session.database.prepare(`SELECT a.id,a.owner_id,a.host_instance_id,a.execution_version
           FROM attempts a JOIN task_claim_receipts t ON t.project_id=a.project_id AND t.attempt_id=a.id
-          WHERE a.project_id=? AND a.run_id=? AND a.feature_id=? AND a.status='succeeded'
+          WHERE a.project_id=? AND a.run_id=? AND a.feature_id=? AND (a.status='succeeded' OR ${recoveredTaskEvidence})
             AND a.owner_id=? AND a.host_instance_id=? AND json_valid(t.receipt)
             AND json_extract(t.receipt,'$.dispatch.claimId')=? AND json_extract(t.receipt,'$.dispatch.claimVersion')=?
           ORDER BY a.rowid DESC LIMIT 1`).get(value.key.projectId, value.key.runId, value.key.featureId,

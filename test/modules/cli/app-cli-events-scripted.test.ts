@@ -29,6 +29,7 @@ import {
   CURRENT_HOST_CAPABILITIES,
   CURRENT_PROTOCOL_VERSION,
   CURRENT_SCHEMA_VERSION,
+  CURRENT_HANDSHAKE_SCHEMA_VERSION,
   HANDSHAKE_ROUTE,
 } from '../../../packages/host/src/index.ts';
 import {
@@ -105,7 +106,7 @@ async function startScriptedServer(identity: {
       });
       response.end(
         JSON.stringify({
-          schemaVersion: CURRENT_SCHEMA_VERSION,
+          schemaVersion: CURRENT_HANDSHAKE_SCHEMA_VERSION,
           protocolVersion: CURRENT_PROTOCOL_VERSION,
           hostInstanceId: identity.hostInstanceId,
           dataRootIdentity: identity.dataRootIdentity,

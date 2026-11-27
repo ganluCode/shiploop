@@ -1,4 +1,5 @@
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
+import { FeatureCloseoutDeliveryError } from '../ports/feature-closeout.js';
 import type { ControlledGitCommitService } from '../ports/controlled-git-commit.js';
 import type { GitOperationRecord } from '../ports/git-operations.js';
 import type {
@@ -106,6 +107,7 @@ export function createFeatureFinalizationService(options: FeatureFinalizationOpt
           reason = operation.reasonCode ?? 'delivery_failed';
         }
       } catch (error) {
+        if (error instanceof FeatureCloseoutDeliveryError) throw error;
         outcome = 'partial';
         deliveryStatus = 'pending';
         reason = error instanceof Error && error.message.length > 0 ? error.message.slice(0, 500) : 'delivery_outcome_unknown';

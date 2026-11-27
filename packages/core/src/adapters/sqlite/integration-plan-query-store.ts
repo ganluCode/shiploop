@@ -56,7 +56,11 @@ export function createSqliteIntegrationPlanQueryStore(
    * 写入结果后重算身份必然与创建期固化 ID 漂移，该路径保持既有语义不变）。
    */
   function assertLegacyIdentity(plan: NonNullable<ReturnType<IntegrationPlanAccess['readIntegrationPlan']>>): void {
-    if (plan.integrationId !== computeIntegrationIdentity(plan) || plan.inputDigest !== computeIntegrationInputDigest(plan)) {
+    // integrationResult is mutable execution evidence. The persisted identity was
+    // created before that evidence existed, so exclude it from the recheck.
+    const identityInput = { ...plan, integrationResult: null };
+    if (plan.integrationId !== computeIntegrationIdentity(identityInput)
+      || plan.inputDigest !== computeIntegrationInputDigest(identityInput)) {
       throw new StorageError('corrupt', 'IntegrationPlanQuery.read', '集成计划持久身份或时间字段损坏', {
         entity: { type: 'integration_plan', id: plan.integrationId, projectId: plan.projectId },
       });

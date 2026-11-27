@@ -137,6 +137,7 @@ export function createFeatureWorktreeDiscarder(options: {
     async function verifyContentsMatch() {
       const inspection = await options.inspector.inspect(baseline);
       if (inspection.excludedDependencyPaths?.length) throw new Error('dependency_content_protected');
+      if (inspection.excludedGeneratedPaths?.length) throw new Error('generated_content_protected');
       if (inspection.repository.headCommit !== expected.headCommit) throw new Error('head_or_digest_changed');
       if (inspection.codeDigest !== expected.codeDigest || inspection.ignoredDigest !== expected.ignoredDigest) {
         throw new Error('workspace_contents_changed');

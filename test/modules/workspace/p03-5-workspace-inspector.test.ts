@@ -4,6 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
+import { createProbeProcessAdapter } from '../../../packages/core/src/adapters/process/probe-process.ts';
+import { readdirSync } from 'node:fs';
 import type { CommandProcessHandle, CommandProcessIdentity, CommandProcessPort } from '../../../packages/core/src/ports/command-process.ts';
 import { CommandProcessError } from '../../../packages/core/src/ports/command-process.ts';
 import { createWorkspaceInspector } from '../../../packages/core/src/adapters/fs/workspace-inspector.ts';
@@ -45,10 +47,66 @@ function snapshot(f: ReturnType<typeof fixture>) {
     untracked: readFileSync(join(f.workspace, 'space\nname.bin')) };
 }
 const confirm = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
+it.each(['release','dist'])('retains ignored %s output without following framework symlinks', async output => {
+  const f = fixture();
+  writeFileSync(join(f.workspace, '.gitignore'), `node_modules/\n${output}/\n`);
+  const framework = join(f.workspace, output, 'Desktop.app', 'Contents', 'Frameworks');
+  mkdirSync(framework, { recursive: true });
+  symlinkSync(f.source, join(framework, 'Resources'));
+  const evidence = await reader(f).inspect(f.baseline);
+  expect(evidence.excludedGeneratedPaths).toEqual([output]);
+  expect(evidence.contents.ignored).toEqual([]);
+  expect(evidence.ignoredProtection).toBe('preserve');
+  expect(evidence.contents.tracked).toContainEqual(expect.objectContaining({ path: 'source.ts' }));
+  writeFileSync(join(f.workspace, output, 'pinned.ts'), 'source');
+  git(['add', '-f', `${output}/pinned.ts`], f.workspace);
+  await expect(reader(f).inspect(f.baseline)).rejects.toMatchObject({ reason: 'symlink_rejected' });
+});
+
+it.each(['unignored', 'exception', 'root-link'])('does not exclude unsafe release paths: %s', async mode => {
+  const f = fixture();
+  if (mode === 'root-link') {
+    writeFileSync(join(f.workspace, '.gitignore'), 'release\n');
+    symlinkSync(f.source, join(f.workspace, 'release'));
+  } else {
+    const dir = join(f.workspace, 'release'); mkdirSync(dir);
+    if (mode === 'exception') {
+      writeFileSync(join(f.workspace, '.gitignore'), 'release/*\n!release/local.txt\n');
+      writeFileSync(join(dir, 'local.txt'), 'preserve');
+    }
+    symlinkSync(f.source, join(dir, 'Resources'));
+  }
+  await expect(reader(f).inspect(f.baseline)).rejects.toMatchObject({ reason: 'symlink_rejected' });
+});
+it('excludes dependency enumeration before the Git output budget while retaining tracked dependencies', async () => {
+  const f = fixture();
+  mkdirSync(join(f.workspace, 'node_modules'));
+  for (let i = 0; i < 200; i++) writeFileSync(join(f.workspace, 'node_modules', 'dependency-' + i + '-'.repeat(80)), 'generated');
+  const evidence = await reader(f, { limits: { maxOutputBytes: 10000 } }).inspect(f.baseline);
+  expect(evidence.complete).toBe(true);
+  expect(evidence.excludedDependencyPaths).toContain('node_modules');
+  expect(evidence.contents.ignored).toEqual([]);
+  const pinned = join(f.workspace, 'node_modules', 'pinned.ts');
+  writeFileSync(pinned, 'tracked source');
+  git(['add', '-f', 'node_modules/pinned.ts'], f.workspace);
+  // Other ignored dependencies remain generated; test tracked semantics in a clean dependency directory.
+  for (let i = 0; i < 200; i++) rmSync(join(f.workspace, 'node_modules', 'dependency-' + i + '-'.repeat(80)));
+  const tracked = await reader(f).inspect(f.baseline);
+  expect(tracked.contents.tracked).toContainEqual(expect.objectContaining({ path: 'node_modules/pinned.ts', digest: sha(Buffer.from('tracked source')) }));
+});
 function reader(f: ReturnType<typeof fixture>, options: Partial<Parameters<typeof createWorkspaceInspector>[0]> = {}) {
   return createWorkspaceInspector({ authorizedRoots: [f.root], confirmProcessIdentity: confirm, ...options });
 }
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+it('[case:probe-evidence-lifecycle] repeated real inspections leave no permanent process artifacts', async () => {
+  const f = fixture();
+  const processes = createProbeProcessAdapter({ dataRoot: f.box.path, processes: createCommandProcessAdapter() });
+  for (let i = 0; i < 2; i++) {
+    expect((await reader(f, { processes }).inspect(f.baseline)).complete).toBe(true);
+    expect(readdirSync(join(f.box.path, 'probe-processes'))).toEqual([]);
+  }
+}, 20000);
 
 it('[case:bounded-readonly-git-probes] bounds independent read-only probes at three and retains both complete snapshots', async () => {
   const f = fixture();
@@ -86,6 +144,35 @@ it('[case:readonly-probe-failure-drains-peers] a failed probe waits for its alre
   expect(active).toBe(0);
 });
 
+it('does not reject a stable worktree when an independent peer commits during inspection', async () => {
+  const f = fixture();
+  const peer = join(f.root, 'peer');
+  git(['worktree', 'add', '-b', 'feature/peer', peer, f.baseline.baseCommit], f.source);
+  const real = createCommandProcessAdapter(); let calls = 0;
+  const processes: CommandProcessPort = { async start(...args) {
+    if (++calls === 12) {
+      writeFileSync(join(peer, 'source.ts'), 'parallel progress\n');
+      commitAll(peer, 'parallel progress');
+    }
+    return real.start(...args);
+  } };
+  await expect(reader(f, { processes }).inspect(f.baseline)).resolves.toMatchObject({
+    complete: true, repository: { headCommit: f.baseline.baseCommit },
+  });
+}, 30000);
+
+it('still rejects a commit in the inspected worktree between observations', async () => {
+  const f = fixture(); const real = createCommandProcessAdapter(); let calls = 0;
+  const processes: CommandProcessPort = { async start(...args) {
+    if (++calls === 12) {
+      writeFileSync(join(f.workspace, 'source.ts'), 'changed current worktree\n');
+      commitAll(f.workspace, 'current progress');
+    }
+    return real.start(...args);
+  } };
+  await expect(reader(f, { processes }).inspect(f.baseline)).rejects.toMatchObject({ reason: 'content_changed' });
+}, 30000);
+
 it('[case:readonly-unknown-stop-priority] an uncertain peer stop cannot be hidden by an earlier probe failure', async () => {
   const f = fixture();
   const real = createCommandProcessAdapter();
@@ -109,6 +196,7 @@ describe('P03-5 F-004 read-only workspace evidence', () => {
     writeFileSync(join(f.workspace, 'space\nname.bin'), Buffer.from([0, 255, 17]));
     mkdirSync(join(f.workspace, 'node_modules'));
     writeFileSync(join(f.workspace, 'node_modules', 'precious.bin'), Buffer.from([128, 0, 255]));
+    writeFileSync(join(f.workspace, 'result.bin'), Buffer.from([128, 0, 255]));
     const before = snapshot(f);
     const evidence = await f.inspector.inspect(f.baseline);
     expect(evidence.complete).toBe(true);
@@ -120,14 +208,15 @@ describe('P03-5 F-004 read-only workspace evidence', () => {
     expect(evidence.contents.tracked).toContainEqual(expect.objectContaining({ path: 'source.ts', digest: sha(Buffer.from('modified\n')) }));
     expect(evidence.contents.tracked).toContainEqual(expect.objectContaining({ path: 'tracked space\nname.bin', digest: sha(Buffer.from([0, 255, 128])) }));
     expect(evidence.contents.untracked).toContainEqual(expect.objectContaining({ path: 'space\nname.bin', sizeBytes: 3, digest: sha(Buffer.from([0, 255, 17])) }));
-    expect(evidence.contents.ignored).toContainEqual(expect.objectContaining({ path: 'node_modules/precious.bin', protection: 'preserve', digest: sha(Buffer.from([128, 0, 255])) }));
+    expect(evidence.contents.ignored).toContainEqual(expect.objectContaining({ path: 'result.bin', protection: 'preserve', digest: sha(Buffer.from([128, 0, 255])) }));
+    expect(evidence.excludedDependencyPaths).toContain('node_modules');
     expect(evidence.codeDigest).toMatch(/^[0-9a-f]{64}$/);
     expect(evidence.evidenceId).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(evidence.startedAt).toMatch(/Z$/); expect(evidence.endedAt).toMatch(/Z$/);
     expect(snapshot(f)).toEqual(before);
     const again = await f.inspector.inspect(f.baseline);
     expect(again.evidenceId).toBe(evidence.evidenceId);
-    writeFileSync(join(f.workspace, 'node_modules', 'precious.bin'), 'changed ignored');
+    writeFileSync(join(f.workspace, 'result.bin'), 'changed ignored');
     const changed = await f.inspector.inspect(f.baseline);
     expect(changed.ignoredDigest).not.toBe(evidence.ignoredDigest);
     expect(changed.codeDigest).toBe(evidence.codeDigest);
@@ -150,11 +239,13 @@ describe('P03-5 F-004 read-only workspace evidence', () => {
     const clean = await f.inspector.inspect(f.baseline);
     git(['rm', 'deleted.ts'], f.workspace);
     mkdirSync(join(f.workspace, 'node_modules'));
+    mkdirSync(join(f.workspace, 'cache'));
     writeFileSync(join(f.workspace, '.gitignore'), 'node_modules/\nresult.bin\ncache/\n');
     const evidence = await f.inspector.inspect(f.baseline);
     expect(evidence.codeDigest).not.toBe(clean.codeDigest);
     expect(evidence.contents.tracked).toContainEqual(expect.objectContaining({ path: 'deleted.ts', state: 'deleted', indexObject: null }));
-    expect(evidence.contents.directories).toContain('node_modules');
+    expect(evidence.contents.directories).toContain('cache');
+    expect(evidence.excludedDependencyPaths).toContain('node_modules');
     expect(evidence.directoryProtection).toBe('preserve');
   }, 30_000);
 
@@ -265,8 +356,8 @@ describe('P03-5 F-004 read-only workspace evidence', () => {
   }, 15_000);
 
   it('detects changes between bounded observations, including ignored bytes', async () => {
-    const f = fixture(); mkdirSync(join(f.workspace, 'node_modules'));
-    const path = join(f.workspace, 'node_modules', 'evidence'); writeFileSync(path, 'before');
+    const f = fixture();
+    const path = join(f.workspace, 'result.bin'); writeFileSync(path, 'before');
     const real = createCommandProcessAdapter(); let calls = 0;
     const processes: CommandProcessPort = { async start(request, acknowledge, signal) {
       if (++calls === 12) writeFileSync(path, 'after');

@@ -31,6 +31,9 @@
  * 不存在目标统一 undefined（存在性折叠由应用层承担）。
  */
 import { readFixedExecutionBatchFeatureIds } from '../../ports/execution-budget-query.js';
+import { debugEvent } from '../../application/execution-debug.js';
+import { readUncreatedWorkspaceProof } from './uncreated-workspace.js';
+import { resumeBlockedFeatureCloseout } from './feature-closeout-store.js';
 import { randomUUID } from 'node:crypto';
 import { createSqliteDispatchRecovery } from './dispatch-recovery.js';
 import { ACTIVE_ATTEMPT_STATUSES } from '../../ports/attempt-store.js';
@@ -165,6 +168,8 @@ interface ExecutionBatchSqlRow {
 }
 
 interface RunSqlRow {
+  readonly active_time_ms: number | null;
+  readonly active_since: number | null;
   readonly id: string;
   readonly created_at: number;
   readonly project_id: string;
@@ -353,6 +358,8 @@ export interface SqliteExecutionAccess {
    * 累计计数与任何快照列；任一步失败整组回滚。
    */
   reviseBatchBudgetInTransaction(input: unknown): BatchBudgetRevisionResult;
+  reviseRunBudgetInTransaction(input: { projectId: string; batchId: string; runId: string; expectedRevision: number;
+    maxAttemptsPerRun: number; runTimeLimitMs: number }): RunRecord;
   canReviseFailedFinalizationBudgetInTransaction(projectId: string, batchId: string): boolean;
   /** 创建执行 Run（派发身份/上限冻结；同 Feature 活动 Run 唯一兜底）。 */
   insertExecutionRunInTransaction(input: unknown): RunRecord;
@@ -417,6 +424,7 @@ export interface SqliteExecutionAccess {
   recordExecutionStopManualActionInTransaction(input: ExecutionStopManualActionInput): ExecutionStopManualActionResult;
   /** P03-9 / F-003：停止核验结果写入同一 operation，必要时保守隔离活动 Attempt。 */
   settleExecutionStopInTransaction(input: ExecutionStopSettlementInput): ExecutionStopOperationRecord;
+  recoverUnstartedPlannerStopsInTransaction(limit: number): void;
   /** P03-9 / F-003：停止未确认时把仍活动的 Attempt 标记 interrupted（不释放占用）。 */
   interruptAttemptForStopInTransaction(input: InterruptAttemptForStopInput): boolean;
   /** P03-9 / F-003：同项目停止 operation 读取（不存在返回 undefined）。 */
@@ -527,8 +535,11 @@ export function createSqliteExecutionAccess(
     : SELECT_BATCH_SQL.replace('reason, pause_requested_at FROM execution_batches', 'reason, NULL AS pause_requested_at FROM execution_batches');
   const labelsColumnPresent = (session.database.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'labels'").get() !== undefined);
   const runSelect = labelsColumnPresent ? SELECT_RUN_SQL : SELECT_RUN_SQL.replace('purpose, labels, ', "purpose, '[]' AS labels, ");
-  const SELECT_RUN = pauseColumnsPresent ? runSelect
+  const baseRunSelect = pauseColumnsPresent ? runSelect
     : runSelect.replace('pause_requested_at FROM runs', 'NULL AS pause_requested_at FROM runs');
+  const runClockPresent = session.database.prepare("SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_time_ms'").get() !== undefined;
+  const SELECT_RUN = baseRunSelect.replace(' FROM runs', runClockPresent
+    ? ', active_time_ms, active_since FROM runs' : ', NULL AS active_time_ms, NULL AS active_since FROM runs');
 
   function assertOpen(operation: string): void {
     if (!session.isOpen()) {
@@ -638,6 +649,11 @@ export function createSqliteExecutionAccess(
       reason: row.reason,
       startedAtUtcMs: row.started_at,
       endedAtUtcMs: row.ended_at,
+      ...(runClockPresent ? {
+        activeTimeMs: row.active_time_ms ?? (row.started_at === null ? 0 : Math.max(0, (row.ended_at ?? row.updated_at) - row.started_at)),
+        activeSinceUtcMs: row.active_time_ms === null && row.started_at !== null && ['running', 'pausing', 'cancelling'].includes(row.status)
+          ? row.updated_at : row.active_since,
+      } : {}),
       pauseRequestedAtUtcMs: row.pause_requested_at,
     };
   }
@@ -1233,6 +1249,9 @@ export function createSqliteExecutionAccess(
       JSON.stringify(valid.payload),
       timestamp,
     );
+    debugEvent('state.event', { projectId: valid.projectId, eventId, eventType: valid.eventType,
+      operationId: valid.aggregateId, revision: valid.aggregateRevision, result: valid.payload,
+      ...(valid.aggregateType === 'run' ? { runId: valid.aggregateId } : {}) }, 'pending_commit');
     return eventId;
   }
 
@@ -1607,7 +1626,7 @@ export function createSqliteExecutionAccess(
     // Run 层：单 Run 尝试上限与时间上限（未启动时时间维度未知）。
     const runDecision = evaluateRunBudgetReservation(
       { maxAttemptsPerRun: runRow.max_attempts_per_run, runTimeLimitMs: runRow.run_time_limit_ms },
-      { attemptsCreated: runRow.attempts_created, startedAtUtcMs: runRow.started_at },
+      runFromRow(runRow, operation),
       now,
     );
     for (const reason of runDecision.reasons) {
@@ -2079,15 +2098,19 @@ export function createSqliteExecutionAccess(
     }
     const expectedRevision = raw.expectedRevision as number;
     const workspace = raw.workspace;
-    let expectedWorkspace: { workspaceId: string; revision: number } | null = null;
+    let expectedWorkspace: { workspaceId: string; revision: number; uncreatedProof?: string } | null = null;
     if (workspace !== null) {
       const value = requirePlainObject(workspace, { operation }, 'workspace');
-      rejectUnknownKeys(value, ['workspaceId', 'revision'], { operation }, 'workspace');
+      rejectUnknownKeys(value, ['workspaceId', 'revision', 'uncreatedProof'], { operation }, 'workspace');
       const workspaceId = validateStableId(value.workspaceId, { operation }, 'workspace.workspaceId');
       if (!Number.isSafeInteger(value.revision) || (value.revision as number) < 1) {
         throw new StorageError('validation', operation, 'workspace.revision 必须是 ≥1 的安全整数');
       }
-      expectedWorkspace = { workspaceId, revision: value.revision as number };
+      if (value.uncreatedProof !== undefined && (typeof value.uncreatedProof !== 'string' || !/^[a-f0-9]{64}$/.test(value.uncreatedProof))) {
+        throw new StorageError('validation', operation, 'Invalid uncreated workspace proof');
+      }
+      expectedWorkspace = { workspaceId, revision: value.revision as number,
+        ...(value.uncreatedProof === undefined ? {} : { uncreatedProof: value.uncreatedProof as string }) };
     }
     const timestamp = nowUtcMs();
     if (!Number.isSafeInteger(timestamp) || timestamp < 1) throw new StorageError('validation', operation, 'Invalid resume clock');
@@ -2110,6 +2133,8 @@ export function createSqliteExecutionAccess(
         || ['preparing', 'quarantined', 'cleanup_pending', 'cleaned'].includes(row.status)) {
         conflict('resume_workspace_changed');
       }
+      if (expectedWorkspace.uncreatedProof !== undefined
+        && readUncreatedWorkspaceProof(session, projectId, row!.id) !== expectedWorkspace.uncreatedProof) conflict('resume_workspace_changed');
     };
     const verifyNoOccupancy = (runIds: readonly string[]): void => {
       if (runIds.length === 0) return;
@@ -2151,6 +2176,7 @@ export function createSqliteExecutionAccess(
         WHERE project_id = ? AND id = ? AND revision = ? AND status = 'paused'`)
         .run(timestamp, projectId, pausedRun.id, pausedRun.revision);
       if (runChanged.changes !== 1) conflict('stale_revision', { runId: pausedRun.id });
+      resumeBlockedFeatureCloseout(session,projectId,pausedRun.id);
       const featureChanged = session.database.prepare(
         `UPDATE features SET revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?`,
       ).run(timestamp, projectId, targetId, expectedRevision);
@@ -2183,6 +2209,7 @@ export function createSqliteExecutionAccess(
         WHERE project_id = ? AND id = ? AND revision = ? AND status = 'paused'`)
         .run(timestamp, projectId, run.id, expectedRevision);
       if (changed.changes !== 1) conflict('stale_revision', { expectedRevision, actualRevision: run.revision });
+      resumeBlockedFeatureCloseout(session,projectId,run.id);
       const eventId = appendExecutionEventInTransaction({ projectId, eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE,
         aggregateType: 'run', aggregateId: run.id, aggregateRevision: expectedRevision + 1, payload: { resumed: true } });
       if (batch.status === 'paused' || batch.status === 'queued') {
@@ -2225,6 +2252,7 @@ export function createSqliteExecutionAccess(
         WHERE project_id = ? AND id = ? AND revision = ? AND status = 'paused'`)
         .run(timestamp, projectId, row.id, row.revision);
       if (changed.changes !== 1) conflict('stale_revision', { runId: row.id });
+      resumeBlockedFeatureCloseout(session,projectId,row.id);
       appendExecutionEventInTransaction({ projectId, eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE,
         aggregateType: 'run', aggregateId: row.id, aggregateRevision: row.revision + 1, payload: { resumed: true } });
     }
@@ -2876,7 +2904,62 @@ export function createSqliteExecutionAccess(
     };
   }
 
+  function recoverUnstartedPlannerStopsInTransaction(limit: number): void {
+    const db = session.database;
+    assertInTransaction('ExecutionStore.recoverUnstartedPlannerStops');
+    // Only run under the startup lock, before this Host can admit a writer.
+    const stopped = db.prepare<[number], {
+      id: string; project_id: string; run_id: string; batch_id: string; evidence_ref: string;
+    }>(`SELECT s.id,s.project_id,s.run_id,s.batch_id,s.evidence_ref
+      FROM execution_stop_operations s
+      JOIN runs r ON r.id=s.run_id AND r.project_id=s.project_id AND r.batch_id=s.batch_id
+      JOIN execution_batches b ON b.id=r.batch_id AND b.project_id=r.project_id
+      JOIN artifacts e ON e.id=s.evidence_ref AND e.project_id=s.project_id AND e.status='ready'
+      WHERE s.target_kind='run' AND s.status='uncertain' AND s.stop_confirmed=0
+        AND r.purpose='plan' AND r.status='cancelling' AND b.runtime_starts=0
+        AND (SELECT COUNT(*) FROM attempts a WHERE a.run_id=r.id)=1
+        AND EXISTS (SELECT 1 FROM attempts a WHERE a.run_id=r.id AND a.project_id=r.project_id
+          AND a.status='interrupted' AND a.execution_stage='preflight'
+          AND a.started_at IS NULL AND a.invocation_id IS NULL AND a.session_id IS NULL
+          AND EXISTS (SELECT 1 FROM command_receipts c WHERE c.project_id=a.project_id
+            AND c.principal_id='core-planning-preparation-finished' AND c.command_id=a.id AND c.status='completed'
+            AND json_extract(c.result_json,'$.attemptId')=a.id AND json_extract(c.result_json,'$.runId')=a.run_id
+            AND json_extract(c.result_json,'$.executionVersion')=a.execution_version
+            AND json_extract(c.result_json,'$.stopped')=1)
+          AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.owner_id=a.id AND
+            (l.project_id<>a.project_id OR l.host_instance_id<>a.host_instance_id
+             OR l.execution_version<>a.execution_version OR l.process_identity IS NOT NULL OR l.state<>'quarantined')))
+        AND NOT EXISTS (SELECT 1 FROM runtime_start_reservations x WHERE x.run_id=r.id)
+        AND NOT EXISTS (SELECT 1 FROM sessions x JOIN attempts a ON a.id=x.attempt_id
+          WHERE a.run_id=r.id)
+        AND NOT EXISTS (SELECT 1 FROM managed_workspaces x WHERE x.run_id=r.id AND x.status<>'cleaned')
+        AND NOT EXISTS (SELECT 1 FROM workspace_operations x WHERE x.run_id=r.id)
+        AND NOT EXISTS (SELECT 1 FROM verification_batches x WHERE x.run_id=r.id)
+        AND NOT EXISTS (SELECT 1 FROM git_operations x WHERE x.run_id=r.id)
+      ORDER BY s.id LIMIT ?`).all(limit);
+    for (const row of stopped) {
+      const timestamp = nowUtcMs();
+      db.prepare('DELETE FROM workspace_leases WHERE project_id=? AND owner_id IN (SELECT id FROM attempts WHERE run_id=?)')
+        .run(row.project_id, row.run_id);
+      settleExecutionStop({ projectId: row.project_id, stopOperationId: row.id, status: 'stopped',
+        evidenceRef: row.evidence_ref, stopConfirmed: true, forced: false, checkedAtUtcMs: timestamp }, true);
+      db.prepare(`UPDATE tasks SET status='cancelled',revision=revision+1,updated_at=?
+        WHERE id IN (SELECT task_id FROM attempts WHERE run_id=? AND project_id=?)
+          AND kind='planning' AND status IN ('pending','running')`).run(timestamp, row.run_id, row.project_id);
+      const batch = getExecutionBatchInTransaction(row.project_id, row.batch_id);
+      if (!db.prepare(`SELECT 1 FROM runs WHERE batch_id=? AND status NOT IN ('succeeded','failed','cancelled') LIMIT 1`)
+        .get(row.batch_id)) {
+        const result = applyBatchCancelStatus(row.project_id, batch, 'cancelled', timestamp);
+        if (result.changed) appendBatchCancelEvent(row.project_id, row.batch_id, result.revision);
+      }
+    }
+  }
+
   function settleExecutionStopInTransaction(input: ExecutionStopSettlementInput): ExecutionStopOperationRecord {
+    return settleExecutionStop(input, false);
+  }
+
+  function settleExecutionStop(input: ExecutionStopSettlementInput, recoveredUnstarted: boolean): ExecutionStopOperationRecord {
     const operation = 'ExecutionStore.settleExecutionStop';
     assertOpen(operation);
     assertInTransaction(operation);
@@ -2906,7 +2989,8 @@ export function createSqliteExecutionAccess(
     }
     const legacy = existing.status === 'stopped' && existing.stopConfirmed === null
       && existing.evidenceRef === null && existing.checkedAtUtcMs === null;
-    if (existing.status !== 'stopping' && !legacy) return existing;
+    const recovered = recoveredUnstarted && existing.status === 'uncertain' && status === 'stopped' && raw.stopConfirmed;
+    if (existing.status !== 'stopping' && !legacy && !recovered) return existing;
     const changed = session.database.prepare(`UPDATE execution_stop_operations
       SET status = ?, evidence_ref = ?, stop_confirmed = ?, forced = ?, checked_at = ?,
         settled_at = ?, revision = revision + 1, updated_at = ?
@@ -2943,6 +3027,14 @@ export function createSqliteExecutionAccess(
       ).all(stop.projectId, stop.targetId).map(row => row.id);
     const facts = executionCancelFacts(stop.projectId, allRunIds);
     if (facts.activeAttempts > 0 || facts.leases > 0) return;
+    if (stop.stopConfirmed === true) {
+      const recovery = createSqliteDispatchRecovery(session, { nowUtcMs: () => timestamp });
+      for (const runId of allRunIds) {
+        const pendingGit = session.database.prepare("SELECT id FROM git_operations WHERE run_id=? AND status IN ('pending','unknown') LIMIT 1").get(runId);
+        const pendingWorkspace = session.database.prepare("SELECT id FROM workspace_operations WHERE run_id=? AND status='pending' LIMIT 1").get(runId);
+        if (!pendingGit && !pendingWorkspace) recovery.releaseForRun(runId, timestamp, 'workflow_stop_confirmed');
+      }
+    }
     if (stop.targetKind === 'run') {
       const row = runRows[0];
       if (row === undefined || row.status === 'interrupted') return;
@@ -3686,6 +3778,25 @@ export function createSqliteExecutionAccess(
     insertExecutionBatchInTransaction,
     insertBatchBudgetRevisionInTransaction,
     reviseBatchBudgetInTransaction,
+    reviseRunBudgetInTransaction(input) {
+      const operation = 'ExecutionStore.reviseRunBudget';
+      assertOpen(operation);
+      assertInTransaction(operation);
+      const now = nowUtcMs();
+      const updated = session.database.prepare(`UPDATE runs SET max_attempts_per_run=?, run_time_limit_ms=?,
+        revision=revision+1, updated_at=? WHERE project_id=? AND batch_id=? AND id=? AND revision=?
+        AND status='paused' AND (
+          (pause_requested_at IS NULL AND (reason='budget_exhausted' OR (reason IN ('parent_deadline', 'category_not_switchable')
+            AND COALESCE(active_time_ms, MAX(0, updated_at - started_at), 0) >= run_time_limit_ms)))
+          OR (reason='user_pause' AND pause_requested_at IS NOT NULL AND (
+            ((? = 1e999) <> (max_attempts_per_run = 1e999) AND run_time_limit_ms = ?)
+            OR attempts_created >= max_attempts_per_run
+            OR COALESCE(active_time_ms, MAX(0, updated_at - started_at), 0) >= run_time_limit_ms)))`)
+        .run(input.maxAttemptsPerRun, input.runTimeLimitMs, now, input.projectId, input.batchId, input.runId,
+          input.expectedRevision, input.maxAttemptsPerRun, input.runTimeLimitMs);
+      if (updated.changes !== 1) throw new StorageError('conflict', operation, 'Run budget revision changed');
+      return getExecutionRunInTransaction(input.projectId, input.runId);
+    },
     canReviseFailedFinalizationBudgetInTransaction(projectId, batchId) {
       assertOpen('ExecutionStore.finalizationBudget');
       assertInTransaction('ExecutionStore.finalizationBudget');
@@ -3712,6 +3823,7 @@ export function createSqliteExecutionAccess(
     requestExecutionCancelInTransaction,
     recordExecutionStopManualActionInTransaction,
     settleExecutionStopInTransaction,
+    recoverUnstartedPlannerStopsInTransaction,
     interruptAttemptForStopInTransaction,
     getExecutionStopOperationInTransaction,
     reserveTaskAttemptInTransaction,

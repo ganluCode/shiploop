@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { createControlledGitCommitService, gitCommitSourceDigest } from '../../application/controlled-git-commit.js';
 import { createGitCommitReconciliationService } from '../../application/git-commit-reconciliation.js';
 import { verifyFeaturePlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
@@ -21,6 +22,7 @@ import type { CommandTransaction } from '../../ports/atomic-commands.js';
 import type { VerificationStopControl } from '../../ports/verification-stop.js';
 import { autoPushVerifiedCommit } from './auto-push.js';
 import { createTaskCommitMessage } from '../../ports/git-naming.js';
+import { readPendingTaskPush } from './pending-task-push.js';
 
 /** Trusted adapter: current authorization is reread before each Git side effect.
  * No Git/FS I/O is performed inside the short SQLite transactions.
@@ -48,7 +50,8 @@ export function createSqliteTaskCommitter(deps: {
   }
   return async (input: { identity: WorkResourceIdentity; taskId: string; runId: string;
     verificationBatchId: string; codeDigest: string; expectedHead: string;
-    assertCurrent?: (tx: CommandTransaction) => void; retryFailed?: boolean }): Promise<void> => {
+    assertCurrent?: (tx: CommandTransaction) => void; retryFailed?: boolean; deliveryRecovery?: boolean; commitRecovery?: boolean;
+    verificationRecovery?: boolean }): Promise<void> => {
     const { identity } = input;
     const awaitingApproval = atomic.transact('TaskCommit.approval', tx => {
       const attempt = db.prepare<[string], { feature_id: string; input_snapshot: string }>(
@@ -82,7 +85,10 @@ export function createSqliteTaskCommitter(deps: {
       `SELECT id FROM git_operations WHERE project_id = ? AND attempt_id = ? AND operation_type = 'task_commit'
        ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(identity.projectId, identity.attemptId);
     const previous = prior && operations.getGitOperation(identity.projectId, prior.id);
-    const retryFailed = input.retryFailed === true && previous?.status === 'failed'
+    if (input.deliveryRecovery && (!previous || !readPendingTaskPush(session, identity.projectId, identity.attemptId))) {
+      fail('task_push_recovery_not_current');
+    }
+    const retryFailed = (input.retryFailed === true || input.commitRecovery === true) && previous?.status === 'failed'
       && previous.actualCommit === previous.intent.expectedHead && previous.reasonCode === 'git_commit_failed';
     const operationId = retryFailed ? randomUUID() : prior?.id ?? randomUUID();
     let original: WorkspaceInspection = inspection;
@@ -120,12 +126,18 @@ export function createSqliteTaskCommitter(deps: {
     let activeTransaction: CommandTransaction | undefined;
     const authorize = (tx: CommandTransaction): GitCommitAuthorization => {
       input.assertCurrent?.(tx);
+      const recovering = input.deliveryRecovery === true
+        && readPendingTaskPush(session, identity.projectId, identity.attemptId)?.operationId === prior?.id;
+      if (input.deliveryRecovery && !recovering) fail('task_push_recovery_not_current');
       const a = db.prepare<[string], { project_id: string; feature_id: string; run_id: string; task_id: string;
         owner_id: string; host_instance_id: string; execution_version: number; status: string; input_snapshot: string }>(
         'SELECT * FROM attempts WHERE id = ?').get(identity.attemptId);
+      const settledRecovery = a?.status === 'failed' && input.verificationRecovery === true && input.assertCurrent !== undefined
+        && db.prepare(`SELECT id FROM verification_batches WHERE id=? AND project_id=? AND attempt_id=?
+          AND operation='TaskVerification.settledRecovery'`).get(input.verificationBatchId, identity.projectId, identity.attemptId) !== undefined;
       if (!a || a.project_id !== identity.projectId || a.run_id !== input.runId || a.task_id !== input.taskId
         || a.owner_id !== identity.owner || a.host_instance_id !== identity.hostInstanceId
-        || a.execution_version !== identity.executionVersion || a.status !== 'verifying') fail('stale_attempt');
+        || a.execution_version !== identity.executionVersion || (a.status !== 'verifying' && !settledRecovery)) fail('stale_attempt');
       const task = db.prepare<[string], { manual_block: number; execution_version: number; status: string }>(
         'SELECT manual_block, execution_version, status FROM tasks WHERE id = ?').get(input.taskId);
       const approval = verifyFeaturePlanApprovalInTransaction(tx, identity.projectId, a.feature_id);
@@ -143,8 +155,8 @@ export function createSqliteTaskCommitter(deps: {
       const results = db.prepare<[string], { count: number; failed: number }>(
         "SELECT COUNT(*) AS count, SUM(CASE WHEN status <> 'passed' THEN 1 ELSE 0 END) AS failed FROM check_results WHERE batch_id = ?")
         .get(input.verificationBatchId)!;
-      const run = db.prepare<[string], { status: string; reason: string | null; batch_id: string; started_at: number | null; run_time_limit_ms: number }>('SELECT * FROM runs WHERE id = ?').get(input.runId);
-      const batchState = run && db.prepare<[string], { status: string; deadline_at: number }>('SELECT * FROM execution_batches WHERE id = ?').get(run.batch_id);
+      const run = tx.getExecutionRun(identity.projectId, input.runId);
+      const batchState = db.prepare<[string], { status: string; deadline_at: number }>('SELECT * FROM execution_batches WHERE id = ?').get(run.batchId);
       const waiting = tx.listTaskApprovalItems(identity.projectId, input.taskId).some(item =>
         item.planDigest !== approval.planDigest || (item.codeDigest !== null && item.codeDigest !== codeDigest)
         || (item.kind === 'approval' && (item.status !== 'approved' || item.decisionCodeDigest !== codeDigest))
@@ -169,13 +181,18 @@ export function createSqliteTaskCommitter(deps: {
         verificationPassed: batch?.status === 'passed' && batch.attempt_id === identity.attemptId
           && batch.code_digest === codeDigest && batch.policy_digest === snapshot.approval?.checkPolicyDigest
           && results.count > 0 && results.failed === 0,
-        approvalCurrent: !!task && task.manual_block === 0 && task.status === 'running'
+        approvalCurrent: !!task && task.manual_block === 0 && task.status === (settledRecovery ? 'pending' : 'running')
           && task.execution_version === identity.executionVersion && !waiting && approval.validity.valid
           && approval.planDigest === snapshot.approval?.planDigest && approval.currentDecision?.id === snapshot.approval?.decisionId,
         commitAuthorized: !!run && ['queued', 'running', 'pausing', 'paused'].includes(run.status)
-          && (run.status !== 'paused' || ['verification_not_assembled', 'approval', 'user_pause', 'task_commit_required'].includes(run.reason ?? ''))
+          && (run.status !== 'paused' || recovering
+            || (input.commitRecovery === true && input.assertCurrent !== undefined && (run.reason?.startsWith('task_commit_')
+              || (run.reason === 'task_verification_failed' && previous?.status === 'pending')))
+            || (input.verificationRecovery === true && input.assertCurrent !== undefined && run.reason === 'task_verification_failed')
+            || (settledRecovery && run.reason === 'infrastructure_error')
+            || ['verification_not_assembled', 'approval', 'user_pause', 'task_commit_required'].includes(run.reason ?? ''))
           && !!batchState && batchState.deadline_at > now()
-          && (run.started_at === null || run.started_at + run.run_time_limit_ms > now())
+          && runDeadlineUtcMs(run, now()) > now()
           && !['cancelled', 'cancelling', 'failed', 'succeeded'].includes(batchState.status),
       };
     };
@@ -196,7 +213,11 @@ export function createSqliteTaskCommitter(deps: {
     const registration = deps.stopControl.begin({ projectId: identity.projectId, runId: input.runId,
       batchId: run.batch_id, attemptId: identity.attemptId, executionVersion: identity.executionVersion, operation: 'task.commit' });
     try {
-    const serviceDeps = { operations, inspector, resources: deps.resources, stopVerifier: deps.stopVerifier,
+    const stopVerifier: WorkResourceStopVerifier = (input.verificationRecovery || input.commitRecovery || input.deliveryRecovery) ? {
+      verify: snapshot => deps.stopVerifier.verify(snapshot, 'observe'),
+      inspect: token => deps.stopVerifier.inspect(token),
+    } : deps.stopVerifier;
+    const serviceDeps = { operations, inspector, resources: deps.resources, stopVerifier,
       lock: deps.lock, signal: registration.signal, driver: deps.driverFor(identity.projectId, registration.signal, value => registration.record({
         checkKey: 'task.commit', launched: true, ...value, forced: value.signal === 'SIGKILL' ? true : null,
         gaps: value.stopConfirmed ? [] : ['git_stop_unconfirmed'],
@@ -224,6 +245,12 @@ export function createSqliteTaskCommitter(deps: {
     // The lifecycle transaction consumes only this operation's persisted, verified facts.
     atomic.transact('TaskCommit.workspace', tx => {
       authorize(tx);
+      if (input.deliveryRecovery) {
+        const current = db.prepare('SELECT head_commit FROM managed_workspaces WHERE project_id=? AND canonical_path=?')
+          .get(identity.projectId, baseline.canonicalPath) as { head_commit: string } | undefined;
+        if (current?.head_commit !== record.actualCommit) fail('task_commit_workspace_fenced');
+        return;
+      }
       const changed = db.prepare(`UPDATE managed_workspaces SET head_commit = ?, code_digest = ?,
         revision = revision + 1, updated_at = ? WHERE project_id = ? AND canonical_path = ?
         AND EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id = managed_workspaces.project_id
@@ -249,11 +276,21 @@ export function createSqliteTaskCommitter(deps: {
         project: project && { scopeRevision: project.revision, payload: project.payload } }).policies.deliveryPolicy?.value ?? {};
     });
     await autoPushVerifiedCommit({ session, projectId: identity.projectId, runId: input.runId,
+      taskContext: { batchId: run.batch_id, attemptId: identity.attemptId, taskId: input.taskId },
       operationId, boundary: 'task', branch: baseline.branch, commit: record.actualCommit!, policy,
       assertCurrent() { const a = readAuthorization(); if (!a.approvalCurrent || !a.verificationPassed || !a.commitAuthorized) fail('task_push_not_authorized'); },
-      driver: deps.driverFor(identity.projectId, registration.signal).open(baseline, () => {
+      driver: deps.driverFor(identity.projectId, registration.signal, value => registration.record({
+        checkKey: 'task.push', launched: true, ...value, forced: value.signal === 'SIGKILL' ? true : null,
+        gaps: value.stopConfirmed ? [] : ['git_stop_unconfirmed'],
+      })).open(baseline, () => {
         const a = readAuthorization(); if (!a.approvalCurrent || !a.verificationPassed || !a.commitAuthorized) fail('task_push_not_authorized');
       }) });
+    if (input.deliveryRecovery) {
+      const current = await inspector.inspect(baseline);
+      if (current.repository.headCommit !== record.actualCommit || gitCommitSourceDigest(current) !== gitCommitSourceDigest(original)) {
+        fail('task_commit_head_or_source_drift');
+      }
+    }
     } finally { registration.complete(); }
   };
 }

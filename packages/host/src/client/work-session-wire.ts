@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { ATTEMPT_EXECUTION_STAGES, ATTEMPT_STATUSES, ATTEMPT_NOTIFICATION_DIAGNOSTIC_REASONS,
   WIRE_MESSAGE_SCHEMA_VERSION, WORK_SESSION_QUERY_STATES, isIsoUtcDateTime,
-  validatePublicWorkSessionResultEvidence } from 'shiploop-core/protocol';
+  validatePublicWorkSessionResultEvidence, validateAttemptUsageSummary } from 'shiploop-core/protocol';
 import type { WorkSessionDetailResult, WorkSessionListResult, WorkSessionEvidenceContent } from 'shiploop-core/protocol';
 import { HostProtocolError, isPlainObject, MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES, type HostOperation } from '../contract/index.js';
 
@@ -22,8 +22,9 @@ const stage = oneOf(ATTEMPT_EXECUTION_STAGES);
 const state = oneOf(WORK_SESSION_QUERY_STATES);
 const object = (shape: Record<string, Check>): Check => v => isPlainObject(v) &&
   Object.keys(v).length === Object.keys(shape).length && Object.entries(shape).every(([key, check]) => Object.hasOwn(v, key) && check(v[key]));
-const usage = object({ schemaVersion: v => v === 1, inputTokens: nullable(natural), outputTokens: nullable(natural),
-  costMicros: nullable(natural), currency: nullable(text) });
+const usage: Check = value => {
+  try { validateAttemptUsageSummary(value); return true; } catch { return false; }
+};
 const summary = object({ sessionId: id, projectId: id, featureId: id, runId: id, taskId: id, attemptId: id,
   attemptNumber: positive, status: sessionStatus, executionStage: stage, executionState: state, runtime: text,
   adapterVersion: text, inputRef: id, resultRef: nullable(id), lastActivityAt: date, startedAt: nullable(date),

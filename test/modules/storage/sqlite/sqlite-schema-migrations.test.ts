@@ -161,6 +161,7 @@ const EXPECTED_TABLE_NAMES = [
   'git_agent_repair_commands',
   'git_agent_repair_attempts',
   'verification_policy_snapshots',
+  'integration_reverification_attempts',
 ].sort();
 
 /** 迁移与未来功能明确不在本 Feature 建立的后续表（设计 11 §4-§7、§9）。

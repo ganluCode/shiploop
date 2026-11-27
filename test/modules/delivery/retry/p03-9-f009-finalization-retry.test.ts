@@ -366,13 +366,18 @@ async function withWorkspace(
   return { ...fixture, workspaceId };
 }
 
-function plannerFor(f: ClaimedFixture) {
+function plannerFor(f: ClaimedFixture, batchAnchor?: string, excludeMember = false) {
   const inspector = createWorkspaceInspector({
     authorizedRoots: [f.box.box.root, f.box.box.repoDirA],
     confirmProcessIdentity: async identity => identity,
   });
   return createFinalizationRetryPlanner({
-    facts: createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }),
+    facts: { readFacts(input) {
+      const facts = createSqliteExecutionResumeFactsReader(f.box.session, { nowUtcMs: () => NOW }).readFacts(input);
+      // Only the legacy anchor differs; the Run's authorized scope remains explicit.
+      return batchAnchor === undefined ? facts : { ...facts, batch: { ...facts.batch, featureId: batchAnchor,
+        scopeSnapshot: { ...facts.batch.scopeSnapshot, executionFeatureIds: excludeMember ? [batchAnchor] : [f.box.featureId] } } };
+    } },
     dag: createSqliteTaskDagStore(f.box.session),
     taskEvidence: createSqliteTaskEvidenceQueryStore(f.box.session),
     featureDelivery: createSqliteFeatureDeliveryQueryStore(f.box.session),
@@ -444,6 +449,15 @@ async function prepareEligibleFixture(taskCount = 1, terminal = true): Promise<C
 }
 
 describe('P03-9 / F-009 retryFinal eligibility and finalization scope', () => {
+  it.each([false, true])('Phase Batch retry uses fixed membership rather than its legacy anchor, excluded=%s', async excluded => {
+    const f = await prepareEligibleFixture();
+    try {
+      const workKey = (f.box.session.database.prepare('SELECT work_key FROM runs WHERE id=?').get(f.ids.runId) as { work_key: string }).work_key;
+      const result = await plannerFor(f, 'other-anchor', excluded).prepare({ projectId: f.box.projectId,
+        featureId: f.box.featureId, historicalRunId: f.ids.runId, workKey });
+      expect(result.status).toBe(excluded ? 'rejected' : 'eligible');
+    } finally { f.box.close(); }
+  });
   it('相同输入只读重算：保留有效 Task/最终检查/审批，只输出仍缺失的提交步骤', async () => {
     const f = await prepareEligibleFixture();
     try {

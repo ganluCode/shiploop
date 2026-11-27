@@ -277,6 +277,9 @@ export interface TrustedExecutionInputPreparePayload {
  * 普通首次构建不携带该键，与 ContextBuilder 条件展开一致）。
  */
 export interface PreparedExecutionInputGroup {
+  /** Defaults resolved before claim; the resulting Attempt keeps this snapshot. */
+  readonly strategyBinding?: 'task_start';
+  readonly selectedStrategy?: import('./settings-schema.js').RuntimeStrategyV1;
   readonly projectId: string;
   readonly featureId: string;
   readonly taskId: string;

@@ -21,6 +21,9 @@ export const HOST_LIFECYCLE_OPERATIONS = [
   'host.discovery',
   'host.handshake',
   'host.status',
+  'host.debug.status',
+  'host.debug.configure',
+  'host.debug.logs',
   'host.stop',
 ] as const;
 

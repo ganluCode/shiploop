@@ -141,12 +141,20 @@ it('[case:production-git-agent-manifest] child rechecks repair identity and the 
 
 it('[case:production-git-agent-file-scope] exposes only file tools and rejects extra writes before filesystem access', async () => {
   const tools = createProductionGitAgentTools({ cwd: '/does-not-exist', deadline: Date.now() + 10000, writablePaths: ['src/conflict.ts'] });
-  expect(tools.map(tool => tool.name)).toEqual(['list_files', 'read_file', 'write_file', 'edit_file']);
+  expect(tools.map(tool => tool.name)).toEqual(['list_files', 'read_file', 'write_file', 'edit_file', 'read_project_instructions']);
   for (const name of ['write_file', 'edit_file']) {
     const tool = tools.find(tool => tool.name === name)!;
     await expect(tool.execute('call', { path: 'metadata/state.json', content: 'bad', oldText: 'a', newText: 'b' })).rejects.toThrow('git_agent_path_not_authorized');
     await expect(tool.execute('call', { path: '../src/conflict.ts', content: 'bad' })).rejects.toThrow('git_agent_path_not_authorized');
   }
+});
+
+it('reports an unchanged conflict workspace as unresolved instead of delivering a candidate', async () => {
+  const f = fixture();
+  f.authority.inspectCandidate.mockResolvedValue([]);
+  const completion = await superviseGitAgentRuntime(f.driver, f.value);
+  expect(completion.result).toMatchObject({ terminal: 'failed', failure: { code: 'git_agent_conflict_unresolved' }, changedPaths: [] });
+  expect(completion.candidateDelivered).toBe(false);
 });
 
 it('[case:production-git-agent-stop-hold] unconfirmed stop retains hold and never inspects a candidate', async () => {
@@ -169,6 +177,15 @@ it('[case:production-git-agent-usage] rejects unknown usage and preserves an ove
     if (usage) expect(completion.result.usage.consumedTokens).toBe(10003);
     expect(f.authority.inspectCandidate).not.toHaveBeenCalled();
   }
+});
+
+it('preserves a failed runtime reason when usage is unavailable', async () => {
+  const f = fixture();
+  f.handle.result = Promise.resolve({ ...f.result, terminal: 'failed', reason: 'model_error', usage: null });
+  const completion = await superviseGitAgentRuntime(f.driver, f.value);
+  expect(completion.result.failure?.code).toBe('model_error');
+  expect(completion.candidateDelivered).toBe(false);
+  expect(f.authority.inspectCandidate).not.toHaveBeenCalled();
 });
 
 it('[case:production-git-agent-events] wrong execution events cancel and cannot leak model text to records', async () => {

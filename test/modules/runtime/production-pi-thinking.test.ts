@@ -3,6 +3,13 @@ import type { Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { streamSimple } from '@earendil-works/pi-ai/api/openai-responses';
 import { productionThinkingOptions } from '../../../packages/host/src/runtime/production-pi-thinking.js';
+import { repairRequestMaxTokens } from '../../../packages/host/src/runtime/production-pi-runner.js';
+
+it('caps repair output by the remaining grant, accounting for input and past requests', () => {
+  expect(repairRequestMaxTokens(128000, 40000, 2000, 1000)).toBe(37000);
+  expect(repairRequestMaxTokens(4096, 40000, 2000, 1000)).toBe(4096);
+  expect(repairRequestMaxTokens(128000, 3000, 2000, 1000)).toBe(0);
+});
 
 const model: Model<'openai-responses'> = { id: 'test-model', name: 'Test', provider: 'offline',
   api: 'openai-responses', baseUrl: 'http://127.0.0.1:1/v1', reasoning: true, input: ['text'],

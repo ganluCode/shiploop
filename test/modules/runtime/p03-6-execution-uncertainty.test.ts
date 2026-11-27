@@ -21,6 +21,66 @@ async function settlementEvidence(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('F-010 uncertainty, persistence and shutdown', () => {
+  it.each(['unknown', 'throws', 'pending', 'collector-unclean'])('fresh shutdown observation %s cannot unblock shutdown', async mode => {
+    let observations = 0;
+    const f = await fixture({ script: script([]) }, {}, (f, deps) => {
+      fastStop(f, deps);
+      Object.assign(deps.supervision!, { closeWaitMs: 40 });
+      Object.assign(deps, { shutdownSafeProbe: async () => {
+        observations++;
+        if (mode === 'throws') throw new Error('probe failed');
+        if (mode === 'pending') return new Promise(() => {});
+        return mode === 'collector-unclean';
+      } });
+      const runtime = deps.runtime;
+      Object.assign(deps, { runtime: { ...runtime, start: async (request: RuntimeExecutionRequest) => {
+        const handle = await runtime.start(request);
+        return { ...handle, stopped: Promise.resolve({ schemaVersion: 1, confirmed: false,
+          checkedAtUtc: new Date(BINDING_NOW).toISOString(), detail: 'timeout' }) };
+      } } });
+      if (mode === 'collector-unclean') Object.assign(deps, { recorder: { record: async () => {
+        throw new WorkEvidenceRecordingError('event_publish_failed', 'cleanup pending', {
+          watermark: 0, gaps: ['cleanup_unconfirmed'], cleanupStatus: 'cleanup_unconfirmed', safeStopRequired: true });
+      } } });
+    });
+    try {
+      const { context } = await f.start(); await context.completion;
+      expect((await f.service.close()).closed).toBe(false);
+      expect(observations).toBe(mode === 'collector-unclean' ? 0 : 1);
+      expect(f.service.isShutdownSafe(f.projectId, f.identity.attemptId)).toBe(false);
+      expect(f.resources.read(f.identity).leases.every(lease => lease.state === 'quarantined')).toBe(true);
+    } finally { await f.dispose(); }
+  });
+  it('reobserves stopped writers on close without releasing quarantine or rewriting historical stop evidence', async () => {
+    let gone = false;
+    const observed: string[] = [];
+    const f = await fixture({ script: script([]) }, {}, (f, deps) => {
+      fastStop(f, deps);
+      const runtime = deps.runtime;
+      Object.assign(deps, {
+        shutdownSafeProbe: async (identity: { attemptId: string }) => {
+          observed.push(identity.attemptId);
+          return gone;
+        },
+        runtime: { ...runtime, start: async (request: RuntimeExecutionRequest) => {
+          const handle = await runtime.start(request);
+          return { ...handle, stopped: Promise.resolve({ schemaVersion: 1, confirmed: false,
+            checkedAtUtc: new Date(BINDING_NOW).toISOString(), detail: 'runner_resources_stop_timeout' }) };
+        } },
+      });
+    });
+    try {
+      const { context } = await f.start();
+      expect(await context.completion).toMatchObject({ stopConfirmed: false, persisted: true });
+      expect((await f.service.close()).closed).toBe(false);
+      gone = true;
+      expect(await f.service.close()).toEqual({ closed: true, pendingAttemptIds: [] });
+      expect(observed).toEqual([f.identity.attemptId, f.identity.attemptId]);
+      expect(f.resources.read(f.identity).leases.every(lease => lease.state === 'quarantined')).toBe(true);
+      expect((await settlementEvidence(f)).stop.evidence.confirmed).toBe(false);
+      expect(f.service.forget(f.projectId, f.identity.attemptId)).toBe(false);
+    } finally { await f.dispose(); }
+  });
   it('allows shutdown after a stopped, durably failed recording even when workspace retention fails', async () => {
     const f = await fixture({}, {}, (_f, deps) => {
       Object.assign(deps, { recorder: { record: async () => {

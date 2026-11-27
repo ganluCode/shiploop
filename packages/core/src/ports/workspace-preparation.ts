@@ -15,6 +15,8 @@ export function deriveManagedFeatureBranch(projectId: string, featureId: string)
 }
 
 export interface PreparationWorkspaceAuthority extends WorkWorkspaceAuthority {
+  /** Verify an existing detached planning workspace with Planner identity policy. */
+  verifyPlanning?(binding: RepositoryBindingRecord, input: string): Promise<VerifiedWorkWorkspace>;
   /** Reserves a PathService-derived location before a Git worktree exists. */
   verifyPreparation(binding: RepositoryBindingRecord, featureId: string): Promise<VerifiedWorkWorkspace>;
   /**
@@ -42,6 +44,7 @@ export interface WorkspacePreparationAuthorization {
   readonly baseCommit: string;
 }
 export interface WorkspacePreparationOutcome {
+  readonly diagnostic?: { readonly step: string; readonly exitCode: number | null; readonly signal: string | null; readonly stderr: string };
   readonly inspection: WorkspaceInspection | null;
   readonly result: Omit<WorkspaceOperationResult, 'evidenceRefs' | 'errorRef'>;
   readonly reason: string | null;

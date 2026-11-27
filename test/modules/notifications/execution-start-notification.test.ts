@@ -47,7 +47,7 @@ it('only notifies committed started sessions and identifies the first start in a
   const db = new Database(':memory:');
   db.exec(`CREATE TABLE sessions(id TEXT,project_id TEXT,attempt_id TEXT);
     CREATE TABLE attempts(id TEXT,project_id TEXT,run_id TEXT,task_id TEXT);
-    CREATE TABLE state_events(sequence INTEGER,event_type TEXT,run_id TEXT,payload TEXT);
+    CREATE TABLE state_events(sequence INTEGER,event_type TEXT,run_id TEXT,payload TEXT,aggregate_type TEXT,aggregate_id TEXT);
     INSERT INTO sessions VALUES ('s','p','a'); INSERT INTO attempts VALUES ('a','p','r','t');`);
   const row = { project_id: 'p', aggregate_type: 'session', aggregate_id: 's', sequence: 2,
     payload: JSON.stringify({ schemaVersion: 1, status: 'reserved', executionStage: 'runtime' }) };
@@ -55,8 +55,16 @@ it('only notifies committed started sessions and identifies the first start in a
     expect(deriveSessionStartNotification(db, row)).toBeNull();
     row.payload = JSON.stringify({ schemaVersion: 1, status: 'started', executionStage: 'runtime' });
     expect(deriveSessionStartNotification(db, row)).toMatchObject({ kind: 'task_started', runId: 'r', taskId: 't', attemptId: 'a', runStarted: true });
-    db.prepare('INSERT INTO state_events VALUES (?,?,?,?)').run(1, 'work.session.updated', 'r', row.payload);
-    expect(deriveSessionStartNotification(db, row)).toMatchObject({ runStarted: false });
+    db.prepare('INSERT INTO state_events VALUES (?,?,?,?,?,?)').run(1, 'work.session.updated', 'r', row.payload, 'session', 's');
+    db.exec("INSERT INTO attempts VALUES ('retry','p','r','t'); INSERT INTO sessions VALUES ('retry-session','p','retry')");
+    expect(deriveSessionStartNotification(db, { ...row, aggregate_id: 'retry-session' })).toBeNull();
+    expect(deriveSessionStartNotification(db, { ...row, sequence: 1 })).toMatchObject({ runStarted: true });
+    db.exec("INSERT INTO attempts VALUES ('next','p','r','next-task'); INSERT INTO sessions VALUES ('next-session','p','next')");
+    expect(deriveSessionStartNotification(db, { ...row, aggregate_id: 'next-session' }))
+      .toMatchObject({ taskId: 'next-task', runStarted: false });
+    db.exec("INSERT INTO attempts VALUES ('new-run','p','r2','t'); INSERT INTO sessions VALUES ('new-session','p','new-run')");
+    expect(deriveSessionStartNotification(db, { ...row, aggregate_id: 'new-session' }))
+      .toMatchObject({ taskId: 't', runId: 'r2', runStarted: true });
     expect(deriveSessionStartNotification(db, { ...row, project_id: 'other' })).toBeNull();
     expect(() => deriveSessionStartNotification(db, { ...row, payload: '{broken' })).toThrow();
   } finally { db.close(); }

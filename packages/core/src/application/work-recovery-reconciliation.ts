@@ -4,7 +4,7 @@ import type { ArtifactVerifier } from './artifact-verify.js';
 import { observeGitCommit } from './git-commit-observation.js';
 import { gitCommitSourceDigest } from './controlled-git-commit.js';
 import { readGitCommitInspection } from './git-commit-evidence.js';
-import { inspectWorkRecordingRecovery } from './work-recording-recovery.js';
+import { inspectWorkRecordingRecovery, WORK_RECORDING_RECOVERY_MAX_ARTIFACTS } from './work-recording-recovery.js';
 import type { GitOperationRecord } from '../ports/git-operations.js';
 import type { WorkResourceStopVerifier } from '../ports/work-resources.js';
 import type { WorkspaceInspection } from '../ports/workspace-inspector.js';
@@ -26,7 +26,7 @@ import {
 } from '../ports/work-recovery-reconciliation.js';
 
 const GAP_MAX = 32;
-const ARTIFACT_CHECK_MAX = 256;
+const ARTIFACT_CHECK_MAX = WORK_RECORDING_RECOVERY_MAX_ARTIFACTS;
 
 export interface WorkRecoveryReconciler {
   reconcile(source: WorkStartupRecoveryEvidence): Promise<WorkRecoveryReconciliationResult>;
@@ -152,6 +152,15 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       }
       const attempt = snapshot.attempt;
       const retryFailedRuntime = explicit && snapshot.failedRuntimeRetryEligible === true;
+      // Explicit recovery may invalidate old verification and return the Task
+      // to pending. It never treats changed code as passed or finalizes a commit.
+      const recheckVerification = ((explicit && attempt.status === 'interrupted')
+        || (snapshot.failedVerificationRetryEligible === true && attempt.status === 'failed'
+          && snapshot.session?.status === 'stopped'))
+        && attempt.executionStage === 'verification'
+        && source.stopConfirmed
+        && snapshot.pendingGitOperations.length === 0 && snapshot.pendingWorkspaceOperations.length === 0;
+      let verificationRequiresRecheck = false;
       const neverStarted = snapshot.resources.invocationId === null && snapshot.resources.processIdentity === null
         && snapshot.resources.leases.every(lease => lease.processIdentity === null)
         && attempt.startedAtUtcMs === null && attempt.executionStage === 'preflight';
@@ -166,7 +175,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       const gaps: string[] = [];
       const ignoredNeverStartedGaps = new Set(['process_identity_missing', 'process_identity_mismatch',
         'invalid_process_identity', 'stop_unconfirmed', 'stop_failed']);
-      const stoppedFailedVerification = attempt.status === 'failed' && attempt.errorKind === 'non_code_failure'
+      const stoppedFailedVerification = snapshot.failedVerificationRetryEligible === true && attempt.status === 'failed'
         && attempt.executionStage === 'verification' && snapshot.runStatus === 'paused'
         && snapshot.session?.status === 'stopped' && source.stopConfirmed;
       const startupGaps = source.gaps.filter(gap => gap !== 'workspace_not_reconciled'
@@ -178,8 +187,17 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       for (const gap of snapshot.dispatchGaps ?? []) {
         if (!(stoppedWithoutProcess && ignoredStoppedDispatchGaps.has(gap))) addGap(gaps, gap);
       }
-      for (const gap of snapshot.verificationGaps ?? []) addGap(gaps, gap);
+      for (const gap of snapshot.verificationGaps ?? []) {
+        // An explicit retry invalidates an interrupted check, never its evidence
+        // identity or an unknown writer. Keep the unfinished batch as history.
+        if (recheckVerification && (gap === 'verification_batch_incomplete' || gap === 'verification_checks_missing')) {
+          verificationRequiresRecheck = true;
+        } else addGap(gaps, gap);
+      }
       if (!source.stopConfirmed && !neverStarted && !stoppedWithoutProcess) addGap(gaps, 'stop_unconfirmed');
+      if (!source.stopConfirmed && (source.verificationProcesses?.length ?? 0) > 0) {
+        addGap(gaps, 'verifier_stop_unconfirmed');
+      }
 
       if (attempt.id !== source.attemptId || attempt.projectId !== source.projectId || attempt.runId !== source.runId
         || attempt.owner !== source.owner || attempt.hostInstanceId !== source.hostInstanceId
@@ -314,12 +332,21 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       }
       if (inspection !== null && (snapshot.verificationCodeDigests ?? []).some(digest =>
         digest !== verificationCodeIdentity(inspection!).codeDigest && !verifiedCommitDigests.has(digest))) {
-        addGap(gaps, 'verification_code_changed');
+        if (recheckVerification) verificationRequiresRecheck = true;
+        else addGap(gaps, 'verification_code_changed');
       }
       if (snapshot.pendingWorkspaceOperations.length > 0) addGap(gaps, 'unfinished_workspace_operation');
 
       const recordingGaps = [...(snapshot.session?.recordingGaps ?? [])];
       const session = snapshot.session;
+      // A confirmed dead writer can release occupancy even if its ended Session
+      // never published a stop receipt or finalized its recording.
+      const endedSessionRecovery = attempt.status === 'interrupted'
+        && attempt.executionStage === 'runtime' && session?.status === 'ended'
+        && (snapshot.runStatus === 'paused' || snapshot.runStatus === 'interrupted')
+        && source.stopConfirmed && snapshot.resources.leases.length === 3;
+      const recordingDiagnostics: string[] = [];
+      const recordingIssues = endedSessionRecovery ? recordingDiagnostics : gaps;
       const launched = snapshot.resources.invocationId !== null;
       const processIdentity = snapshot.resources.processIdentity !== null
         ? 'confirmed' as const : (neverStarted || stoppedWithoutProcess) ? 'not_applicable' as const : 'missing' as const;
@@ -332,9 +359,9 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         }
         if (neverStarted && session.status !== 'reserved') addGap(gaps, 'session_attempt_stage_mismatch');
         if (session.status === 'started') addGap(gaps, 'native_session_occupancy');
-        if (session.status === 'started' || session.status === 'ended') addGap(gaps, 'session_stop_receipt_missing');
+        if (session.status === 'started' || session.status === 'ended') addGap(recordingIssues, 'session_stop_receipt_missing');
         if (session.status !== 'reserved' && session.recordingWatermark === null) {
-          addGap(gaps, 'recording_watermark_missing');
+          addGap(recordingIssues, 'recording_watermark_missing');
         }
         if (session.startedAtUtcMs !== null && session.lastActivityAtUtcMs < session.startedAtUtcMs) {
           addGap(gaps, 'last_activity_before_start');
@@ -344,7 +371,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           addGap(gaps, 'last_activity_after_stop');
         }
       }
-      if (recordingGaps.length > 0 && !retryFailedRuntime) addGap(gaps, 'recording_gaps_present');
+      if (recordingGaps.length > 0 && !retryFailedRuntime) addGap(recordingIssues, 'recording_gaps_present');
 
       const artifactIds = [...new Set(snapshot.artifacts.map(artifact => artifact.id))].slice(0, ARTIFACT_CHECK_MAX);
       const verifiedArtifacts = new Set<string>();
@@ -368,7 +395,9 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         try {
           const ref = snapshot.session?.resultRef;
           const artifact = snapshot.artifacts.find(record => record.id === ref);
-          if (!ref || ref !== attempt.diagnosticRef || !verifiedArtifacts.has(ref)
+          const inputFailure = attempt.errorKind === 'process';
+          const hostClosed = attempt.status === 'cancelled';
+          if (!ref || (!inputFailure && !hostClosed && ref !== attempt.diagnosticRef) || !verifiedArtifacts.has(ref)
             || !artifact || artifact.sizeBytes === null || artifact.sizeBytes > 1_048_576
             || !options.artifacts.readVerifiedContent) throw new Error('settlement_missing');
           const body = JSON.parse(Buffer.from((await options.artifacts.readVerifiedContent(source.projectId, ref)).content).toString('utf8'));
@@ -376,13 +405,25 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
             attemptId: attempt.id, sessionId: attempt.sessionId, invocationId: attempt.invocationId,
             owner: attempt.owner, hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion };
           const allowedGaps = new Set(['recording_required', 'usage_scope_unknown', 'recording_failed:recording_scope_incomplete']);
+          const shutdownGaps = new Set(['recording_required', 'terminal_watermark_unknown', 'recording_failed:aborted']);
+          const recordingValid = hostClosed
+            ? body.control?.reason === 'service_close' && body.control?.cancel === 'accepted'
+              && Array.isArray(body.recording?.gaps)
+              && [...body.recording.gaps, ...recordingGaps].every(gap => shutdownGaps.has(gap))
+            : inputFailure
+            ? body.execution?.failure?.reason === 'required_input_blocked'
+              && body.execution?.result?.reason === 'required_input_blocked'
+              && body.recording?.complete === true && Array.isArray(body.recording.gaps)
+              && body.recording.gaps.length === 0 && recordingGaps.length === 0
+            : body.recording?.complete === false && Array.isArray(body.recording.gaps)
+              && body.recording.gaps.includes('recording_failed:recording_scope_incomplete')
+              && [...body.recording.gaps, ...recordingGaps].every(gap => allowedGaps.has(gap));
           if (body.schemaVersion !== 1 || body.kind !== 'runtime-settlement'
             || Object.entries(expected).some(([key, value]) => value === null || body.identity?.[key] !== value)
-            || body.execution?.result?.terminal !== 'failed' || body.execution?.failure?.kind !== attempt.errorKind
+            || body.execution?.result?.terminal !== 'failed'
+            || (!hostClosed && body.execution?.failure?.kind !== attempt.errorKind)
             || body.stop?.evidence?.confirmed !== true || body.recording?.cleanupStatus !== 'confirmed'
-            || body.recording?.complete !== false || !Array.isArray(body.recording.gaps)
-            || !body.recording.gaps.includes('recording_failed:recording_scope_incomplete')
-            || [...body.recording.gaps, ...recordingGaps].some(gap => !allowedGaps.has(gap))) throw new Error('settlement_invalid');
+            || !recordingValid) throw new Error('settlement_invalid');
         } catch { addGap(gaps, 'failed_runtime_settlement_unverified'); }
       }
       const recordingBound = !retryFailedRuntime && snapshot.session !== null && attempt.sessionId === snapshot.session.id
@@ -398,8 +439,8 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         artifacts: snapshot.artifacts, indexLimited: snapshot.recording.indexLimited,
       }, options.artifacts);
       if (recordingRecovery !== null) {
-        for (const gap of recordingRecovery.gaps) addGap(gaps, gap);
-        for (const diagnostic of recordingRecovery.diagnostics) addGap(gaps, diagnostic);
+        for (const gap of recordingRecovery.gaps) addGap(recordingIssues, gap);
+        for (const diagnostic of recordingRecovery.diagnostics) addGap(recordingIssues, diagnostic);
       }
 
       const recoverySelection = retryFailedRuntime ? undefined : attempt.inputSnapshot.rework?.recovery.selection;
@@ -497,12 +538,12 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           sessionId: snapshot.session?.id ?? null,
           status: snapshot.session?.status ?? null,
           watermark: recordingRecovery?.watermark ?? snapshot.session?.recordingWatermark ?? null,
-          gaps: [...new Set([...recordingGaps, ...(recordingRecovery?.gaps ?? [])])].slice(0, GAP_MAX),
+          gaps: [...new Set([...recordingGaps, ...recordingDiagnostics, ...(recordingRecovery?.gaps ?? [])])].slice(0, GAP_MAX),
           artifactsChecked: artifactsChecked + (recordingRecovery?.artifactsChecked ?? 0),
           verifiedThrough: recordingRecovery?.verifiedThrough ?? null,
           messageCount: recordingRecovery?.messageCount ?? snapshot.recording.messages.length,
           manifestCount: recordingRecovery?.manifestCount ?? snapshot.recording.manifests.length,
-          continuation: retryFailedRuntime ? 'none' : recordingRecovery?.continuation ?? null,
+          continuation: retryFailedRuntime || endedSessionRecovery ? 'none' : recordingRecovery?.continuation ?? null,
           recoveryDiagnostics: retryFailedRuntime ? ['failed_runtime_retry_new_session_only'] : recordingRecovery?.diagnostics ?? [],
         },
         runtime,
@@ -510,6 +551,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         gitOperations,
         taskPassed: false,
         newAttemptCreated: false,
+        ...(verificationRequiresRecheck ? { verificationRequiresRecheck: true } : {}),
         manualNextSteps: status === 'quarantined' ? [
           '保留并人工核对 Attempt、进程身份、原生 Session 和录制水印；确认无残留写入后再释放占用。',
           '确认恢复证据完整前不得创建新 Attempt、复用工作区或继续原生会话。',

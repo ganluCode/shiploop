@@ -76,6 +76,20 @@ describe('F-006 bounded Work Scheduler', () => {
     } finally { await scheduler.close(); }
   });
 
+  it('retains integration repair failure instead of reporting a handoff or entering coding', async () => {
+    const f = await openClaimFixture();
+    const beforeRun = vi.fn();
+    const scheduler = createWorkScheduler({ ...schedulerOptions(f), beforeRun,
+      integrationRepair: { consume: async () => { throw new PublicError('conflict', 'integration.repair', undefined,
+        { details: { reason: 'connection_interrupted' } }); } } });
+    try {
+      expect((await scheduler.scan()).runs[0]).toMatchObject({ reason: 'scheduler_exception', diagnostic: 'connection_interrupted' });
+      expect(beforeRun).not.toHaveBeenCalled();
+      expect(f.box.session.database.prepare('SELECT reason FROM runs').get()).toEqual({ reason: 'connection_interrupted' });
+      expect(f.box.session.database.prepare('SELECT count(*) AS n FROM attempts').get()).toEqual({ n: 0 });
+    } finally { await scheduler.close(); f.box.close(); }
+  });
+
   it('retains dependency preparation failure without claiming or overwriting its cause', async () => {
     const f=await openClaimFixture();
     const prepareClaim=vi.fn();

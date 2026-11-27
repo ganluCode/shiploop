@@ -25,6 +25,10 @@ import { productionThinkingOptions } from './production-pi-thinking.js';
 
 export { productionFilePath } from './production-pi-tools.js';
 
+export function repairRequestMaxTokens(modelMaxTokens: number, tokenLimit: number, estimatedInput: number, chargedTokens: number): number {
+  return Math.max(0, Math.min(modelMaxTokens, tokenLimit - estimatedInput - chargedTokens));
+}
+
 async function readBootstrap(path: string): Promise<ProductionPiBootstrap> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -143,16 +147,17 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         const requestLimit = Math.min(bootstrap.config.execution?.maxRequests ?? 256, repairLimits?.maxRequests ?? 10000);
         if (++requests > requestLimit) budgetFailure('production_request_budget', { requests, limit: requestLimit });
         const inputBytes = Buffer.byteLength(JSON.stringify(messages));
+        let maxTokens = actual.maxTokens;
         if (repairLimits) {
           const estimatedTokens = messages.messages.reduce((total, message) => total + sdk.estimateTokens(message), 0)
             + Math.ceil(Buffer.byteLength(JSON.stringify(messages.tools ?? [])) / 3)
             + Math.ceil(Buffer.byteLength(messages.systemPrompt ?? '') / 3);
-          // A bounded repair grant may refuse a request, but must not truncate its response.
-          if (chargedTokens + estimatedTokens + actual.maxTokens > repairLimits.tokenLimit) {
+          maxTokens = repairRequestMaxTokens(actual.maxTokens, repairLimits.tokenLimit, estimatedTokens, chargedTokens);
+          if (maxTokens === 0) {
             budgetFailure('production_repair_token_budget', { inputBytes, estimatedTokens, chargedTokens, tokenLimit: repairLimits.tokenLimit });
           }
         }
-        const response = stream(actual, messages, { ...productionThinkingOptions(options, bootstrap.config.execution?.thinkingLevel), maxTokens: actual.maxTokens, maxRetries: 0, apiKey: undefined,
+        const response = stream(actual, messages, { ...productionThinkingOptions(options, bootstrap.config.execution?.thinkingLevel), maxTokens, maxRetries: 0, apiKey: undefined,
           ...(provider.id === 'openai-codex' ? { transport: 'sse' as const } : {}),
           fetch: async (url, init) => {
             if (signal?.aborted || Date.now() >= deadline) throw new Error('production_request_cancelled');

@@ -129,6 +129,31 @@ function launch(f: Awaited<ReturnType<typeof fixture>>, a = f) {
   });
 }
 
+it('retains one workspace while an independent workspace holds quarantined resources', async () => {
+  const f = await fixture([[], []]);
+  try {
+    const db = f.box.session.database;
+    const original = db.prepare('SELECT * FROM attempts WHERE id=?').get(f.identity.attemptId) as Record<string, unknown>;
+    const peerId = randomUUID();
+    const peer = { ...original, id: peerId, task_id: 't-2', input_snapshot: JSON.stringify({
+      ...JSON.parse(original.input_snapshot as string), taskId: 't-2',
+    }) };
+    const keys = Object.keys(peer);
+    db.prepare(`INSERT INTO attempts (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`)
+      .run(...Object.values(peer));
+    db.prepare(`INSERT INTO workspace_leases (id,created_at,updated_at,project_id,resource_key,resource_kind,
+      owner_kind,owner_id,host_instance_id,execution_version,state,lease_until)
+      VALUES (?,?,?,?,?,'workspace','attempt',?,?,?,'quarantined',?)`)
+      .run(randomUUID(), NOW, NOW, f.ids.projectId, 'workspace:independent-peer', peerId,
+        f.identity.hostInstanceId, f.identity.executionVersion, NOW + 1000);
+    const result = await f.service.retain(f.input());
+    expect(result.workspace.status).toBe('retained');
+    expect(f.resources.read(f.identity).leases).toEqual([]);
+    expect(db.prepare('SELECT state FROM workspace_leases WHERE owner_id=?').get(peerId))
+      .toEqual({ state: 'quarantined' });
+  } finally { f.box.close(); }
+});
+
 it('releases a quarantined completed Attempt only after trusted stop and persistence, without reopening its outcome', async () => {
   const f = await fixture();
   let finalize = false;

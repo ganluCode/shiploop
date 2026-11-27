@@ -1,9 +1,47 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, symlink, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createProductionFileTools, loadProductionInstructions } from '../../../packages/host/src/runtime/production-pi-tools.js';
+import { createHash } from 'node:crypto';
+import { createProductionFileTools, createProductionGitAgentTools, loadProductionInstructions } from '../../../packages/host/src/runtime/production-pi-tools.js';
 import { discoverProjectDocuments } from '../../../packages/host/src/runtime/production-project-documents.js';
+
+it('reads and lists pnpm dependency links inside the worktree without allowing writes or escapes', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'production-dependency-read-'));
+  const outside = await mkdtemp(join(tmpdir(), 'production-dependency-outside-'));
+  try {
+    const installed = join(cwd, 'node_modules/.pnpm/host/node_modules/shiploop-host');
+    await mkdir(join(installed, 'dist'), { recursive: true });
+    await writeFile(join(installed, 'dist/index.d.ts'), 'export interface HostClient {}');
+    await link(join(installed, 'dist/index.d.ts'), join(cwd, 'shared-declaration.d.ts'));
+    await symlink('.pnpm/host/node_modules/shiploop-host', join(cwd, 'node_modules/shiploop-host'));
+    await writeFile(join(outside, 'secret.d.ts'), 'outside');
+    await symlink(outside, join(cwd, 'node_modules/escaped'));
+    await symlink(outside, join(cwd, 'other'));
+    await mkdir(join(cwd, '.git'));
+    await writeFile(join(cwd, '.git/config'), 'private');
+    await symlink('../.git', join(cwd, 'node_modules/git-data'));
+    await symlink(installed, join(cwd, 'source-link'));
+    const tools = createProductionFileTools({ cwd, deadline: Date.now() + 60000 });
+    const read = tools.find(tool => tool.name === 'read_file')!;
+    const list = tools.find(tool => tool.name === 'list_files')!;
+    expect(JSON.stringify(await read.execute('read', { path: 'node_modules/shiploop-host/dist/index.d.ts' }))).toContain('HostClient');
+    expect(JSON.stringify(await list.execute('list', { path: 'node_modules/shiploop-host/dist' }))).toContain('index.d.ts');
+    for (const path of ['node_modules/escaped/secret.d.ts', 'other/secret.d.ts', '../secret.d.ts',
+      'node_modules/git-data/config', 'source-link/dist/index.d.ts']) {
+      await expect(read.execute('reject', { path })).rejects.toThrow('file_path_rejected');
+    }
+    await expect(list.execute('reject-list', { path: 'node_modules/git-data' })).rejects.toThrow('file_path_rejected');
+    await expect(list.execute('reject-list', { path: 'node_modules/escaped' })).rejects.toThrow('file_path_rejected');
+    await expect(tools.find(tool => tool.name === 'write_file')!.execute('write', {
+      path: 'node_modules/shiploop-host/dist/index.d.ts', content: 'changed',
+    })).rejects.toThrow('file_path_rejected');
+    await expect(tools.find(tool => tool.name === 'write_file')!.execute('write-hardlink', {
+      path: 'node_modules/.pnpm/host/node_modules/shiploop-host/dist/index.d.ts', content: 'changed',
+    })).rejects.toThrow('file_path_rejected');
+    expect(await readFile(join(installed, 'dist/index.d.ts'), 'utf8')).toContain('HostClient');
+  } finally { await rm(cwd, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+});
 
 it('loads only root and target-ancestor instructions, including new target directories', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'production-instructions-'));
@@ -15,6 +53,23 @@ it('loads only root and target-ancestor instructions, including new target direc
     await writeFile(join(cwd, 'other/AGENTS.md'), 'unrelated rules');
     expect((await loadProductionInstructions(cwd, 'src/new/file.ts')).map(record => record.content)).toEqual(['root rules', 'src rules']);
     await expect(loadProductionInstructions(cwd, '../outside.ts')).rejects.toThrow('file_path_rejected');
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+it('lets GitAgent read applicable instructions for its authorized target without expanding write scope', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'git-agent-instructions-'));
+  try {
+    await mkdir(join(cwd, 'src'));
+    await writeFile(join(cwd, 'AGENTS.md'), 'root rules');
+    await writeFile(join(cwd, 'src/AGENTS.md'), 'src rules');
+    const tools = createProductionGitAgentTools({ cwd, deadline: Date.now() + 60000, writablePaths: ['src/conflict.ts'] });
+    const instructions = tools.find(tool => tool.name === 'read_project_instructions');
+    expect(instructions).toBeDefined();
+    expect(JSON.stringify(await instructions!.execute('read', { path: 'src/conflict.ts' }))).toContain('src rules');
+    await expect(instructions!.execute('outside', { path: 'other/file.ts' })).rejects.toThrow('git_agent_path_not_authorized');
+    await expect(tools.find(tool => tool.name === 'write_file')!.execute('write', { path: 'AGENTS.md', content: 'changed' }))
+      .rejects.toThrow('git_agent_path_not_authorized');
+    expect(await readFile(join(cwd, 'AGENTS.md'), 'utf8')).toBe('root rules');
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
@@ -60,5 +115,22 @@ it('patches exact text, rejects ambiguous/stale edits and leaves the file intact
     const read = tools.find(tool => tool.name === 'read_file')!;
     const result = await read.execute('d', { path: 'code.ts' });
     expect(JSON.stringify(result)).toContain('three');
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+it('publishes the file hash to the model and treats an empty optional hash as absent', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'git-agent-edit-hash-'));
+  try {
+    const path = 'conflict.md', original = '<<<<<<< HEAD\none\n=======\ntwo\n>>>>>>> other\n';
+    await writeFile(join(cwd, path), original);
+    const tools = createProductionGitAgentTools({ cwd, deadline: Date.now() + 60000, writablePaths: [path] });
+    const read = tools.find(tool => tool.name === 'read_file')!;
+    const edit = tools.find(tool => tool.name === 'edit_file')!;
+    const hash = createHash('sha256').update(original).digest('hex');
+    const response = await read.execute('read', { path }) as { content: unknown };
+    expect(JSON.stringify(response.content)).toContain(hash);
+    await edit.execute('edit', { path, oldText: '<<<<<<< HEAD\n', newText: '', expectedHash: '' });
+    expect(await readFile(join(cwd, path), 'utf8')).toBe(original.replace('<<<<<<< HEAD\n', ''));
+    await expect(edit.execute('stale', { path, oldText: '=======\n', newText: '', expectedHash: hash })).rejects.toThrow('edit_content_changed');
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });

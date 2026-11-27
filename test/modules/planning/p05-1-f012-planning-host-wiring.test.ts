@@ -44,6 +44,8 @@ import {
   type HostClient,
 } from '../../../packages/host/src/index.ts';
 import type { HostWorkToolAccess } from '../../../packages/host/src/index.ts';
+import { planningVerificationPolicy } from '../../helpers/planning/verification-catalog-fixture.ts';
+import { CURRENT_HANDSHAKE_SCHEMA_VERSION } from '../../../packages/host/src/contract/constants.ts';
 import type { RunningHost } from '../../../packages/host/src/runtime/index.ts';
 import type { CoreApplication } from '../../../packages/core/src/adapters/composition.ts';
 import { openSqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
@@ -530,6 +532,10 @@ async function seedDraftFeature(
   }));
   configuredBoxes.add(box);
   }
+  asCompleted(await client.submitCommand({
+    operation: 'settings.project.create', scope: { kind: 'project', projectId },
+    payload: { schemaVersion: 2, policies: { verification: planningVerificationPolicy } },
+  }));
   const phaseId = `phase-${randomUUID().slice(0, 8)}`;
   asCompleted(await client.createPhase({ projectId, id: phaseId, title: 'F-012 阶段', description: null, labels: [] }));
   const imported = asCompleted(await client.importFeaturePlan({
@@ -1129,6 +1135,7 @@ describe('P05-1 / F-012 响应丢失恢复与生产组合根', () => {
           revision = probeControl.selectOne<{ revision: number }>('SELECT revision FROM runs WHERE id = ?', [recovered.runId])!.revision;
         } finally { probeControl.close(); }
         asCompleted(await client.cancelExecution({ projectId: seed.projectId, runId: recovered.runId, expectedRevision: revision }));
+        gate.release();
         await expect.poll(async () => (await client.getPlanningContext(seed.projectId, recovered.candidateId)).run.status,
           { timeout: 15_000 }).toBe('cancelled');
       } finally {
@@ -1176,7 +1183,7 @@ async function openScriptedHost(): Promise<ScriptedHost> {
       const path = url.split('?')[0] ?? '/';
       if (path === HANDSHAKE_ROUTE) {
         const text = JSON.stringify({
-          schemaVersion: CURRENT_SCHEMA_VERSION,
+          schemaVersion: CURRENT_HANDSHAKE_SCHEMA_VERSION,
           protocolVersion: CURRENT_PROTOCOL_VERSION,
           hostInstanceId: credential.hostInstanceId,
           dataRootIdentity: credential.dataRootIdentity,

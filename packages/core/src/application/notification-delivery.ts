@@ -17,6 +17,7 @@ import {
   type NotificationDeliveryWorkResult,
   type NotificationDeliveryWorkerPolicy,
 } from '../ports/notification-delivery.js';
+import { debugEvent, debugScopeFrom, debugSpan, withDebugScope } from './execution-debug.js';
 
 export interface NotificationDeliveryServiceOptions {
   readonly store: NotificationDeliveryStore;
@@ -100,6 +101,11 @@ export function createNotificationDeliveryService(options: NotificationDeliveryS
   if (channelById.size !== channels.length || !channelById.has('local-results')) throw new TypeError('通知渠道装配重复或缺少 local-results');
 
   async function process(delivery: NotificationDeliveryRecord, channel: NotificationChannel): Promise<NotificationDeliveryAttemptResult> {
+    return withDebugScope({ projectId: delivery.projectId, ...debugScopeFrom(delivery.summary) },
+      () => debugSpan('notification.delivery', () => processScoped(delivery, channel), {
+        deliveryId: delivery.deliveryId, eventType: delivery.eventType, attemptCount: delivery.attemptCount }));
+  }
+  async function processScoped(delivery: NotificationDeliveryRecord, channel: NotificationChannel): Promise<NotificationDeliveryAttemptResult> {
     const controller = new AbortController();
     const sendInput: NotificationChannelSendInput = {
       projectId: delivery.projectId,
@@ -119,6 +125,7 @@ export function createNotificationDeliveryService(options: NotificationDeliveryS
       }
     }
 
+    if (!sent.timedOut) debugEvent('notification.transport', { deliveryId: delivery.deliveryId, result: sent.value });
     if (sent.timedOut) {
       const cancelController = new AbortController();
       const cancelled = channel.cancel === undefined

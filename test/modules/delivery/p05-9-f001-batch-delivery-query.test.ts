@@ -29,6 +29,13 @@ describe('Batch delivery status projection', () => {
       const withVerification = { ...view, records: [{ ...view.records[0]!, delivery: full }] };
       const result = buildBatchDeliveryResult(withVerification, null, 10);
       expect(validateBatchDeliveryResultWire(result)).toEqual(result);
+      const candidate = { candidateId: 'candidate', candidateRevision: 2, status: 'blocked' as const,
+        reason: 'verification_failed', integrationOperationId: 'integration', repairAuthorizationId: null,
+        integrationCommitSha: 'a'.repeat(40), verificationScope: ['unit'], reverifyAvailable: true };
+      expect(validateBatchDeliveryResultWire({ ...result, finalization: candidate }).finalization).toEqual(candidate);
+      for (const changed of [{ integrationCommitSha: 'main' }, { verificationScope: [null] }, { reverifyAvailable: 'true' }]) {
+        expect(() => validateBatchDeliveryResultWire({ ...result, finalization: { ...candidate, ...changed } })).toThrow();
+      }
       expect(isBatchDeliveryPublicSummary(result)).toBe(true);
       const check = result.records[0]!.delivery.axes.verification.batch!.checks[0]!;
       expect(check).toMatchObject({ id: 'check-1', status: 'passed', exitCode: 0,

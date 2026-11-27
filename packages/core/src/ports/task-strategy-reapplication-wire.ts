@@ -94,7 +94,7 @@ function source(value: unknown, nullable: boolean): void {
     && !['project_default', 'global_default', 'user_override', 'task_edit'].includes(summary.configSource as string)) invalid();
   if (!(nullable && summary.configSourceKey === null)
     && (typeof summary.configSourceKey !== 'string'
-      || !/^(defaultStrategy|modelMap\.(low|medium|high)|purposeStrategies\.planner|userOverride|executionConfig)$/.test(summary.configSourceKey))) invalid();
+      || !/^(defaultStrategy|modelMap\.(low|medium|high)|purposeStrategies\.planner|userOverride|executionConfig|taskEdit)$/.test(summary.configSourceKey))) invalid();
   if (!(nullable && summary.digest === null)) hash(summary.digest);
 }
 

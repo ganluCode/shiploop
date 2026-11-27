@@ -4,8 +4,7 @@
  * 复用既有 NodeTaskVerificationExecutor：同一个受监督 CommandProcess、
  * Artifact 证据、VerificationBatch/CheckResult 存储与停止信号。与普通 Task
  * 检查的区别只有：
- * - 计划来自当前已确认检查政策的 full_fallback，并只保留 F-009 scope 列出的
- *   检查键；
+ * - 从当前已确认检查定义精确选择 F-009 scope 列出的检查键；
  * - 持久批次仍绑定历史 Attempt/Run 以满足存储身份约束，停止控制可按
  *   finalization Run 登记（controlRunId）；
  * - 不更新 Task/Run/Feature，不创建 Attempt，不启动 Runtime。
@@ -28,6 +27,7 @@ import {
 import type { VerificationStore } from '../ports/verification-store.js';
 import type { VerificationStopControl } from '../ports/verification-stop.js';
 import { buildVerificationPlan, type VerificationPlan } from './verification-plan.js';
+import { validateConfirmedTaskVerificationPolicy } from '../ports/task-verification-policy.js';
 import { createNodeTaskVerificationExecutor, type NodeTaskVerificationResult } from './node-task-verification.js';
 
 export interface FinalizationFeatureAnchor {
@@ -63,10 +63,13 @@ export interface NodeFinalizationVerifierOptions {
   readonly nowUtcMs?: () => number;
 }
 
-function planFor(policy: unknown, checkKeys: readonly string[]): VerificationPlan | null {
+export function buildFinalizationVerificationPlan(policy: unknown, checkKeys: readonly string[]): VerificationPlan | null {
   let plan: VerificationPlan;
   try {
-    plan = buildVerificationPlan({ policy, changedPaths: [], candidate: null });
+    const confirmed = validateConfirmedTaskVerificationPolicy(policy, { operation: 'FinalizationVerification.plan' });
+    const checks = confirmed.checkDefinitions?.filter(check => checkKeys.includes(check.checkKey));
+    plan = buildVerificationPlan({ policy: { requireChecksBeforeDone: true, checkDefinitions: checks,
+      fullFallback: { checkRefs: [...checkKeys] } }, changedPaths: [], candidate: null });
   } catch {
     return null;
   }
@@ -174,10 +177,10 @@ export function createNodeFinalizationVerifier(options: NodeFinalizationVerifier
         .sort((left, right) => left.number - right.number);
       const attempt = attempts[attempts.length - 1];
       if (attempt === undefined || attempt.featureId !== input.featureId
-        || attempt.runId !== input.historicalRunId) {
+        || attempt.runId !== input.historicalRunId || input.attemptId !== undefined && attempt.id !== input.attemptId) {
         return rejectedEvidence(FINALIZATION_TASK_VERIFICATION_OPERATION, 'task_attempt_missing');
       }
-      const plan = planFor(await options.readPolicy({ projectId: input.projectId, featureId: input.featureId }),
+      const plan = buildFinalizationVerificationPlan(await options.readPolicy({ projectId: input.projectId, featureId: input.featureId }),
         input.checkKeys);
       if (plan === null) return rejectedEvidence(FINALIZATION_TASK_VERIFICATION_OPERATION, 'verification_plan_unavailable');
       return runTask(input, plan, {
@@ -188,7 +191,7 @@ export function createNodeFinalizationVerifier(options: NodeFinalizationVerifier
     },
     async verifyFeature(input) {
       const anchor = await options.resolveFeatureAnchor(input);
-      const plan = planFor(await options.readPolicy({ projectId: input.projectId, featureId: input.featureId }),
+      const plan = buildFinalizationVerificationPlan(await options.readPolicy({ projectId: input.projectId, featureId: input.featureId }),
         input.checkKeys);
       if (plan === null) return rejectedEvidence(FEATURE_VERIFICATION_OPERATION, 'verification_plan_unavailable');
       const batchId = randomUUID();

@@ -13,7 +13,7 @@
  * - 错误只携带 code/reason/参数名与尽力识别的 command/json 路由标记，
  *   绝不回显参数值。
  */
-import { BIND_OVERRIDE_ENV_KEYS, DEFAULT_START_BUDGET_MS, isUuidV4 } from 'shiploop-host';
+import { BIND_OVERRIDE_ENV_KEYS, DEFAULT_START_BUDGET_MS, MAX_START_BUDGET_MS, isUuidV4 } from 'shiploop-host';
 
 export const HOST_CLI_SUBCOMMANDS = ['start', 'status', 'stop'] as const;
 export type HostCliSubcommand = (typeof HOST_CLI_SUBCOMMANDS)[number];
@@ -61,10 +61,10 @@ export type ParsedHostCliCommand =
 
 export type ParsedHostCli = ParsedHostCliCommand | ParsedHostCliHelp;
 
-/** §13.2 start 预算（默认复用启动器库常量，CLI 区间 1000..60000）。 */
+/** Default remains 15 seconds; recovery may explicitly request up to five minutes. */
 export const CLI_START_TIMEOUT_DEFAULT_MS = DEFAULT_START_BUDGET_MS;
 export const CLI_START_TIMEOUT_MIN_MS = 1_000;
-export const CLI_START_TIMEOUT_MAX_MS = 60_000;
+export const CLI_START_TIMEOUT_MAX_MS = MAX_START_BUDGET_MS;
 
 /** §13.2 confirm 预算：等待进程退出/释锁/发现移除证据。 */
 export const CLI_CONFIRM_TIMEOUT_DEFAULT_MS = 10_000;

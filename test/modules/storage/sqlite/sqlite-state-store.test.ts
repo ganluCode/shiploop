@@ -244,7 +244,7 @@ describe('F-006 current settings (global singleton / per project)', () => {
         const created = await harness.store.createGlobalSettings({ payload: VALID_PAYLOAD });
         expect(created.id).toBe(GLOBAL_SETTINGS_ID);
         expect(created.schemaVersion).toBe(2);
-        expect(created.payload).toEqual(VALID_PAYLOAD);
+        expect(created.payload).toEqual({ ...VALID_PAYLOAD, locale: 'en-US' });
         expect(created.revision).toBe(1);
         expect(Number.isInteger(created.createdAtUtcMs)).toBe(true);
 
@@ -257,7 +257,7 @@ describe('F-006 current settings (global singleton / per project)', () => {
         // 重复创建被拒绝：单例行数仍为 1，原 payload/revision 未被覆盖。
         expect(countRows(harness.session, 'global_settings')).toBe(1);
         const fetched = await harness.store.getGlobalSettings();
-        expect(fetched.payload).toEqual(VALID_PAYLOAD);
+        expect(fetched.payload).toEqual({ ...VALID_PAYLOAD, locale: 'en-US' });
         expect(fetched.revision).toBe(1);
       } finally {
         harness.close();
@@ -521,7 +521,7 @@ describe('F-006 expectedRevision CAS baseline (races and failure injection: F-00
         expect(afterSettings.payload).toEqual(VALID_PAYLOAD);
         expect(afterSettings.revision).toBe(1);
         const afterGlobal = await harness.store.getGlobalSettings();
-        expect(afterGlobal.payload).toEqual(VALID_PAYLOAD);
+        expect(afterGlobal.payload).toEqual({ ...VALID_PAYLOAD, locale: 'en-US' });
         expect(afterGlobal.revision).toBe(1);
 
         const updated = await harness.store.updateProjectSettings(project.id, {

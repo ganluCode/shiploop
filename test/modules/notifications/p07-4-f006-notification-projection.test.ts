@@ -189,6 +189,30 @@ function scanRow(db: SqliteStorageSession['database']): { last_scanned_sequence:
     { last_scanned_sequence: number; revision: number } | undefined;
 }
 
+it.each(['acknowledge', 'quarantine', 'retry_probe', 'release_confirmed', 'mark_unresolved'])(
+  'advances across the internal manual-stop audit (%s) and projects following Run notifications', async action => {
+    await withProjectionHarness([
+      mixedEvents()[0]!,
+      { sequence: 2, type: 'execution.stop.manual', aggregateType: 'execution_stop_operation',
+        aggregateId: randomUUID(), projectId: PROJ_A,
+        payload: { auditRef: randomUUID(), commandId: randomUUID(), actorId: 'local-owner', action,
+          evidenceRef: null, expectedRevision: 1, revision: 2, stopConfirmed: null, status: 'stopped' } },
+      mixedEvents()[2]!,
+    ], harness => {
+      const first = harness.store.projectNotificationBatch({ channelId: CHANNEL, batchSize: 2 });
+      expect(first.lastScannedSequence).toBe(2);
+      expect(first.createdDeliveries).toHaveLength(0);
+      const next = harness.store.projectNotificationBatch({ channelId: CHANNEL, batchSize: 2 });
+      expect(next.lastScannedSequence).toBe(3);
+      expect(next.createdDeliveries).toHaveLength(1);
+      expect(next.createdDeliveries[0]!.summary).toMatchObject(EXPECTED_SUMMARIES[3]!);
+      expect(deliveryRows(harness.session.database)).toHaveLength(1);
+      expect(harness.store.projectNotificationBatch({ channelId: CHANNEL }).createdDeliveries).toHaveLength(0);
+      expect(scanRow(harness.session.database)?.last_scanned_sequence).toBe(3);
+    });
+  },
+);
+
 // ---------------------------------------------------------------------------
 // 纯端口契约（不触库）
 // ---------------------------------------------------------------------------

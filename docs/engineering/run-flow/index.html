@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>ShipLoop · Run 执行链路</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script defer src="source-snapshot.js"></script>
+  <script defer src="flow-data.js"></script>
+  <script defer src="viewer.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">S</span><div><h1>ShipLoop <span>Run 执行链路</span></h1><p id="snapshot-label">源码行为快照</p></div></div>
+    <div class="scope-switch" role="group" aria-label="执行范围">
+      <button data-mode="single" aria-pressed="true">单 Feature</button>
+      <button data-mode="serial" aria-pressed="false">多 Feature 串行</button>
+      <button data-mode="parallel" aria-pressed="false">多 Feature 并发</button>
+    </div>
+  </header>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="链路导航">
+      <label class="search-label" for="search">检索节点、字段或原因</label>
+      <input id="search" type="search" placeholder="如 resume、auto_push、Git" autocomplete="off">
+      <div id="search-results" aria-live="polite" hidden></div>
+      <nav id="navigation" aria-label="流程层级"></nav>
+      <section class="issues"><h2>当前实现限制</h2><div id="issues"></div></section>
+      <a class="maintenance" href="lifecycle-checklist.md">执行顺序与判断清单 ↗</a>
+      <a class="maintenance" href="README.md">维护说明 ↗</a>
+    </aside>
+    <main>
+      <div class="breadcrumbs"><button id="back" title="返回上一层" aria-label="返回上一层">←</button><nav id="breadcrumbs" aria-label="面包屑"></nav></div>
+      <section class="view-heading"><div><p class="eyebrow" id="view-number"></p><h2 id="view-title"></h2><p id="view-summary"></p></div><div class="diagram-controls"><button id="zoom-out" title="缩小" aria-label="缩小">−</button><button id="zoom-fit" title="适合宽度">适合</button><button id="zoom-in" title="放大" aria-label="放大">＋</button></div></section>
+      <div class="legend" aria-label="图例"><span><i class="legend-process"></i>流程 / 可下钻</span><span><i class="legend-gate"></i>判断</span><span class="pass-text">通过</span><span class="fail-text">不通过 · 查看原因及去向</span></div>
+      <div id="canvas" class="canvas" tabindex="0" aria-label="交互流程图"></div>
+      <section class="view-notes"><h3>本层说明</h3><ul id="notes"></ul></section>
+      <section class="control-jumps" aria-label="跨阶段控制入口"><span>执行中断与收尾</span><button data-view="stop">停止与自然停点</button><button data-view="resume">恢复原 Run</button><button data-view="retry-final">仅收尾重试</button><button data-view="cleanup">安全清理</button></section>
+    </main>
+    <aside id="inspector" class="inspector" aria-label="节点与判断详情" tabindex="-1"></aside>
+  </div>
+  <footer>静态源码地图，非实时监控。等待、暂停、失败、停止未知与交付完成分别表达。<span id="coverage"></span></footer>
+  <noscript>请启用 JavaScript 查看交互链路。全部流程内容位于同目录 flow-data.js。</noscript>
+</body>
+</html>

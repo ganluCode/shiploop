@@ -68,6 +68,30 @@ async function invoke(f: PlanningSubmitFixture, request: Record<string, unknown>
 }
 
 describe('P05-1 / F-006 规划候选受限提交', () => {
+  it('accepts a future test target with full Task coverage and rejects executable metadata', async () => {
+    const f = fixture = await open();
+    const candidate = JSON.parse(f.candidateBody());
+    candidate.taskVerification = [
+      { taskId: 'p-1', checkRefs: ['unit-core'], moduleRefs: ['core'], intent: { kind: 'reuse' } },
+      { taskId: 'p-2', intent: { kind: 'new_test', targets: ['test/future.test.ts'], criteria: ['Reject incomplete plans'] } },
+    ];
+    const forged = structuredClone(candidate);
+    forged.taskVerification[1].intent.argv = ['sh', 'check.sh'];
+    expect(asRejected(await invoke(f, f.request({ candidate: JSON.stringify(forged) }))).error.details?.reason)
+      .toBe('candidate_invalid:taskVerification[1].intent');
+    const incomplete = { ...candidate, taskVerification: candidate.taskVerification.slice(0, 1) };
+    expect(asRejected(await invoke(f, f.request({ candidate: JSON.stringify(incomplete) }))).error.details?.reason)
+      .toBe('candidate_invalid:taskVerification');
+    expect(asCompleted(await invoke(f, f.request({ candidate: JSON.stringify(candidate) }))).status).toBe('completed');
+  });
+  it.each(['checkRefs', 'moduleRefs'] as const)('rejects unknown frozen catalog %s before publication', async field => {
+    const f = fixture = await open();
+    const candidate = JSON.parse(f.candidateBody());
+    candidate.taskVerification[0][field] = ['unknown-id'];
+    const receipt = asRejected(await invoke(f, f.request({ candidate: JSON.stringify(candidate) })));
+    expect(receipt.error.details?.reason).toBe(`candidate_invalid:taskVerification[0].${field}[0]`);
+    expect(planningArtifacts(f)).toHaveLength(0);
+  });
   it('[case:submit-publish] 有效候选发布为受管 Artifact 并绑定单候选；同命令重放复用持久结果', async () => {
     const f = fixture = await open();
     const request = f.request();

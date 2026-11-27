@@ -21,6 +21,7 @@ import {
   CURRENT_HOST_CAPABILITIES,
   CURRENT_PROTOCOL_VERSION,
   CURRENT_SCHEMA_VERSION,
+  CURRENT_HANDSHAKE_SCHEMA_VERSION,
   HANDSHAKE_ROUTE,
   HostProtocolError,
   MAX_HTTP_BODY_BYTES,
@@ -248,7 +249,7 @@ export async function startFakeHostServer(
           return;
         }
         const success = {
-          schemaVersion: CURRENT_SCHEMA_VERSION,
+          schemaVersion: CURRENT_HANDSHAKE_SCHEMA_VERSION,
           protocolVersion: CURRENT_PROTOCOL_VERSION,
           hostInstanceId: behavior.hostInstanceId,
           dataRootIdentity: behavior.dataRootIdentity,

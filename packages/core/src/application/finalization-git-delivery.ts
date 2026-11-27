@@ -156,11 +156,14 @@ export function createFinalizationGitDelivery(deps: FinalizationGitDeliveryDeps)
       .sort();
   }
 
-  function evidenceFor(request: FinalizationCommitRequest, baselineInspection: WorkspaceInspection) {
+  async function evidenceFor(request: FinalizationCommitRequest, baselineInspection: WorkspaceInspection) {
     // Git intent binds the content identity that survives add/commit; the F-009
     // workspace codeDigest also includes Git status and is only a preflight check.
     const identityCodeDigest = verificationCodeIdentity(baselineInspection).codeDigest;
-    return view(request, allowedPaths(baselineInspection), identityCodeDigest).authorization;
+    const driver = deps.driver.open(request.baseline, () => request.assertCurrent?.());
+    const changed = new Set([...(await driver.stagedPaths()), ...(await driver.unstagedPaths())]);
+    request.assertCurrent?.();
+    return view(request, allowedPaths(baselineInspection).filter(path => changed.has(path)), identityCodeDigest).authorization;
   }
 
   function resources(snapshot: WorkResourceSnapshot) {
@@ -184,8 +187,8 @@ export function createFinalizationGitDelivery(deps: FinalizationGitDeliveryDeps)
     };
   }
 
-  function controlled(request: FinalizationCommitRequest, baselineInspection: WorkspaceInspection) {
-    const authorization = evidenceFor(request, baselineInspection);
+  async function controlled(request: FinalizationCommitRequest, baselineInspection: WorkspaceInspection) {
+    const authorization = await evidenceFor(request, baselineInspection);
     const built = view(request, authorization.allowedPaths, authorization.intent.codeDigest);
     return createControlledGitCommitService({
       operations: deps.operations,
@@ -312,9 +315,10 @@ export function createFinalizationGitDelivery(deps: FinalizationGitDeliveryDeps)
       request.assertCurrent?.();
       const evidenceRef = deps.publisher
         ? await publishGitCommitInspection(deps.publisher, request.projectId, request.operationId, before) : null;
-      const operation = await controlled(evidenceRef === null ? request : {
+      const service = await controlled(evidenceRef === null ? request : {
         ...request, verificationRefs: [...request.verificationRefs, evidenceRef],
-      }, before).commit({
+      }, before);
+      const operation = await service.commit({
         projectId: request.projectId,
         operationId: request.operationId,
       });

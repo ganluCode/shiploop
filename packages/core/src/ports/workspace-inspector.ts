@@ -52,6 +52,8 @@ export interface WorkspaceInspection {
   readonly conflictMarkerPaths?: readonly string[];
   /** Generated dependency trees omitted from source evidence are never deletion authority. */
   readonly excludedDependencyPaths?: readonly string[];
+  /** Ignored installer outputs omitted from source evidence; never deletion authority. */
+  readonly excludedGeneratedPaths?: readonly string[];
   readonly ignoredProtection: 'preserve' | 'none_present';
   readonly directoryProtection: 'preserve' | 'none_present';
   readonly observedFileCount: number;
@@ -62,5 +64,7 @@ export interface WorkspaceInspection {
 /** Inputs must originate in a Core-authorized binding/intent. This reader cannot grant authority,
  * release occupancy, infer process stop, or declare a Task passed or workspace deletable. */
 export interface WorkspaceInspector {
+  inspectDetachedSource?(baseline: unknown): Promise<WorkspaceInspection>;
+  assertUncreated?(baseline: unknown): Promise<void>;
   inspect(baseline: unknown): Promise<WorkspaceInspection>;
 }

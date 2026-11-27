@@ -11,6 +11,11 @@ it('transfers only bound required inputs and exposes verified content without fi
   const result=await access.tools[0]!.execute('read',{purpose:'requirements'});
   expect(JSON.stringify(result)).toContain('approved requirements');
   expect(JSON.stringify(result)).toContain(ref.contentHash);
+  // Pi sends content to the model; details are renderer-only metadata.
+  const visible=(result as {content:{type:string;text?:string}[]}).content.filter(item=>item.type==='text').map(item=>item.text).join('\n');
+  expect(visible).toContain(JSON.stringify({purpose:ref.purpose,artifactId:ref.artifactId,sha256:ref.contentHash,sizeBytes:ref.sizeBytes,verified:true}));
+  expect(visible).toContain(content.toString());
+  expect(visible).not.toContain(ref.locator);
   await expect(access.tools[0]!.execute('cross',{purpose:'other'})).rejects.toThrow('required_input_not_bound');
   await expect(captureRequiredInputs({list:()=>[],read:async()=>{throw Error('must not read');}},[ref],'p')).rejects.toThrow();
   await expect(captureRequiredInputs({list:()=>[ref],read:async()=>({...ref,content:Buffer.from('bad')})},[ref],'p')).rejects.toThrow();

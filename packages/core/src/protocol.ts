@@ -18,6 +18,8 @@ export {
   WORK_ACCEPTED_SCHEMA_VERSION,
   PLANNING_ACCEPTED_SCHEMA_VERSION,
   DATA_BACKUP_ACCEPTED_SCHEMA_VERSION,
+  EXECUTION_PREVIEW_RESULT_MAX_BYTES,
+  COMMAND_MAX_LIFESPAN_MS,
 } from './ports/commands.js';
 export type { AppOperation, CommandReceipt, CommandScope } from './ports/commands.js';
 export type { DataBackupOperationQueryResult, DataBackupQueryResult } from './ports/data-backup.js';
@@ -268,7 +270,7 @@ export type {
 // P03-4 / F-008 Host 线校验复用的冻结词汇（同一来源，不复制第二份枚举）。
 export { TASK_DAG_REASONS } from './ports/task-dag.js';
 export type { TaskDagReason } from './ports/task-dag.js';
-export { ATTEMPT_EXECUTION_STAGES, ATTEMPT_STATUSES } from './ports/attempt-store.js';
+export { ATTEMPT_EXECUTION_STAGES, ATTEMPT_STATUSES, validateAttemptUsageSummary } from './ports/attempt-store.js';
 export type { AttemptExecutionStage, AttemptStatus, AttemptUsageSummary } from './ports/attempt-store.js';
 // P04-9 / F-009 派发投影冻结词汇（Host 响应解码复用 Core 单一来源）。
 export {
@@ -288,6 +290,7 @@ export type { ContextTokenEstimate } from './ports/context-build.js';
 export { validateExecutionBudgetProposal } from './ports/execution-budget.js';
 export type { ExecutionBudgetProposal } from './ports/execution-budget.js';
 export type { ExecutionPreviewResult } from './ports/execution-preview.js';
+export { EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES } from './ports/execution-preview.js';
 export {
   EXECUTION_BATCH_STATUSES,
   EXECUTION_RUN_STATUSES,

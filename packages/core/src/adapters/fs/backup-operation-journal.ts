@@ -9,6 +9,7 @@
  *   不跟随符号链接，不读取包内其他文件。
  */
 import { createHash } from 'node:crypto';
+import { readChunkedJsonFile } from './chunked-json-file.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join, sep } from 'node:path';
@@ -151,12 +152,12 @@ export function createBackupPackageFactsReader(options: {
         if (!manifestStat.isFile() || manifestStat.isSymbolicLink() || !inside(packagePath, manifestPath)) {
           throw new StorageError('corrupt', OPERATION, '备份 manifest 不是受控普通文件', { entity: { type: 'backup', id: backupId } });
         }
-        const bytes = readFileSync(manifestPath);
-        const manifest = validateBackupManifest(JSON.parse(bytes.toString('utf8')), OPERATION);
+        const read = readChunkedJsonFile(manifestPath);
+        const manifest = validateBackupManifest(read.value, OPERATION);
         return {
           status: 'complete',
           backupId: manifest.backupId,
-          manifestDigest: createHash('sha256').update(bytes).digest('hex'),
+          manifestDigest: read.digest,
           manifest,
         };
       }

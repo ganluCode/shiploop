@@ -101,9 +101,9 @@ export interface ExecutionResourceListSelector {
 
 export interface ExecutionResourceQueryRow {
   readonly lease: FeatureResourceLeaseRecord;
-  readonly featureId: string;
-  readonly batchId: string;
-  readonly runId: string;
+  readonly featureId: string | null;
+  readonly batchId: string | null;
+  readonly runId: string | null;
 }
 
 export interface ExecutionResourceListPage {
@@ -119,10 +119,10 @@ export type PublicResourceBlockingReason =
 export interface PublicExecutionResourceRecord {
   readonly id: string;
   readonly projectId: string;
-  readonly featureId: string;
-  readonly batchId: string;
-  readonly runId: string;
-  readonly claimId: string;
+  readonly featureId: string | null;
+  readonly batchId: string | null;
+  readonly runId: string | null;
+  readonly claimId: string | null;
   readonly ownerId: string;
   readonly ownerVersion: number;
   readonly revision: number;
@@ -442,9 +442,6 @@ export function validateRunFinalizationScope(value: unknown): FinalizationRetryS
     ['required', 'valid', 'approvalItemId', 'reason'],
     'finalization.approval',
   );
-  if (approval.required !== true) {
-    throw validationError(SCOPE_CONTEXT, 'finalization.approval.required', 'approval_required');
-  }
   const commit = scopeObject(
     raw.commit,
     ['required', 'reconcileRequired', 'deliveryStatus', 'operationId', 'reason'],
@@ -494,7 +491,7 @@ export function validateRunFinalizationScope(value: unknown): FinalizationRetryS
       ),
     },
     approval: {
-      required: true,
+      required: scopeBool(approval.required, 'finalization.approval.required'),
       valid: scopeBool(approval.valid, 'finalization.approval.valid'),
       approvalItemId: scopeIdOrNull(approval.approvalItemId, 'finalization.approval.approvalItemId'),
       reason: scopeTextOrNull(approval.reason, 'finalization.approval.reason'),
@@ -599,7 +596,7 @@ export interface PublicExecutionControlBatchBrief {
   readonly status: ExecutionBatchStatus;
   readonly reason: string | null;
   readonly pauseRequestedAt: string | null;
-  readonly deadlineAt: string;
+  readonly deadlineAt: string | null;
   readonly budgetRevision: number;
   readonly counters: {
     readonly runsCreated: number;
@@ -699,7 +696,7 @@ export interface RunRecoveryDetailResult {
   readonly budget: {
     readonly batchId: string;
     readonly budgetRevision: number;
-    readonly deadlineAt: string;
+    readonly deadlineAt: string | null;
     /** 当前批准预算快照（上限身份；用量未知恒 null，不以 0 冒充）。 */
     readonly limits: ExecutionBudgetSnapshot;
     readonly counters: {
@@ -899,7 +896,7 @@ export function toPublicExecutionControlBatchBrief(
     status: record.status,
     reason: record.reason,
     pauseRequestedAt: isoOr(record.pauseRequestedAtUtcMs),
-    deadlineAt: iso(record.deadlineAtUtcMs),
+    deadlineAt: record.deadlineAtUtcMs === Infinity ? null : iso(record.deadlineAtUtcMs),
     budgetRevision: record.budgetRevision,
     counters: {
       runsCreated: record.runsCreated,
@@ -1009,7 +1006,7 @@ export function toPublicExecutionResourceRecord(
     featureId: row.featureId,
     batchId: row.batchId,
     runId: row.runId,
-    claimId: lease.ownerId,
+    claimId: row.runId === null ? null : lease.ownerId,
     ownerId: lease.ownerId,
     ownerVersion: lease.ownerVersion,
     revision: lease.revision,
@@ -1122,7 +1119,7 @@ export function buildRunRecoveryDetailResult(view: ExecutionRunRecoveryView): Ru
     budget: {
       batchId: view.batch.id,
       budgetRevision: view.batch.budgetRevision,
-      deadlineAt: iso(view.batch.deadlineAtUtcMs),
+      deadlineAt: view.batch.deadlineAtUtcMs === Infinity ? null : iso(view.batch.deadlineAtUtcMs),
       limits: view.batch.budgetSnapshot,
       counters: {
         runsCreated: view.batch.runsCreated,

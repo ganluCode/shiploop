@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto';
 import { BATCH_DELIVERY_MIGRATION_SQL } from './batch-delivery-migration.js';
 import { INTEGRATION_REVERIFICATION_MIGRATION_SQL } from './integration-reverification-migration.js';
+import { INTEGRATION_REPAIR_RETRY_MIGRATION_SQL } from './integration-repair-retry-migration.js';
 import { DAG_EXECUTION_ASSEMBLY_MIGRATION_SQL } from './dag-execution-assembly-migration.js';
 import { INTEGRATION_REPAIR_AUTHORIZATION_MIGRATION_SQL } from './integration-repair-authorization-migration.js';
 import { INTEGRATION_REPAIR_ATTEMPTS_MIGRATION_SQL } from './integration-repair-attempts-migration.js';
@@ -4458,6 +4459,137 @@ CREATE TRIGGER verification_policy_snapshots_no_delete BEFORE DELETE ON verifica
 BEGIN SELECT RAISE(ABORT, 'verification policy snapshots are immutable'); END;
 `;
 
+const ARTIFACT_LOCATOR_INDEX_SQL = `
+CREATE INDEX artifacts_project_locator_index ON artifacts(project_id, storage_locator, id);
+`;
+
+export const RUN_BUDGET_AMENDMENT_SQL = `
+DROP TRIGGER runs_immutable_columns_update;
+CREATE TRIGGER runs_immutable_columns_update BEFORE UPDATE ON runs
+WHEN NEW.id IS NOT OLD.id OR NEW.created_at IS NOT OLD.created_at OR NEW.project_id IS NOT OLD.project_id
+  OR NEW.batch_id IS NOT OLD.batch_id OR NEW.feature_id IS NOT OLD.feature_id
+  OR NEW.purpose IS NOT OLD.purpose OR NEW.input_snapshot IS NOT OLD.input_snapshot
+  OR NEW.config_snapshot IS NOT OLD.config_snapshot OR NEW.scope_digest IS NOT OLD.scope_digest
+  OR NEW.work_key IS NOT OLD.work_key OR NEW.dispatch_ordinal IS NOT OLD.dispatch_ordinal
+  OR (OLD.started_at IS NOT NULL AND NEW.started_at IS NOT OLD.started_at)
+BEGIN
+  SELECT RAISE(ABORT, 'runs immutable input, dispatch identity and time basis columns cannot be updated');
+END;
+CREATE TRIGGER runs_budget_amendment_guard BEFORE UPDATE ON runs
+WHEN (NEW.max_attempts_per_run IS NOT OLD.max_attempts_per_run OR NEW.run_time_limit_ms IS NOT OLD.run_time_limit_ms)
+  AND (OLD.purpose <> 'execute' OR OLD.status <> 'paused' OR OLD.reason IS NOT 'budget_exhausted'
+    OR NEW.status IS NOT OLD.status OR NEW.reason IS NOT OLD.reason
+    OR NEW.attempts_created IS NOT OLD.attempts_created OR NEW.revision <> OLD.revision + 1
+    OR NEW.max_attempts_per_run < OLD.max_attempts_per_run OR NEW.run_time_limit_ms < OLD.run_time_limit_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'run budget changes require a monotonic paused Run revision');
+END;
+`;
+
+export const RUN_DEADLINE_AMENDMENT_SQL = `
+ALTER TABLE runs ADD COLUMN active_time_ms INTEGER;
+ALTER TABLE runs ADD COLUMN active_since INTEGER;
+
+-- Historical pauses were not tracked. Recover evidenced work intervals without double-counting overlaps.
+WITH intervals AS (
+  SELECT a.run_id, MAX(a.started_at, r.started_at) AS began, a.ended_at AS finished, a.id
+  FROM attempts a JOIN runs r ON r.id = a.run_id AND r.project_id = a.project_id
+  WHERE r.started_at IS NOT NULL AND r.ended_at IS NULL
+    AND a.started_at IS NOT NULL AND a.ended_at > MAX(a.started_at, r.started_at)
+), previous AS (
+  SELECT *, MAX(finished) OVER (PARTITION BY run_id ORDER BY began, id
+    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS previous_end
+  FROM intervals
+), totals AS (
+  SELECT run_id, SUM(MAX(0, finished - MAX(began, COALESCE(previous_end, began)))) AS elapsed
+  FROM previous GROUP BY run_id
+)
+UPDATE runs SET
+  active_time_ms = CASE WHEN started_at IS NULL THEN 0
+    WHEN ended_at IS NOT NULL THEN MAX(0, ended_at - started_at)
+    ELSE COALESCE((SELECT elapsed FROM totals WHERE run_id = runs.id), 0) END,
+  active_since = CASE WHEN started_at IS NOT NULL AND status IN ('running', 'pausing', 'cancelling')
+    THEN updated_at ELSE NULL END;
+
+CREATE TRIGGER runs_active_clock_update AFTER UPDATE OF status, started_at ON runs
+WHEN OLD.status IS NOT NEW.status OR OLD.started_at IS NOT NEW.started_at
+BEGIN
+  UPDATE runs SET
+    active_time_ms = COALESCE(OLD.active_time_ms, 0)
+      + CASE WHEN OLD.active_since IS NOT NULL AND NEW.status NOT IN ('running', 'pausing', 'cancelling')
+        THEN MAX(0, (CASE WHEN NEW.status = 'interrupted' AND NEW.reason = 'restart_recovery'
+          THEN MAX(OLD.updated_at, COALESCE((
+            SELECT MAX(s.last_activity_at) FROM attempts a JOIN sessions s ON s.attempt_id = a.id
+            WHERE a.run_id = OLD.id AND s.project_id = OLD.project_id
+          ), OLD.updated_at))
+          ELSE NEW.updated_at END) - OLD.active_since) ELSE 0 END,
+    active_since = CASE WHEN NEW.started_at IS NOT NULL AND NEW.status IN ('running', 'pausing', 'cancelling')
+      THEN COALESCE(OLD.active_since, CASE WHEN OLD.started_at IS NULL THEN NEW.started_at ELSE NEW.updated_at END)
+      ELSE NULL END
+  WHERE id = NEW.id;
+END;
+
+DROP TRIGGER runs_budget_amendment_guard;
+CREATE TRIGGER runs_budget_amendment_guard BEFORE UPDATE ON runs
+WHEN (NEW.max_attempts_per_run IS NOT OLD.max_attempts_per_run OR NEW.run_time_limit_ms IS NOT OLD.run_time_limit_ms)
+  AND (OLD.purpose <> 'execute' OR OLD.status <> 'paused' OR OLD.pause_requested_at IS NOT NULL
+    OR (OLD.reason IS NOT 'budget_exhausted' AND ((OLD.reason IS NOT 'parent_deadline'
+      AND OLD.reason IS NOT 'category_not_switchable')
+      OR COALESCE(OLD.active_time_ms, MAX(0, OLD.updated_at - OLD.started_at), 0) < OLD.run_time_limit_ms))
+    OR NEW.status IS NOT OLD.status OR NEW.reason IS NOT OLD.reason
+    OR NEW.attempts_created IS NOT OLD.attempts_created OR NEW.revision <> OLD.revision + 1
+    OR NEW.max_attempts_per_run < OLD.max_attempts_per_run OR NEW.run_time_limit_ms < OLD.run_time_limit_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'run budget changes require a monotonic paused Run revision');
+END;
+`;
+
+export const PAUSED_RUN_BUDGET_RECOVERY_SQL = `
+DROP TRIGGER runs_budget_amendment_guard;
+CREATE TRIGGER runs_budget_amendment_guard BEFORE UPDATE ON runs
+WHEN (NEW.max_attempts_per_run IS NOT OLD.max_attempts_per_run OR NEW.run_time_limit_ms IS NOT OLD.run_time_limit_ms)
+  AND (OLD.purpose <> 'execute' OR OLD.status <> 'paused'
+    OR NOT (
+      (OLD.pause_requested_at IS NULL AND (OLD.reason IS 'budget_exhausted'
+        OR ((OLD.reason IS 'parent_deadline' OR OLD.reason IS 'category_not_switchable')
+          AND COALESCE(OLD.active_time_ms, MAX(0, OLD.updated_at - OLD.started_at), 0) >= OLD.run_time_limit_ms)))
+      OR (OLD.reason IS 'user_pause' AND OLD.pause_requested_at IS NOT NULL AND (
+        OLD.attempts_created >= OLD.max_attempts_per_run
+        OR COALESCE(OLD.active_time_ms, MAX(0, OLD.updated_at - OLD.started_at), 0) >= OLD.run_time_limit_ms)))
+    OR NEW.status IS NOT OLD.status OR NEW.reason IS NOT OLD.reason
+    OR NEW.pause_requested_at IS NOT OLD.pause_requested_at
+    OR NEW.attempts_created IS NOT OLD.attempts_created OR NEW.revision <> OLD.revision + 1
+    OR NEW.max_attempts_per_run < OLD.max_attempts_per_run OR NEW.run_time_limit_ms < OLD.run_time_limit_ms)
+BEGIN
+  SELECT RAISE(ABORT, 'run budget changes require a monotonic paused Run revision');
+END;
+`;
+
+export const RUN_ATTEMPT_CAP_SWITCH_SQL = `
+DROP TRIGGER runs_budget_amendment_guard;
+CREATE TRIGGER runs_budget_amendment_guard BEFORE UPDATE ON runs
+WHEN (NEW.max_attempts_per_run IS NOT OLD.max_attempts_per_run OR NEW.run_time_limit_ms IS NOT OLD.run_time_limit_ms)
+  AND (OLD.purpose <> 'execute' OR OLD.status <> 'paused'
+    OR NOT (
+      (OLD.pause_requested_at IS NULL AND (OLD.reason IS 'budget_exhausted'
+        OR ((OLD.reason IS 'parent_deadline' OR OLD.reason IS 'category_not_switchable')
+          AND COALESCE(OLD.active_time_ms, MAX(0, OLD.updated_at - OLD.started_at), 0) >= OLD.run_time_limit_ms)))
+      OR (OLD.reason IS 'user_pause' AND OLD.pause_requested_at IS NOT NULL AND (
+        (NEW.max_attempts_per_run = 1e999) <> (OLD.max_attempts_per_run = 1e999)
+        OR OLD.attempts_created >= OLD.max_attempts_per_run
+        OR COALESCE(OLD.active_time_ms, MAX(0, OLD.updated_at - OLD.started_at), 0) >= OLD.run_time_limit_ms)))
+    OR NEW.status IS NOT OLD.status OR NEW.reason IS NOT OLD.reason
+    OR NEW.pause_requested_at IS NOT OLD.pause_requested_at
+    OR NEW.attempts_created IS NOT OLD.attempts_created OR NEW.revision <> OLD.revision + 1
+    OR NEW.run_time_limit_ms < OLD.run_time_limit_ms
+    OR (NEW.max_attempts_per_run < OLD.max_attempts_per_run AND OLD.max_attempts_per_run <> 1e999)
+    OR (((NEW.max_attempts_per_run = 1e999) <> (OLD.max_attempts_per_run = 1e999))
+      AND (NEW.run_time_limit_ms IS NOT OLD.run_time_limit_ms OR NEW.max_attempts_per_run <= OLD.attempts_created)))
+BEGIN
+  SELECT RAISE(ABORT, 'run budget changes require an authorized paused Run revision');
+END;
+`;
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -4603,4 +4735,10 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 78, sql: VERIFICATION_POLICY_SNAPSHOTS_SQL, checksum: sha256Hex(VERIFICATION_POLICY_SNAPSHOTS_SQL) },
   { version: 79, sql: BATCH_DELIVERY_MIGRATION_SQL, checksum: sha256Hex(BATCH_DELIVERY_MIGRATION_SQL) },
   { version: 80, sql: INTEGRATION_REVERIFICATION_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REVERIFICATION_MIGRATION_SQL) },
+  { version: 81, sql: INTEGRATION_REPAIR_RETRY_MIGRATION_SQL, checksum: sha256Hex(INTEGRATION_REPAIR_RETRY_MIGRATION_SQL) },
+  { version: 82, sql: ARTIFACT_LOCATOR_INDEX_SQL, checksum: sha256Hex(ARTIFACT_LOCATOR_INDEX_SQL) },
+  { version: 83, sql: RUN_BUDGET_AMENDMENT_SQL, checksum: sha256Hex(RUN_BUDGET_AMENDMENT_SQL) },
+  { version: 84, sql: RUN_DEADLINE_AMENDMENT_SQL, checksum: sha256Hex(RUN_DEADLINE_AMENDMENT_SQL) },
+  { version: 85, sql: PAUSED_RUN_BUDGET_RECOVERY_SQL, checksum: sha256Hex(PAUSED_RUN_BUDGET_RECOVERY_SQL) },
+  { version: 86, sql: RUN_ATTEMPT_CAP_SWITCH_SQL, checksum: sha256Hex(RUN_ATTEMPT_CAP_SWITCH_SQL) },
 ];

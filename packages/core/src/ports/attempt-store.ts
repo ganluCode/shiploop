@@ -1,4 +1,5 @@
 import { validateProfileExecutionSnapshot } from './project-profile.js';
+import { validateRuntimeStrategy } from './settings-schema.js';
 import type { ProfileExecutionSnapshot } from './project-profile.js';
 import { validateWorkProcessIdentity } from './work-resources.js';
 import type { CommandProcessIdentity } from './command-process.js';
@@ -32,6 +33,10 @@ export interface AttemptUsageSummary {
   readonly outputTokens: number | null;
   readonly costMicros: number | null;
   readonly currency: string | null;
+  readonly cacheReadTokens?: number | null;
+  readonly cacheWriteTokens?: number | null;
+  readonly cacheReadIncludedInInput?: boolean;
+  readonly cacheWriteIncludedInInput?: boolean;
 }
 export interface AttemptRecord {
   readonly id: string;
@@ -160,7 +165,10 @@ export function validateAttemptInputSnapshot(value: unknown): AttemptInputSnapsh
     return validatePlanningAttemptInputSnapshot(value);
   }
   const raw = object(value, ['schemaVersion', 'projectId', 'featureId', 'taskId', 'group', 'requiredInputs',
-    'digests', 'approval', 'taskRevision', 'promptBytes', 'tokenEstimate', 'preparedAtUtcMs', 'profile', 'knowledge', 'knowledgeBudget', 'rework', 'recovery', 'runtimeFallback'], 'inputSnapshot');
+    'digests', 'approval', 'taskRevision', 'promptBytes', 'tokenEstimate', 'preparedAtUtcMs', 'profile', 'knowledge', 'knowledgeBudget', 'rework', 'recovery', 'runtimeFallback', 'strategyBinding', 'selectedStrategy'], 'inputSnapshot');
+  if ((raw.strategyBinding !== undefined) !== (raw.selectedStrategy !== undefined)) {
+    throw validationError(context, 'inputSnapshot.strategyBinding', 'selected_strategy_required');
+  }
   // 历史快照不随 ContextBuilder 升版失效：v1/v2 历史快照与当前版本均可读回，未知版本拒绝。
   const snapshotSchemaVersion = raw.schemaVersion as number;
   if (!(CONTEXT_INPUT_SUPPORTED_SCHEMA_VERSIONS as readonly number[]).includes(snapshotSchemaVersion)) {
@@ -193,6 +201,8 @@ export function validateAttemptInputSnapshot(value: unknown): AttemptInputSnapsh
   if (requiredInputs.some(ref => ref.projectId !== projectId)) throw validationError(context, 'inputSnapshot.requiredInputs', 'project_mismatch');
   const result: PreparedExecutionInputGroup = {
     schemaVersion: raw.schemaVersion as number, projectId, featureId: id(raw.featureId, 'inputSnapshot.featureId'), taskId: id(raw.taskId, 'inputSnapshot.taskId'),
+    ...(raw.strategyBinding === undefined ? {} : { strategyBinding: member(raw.strategyBinding, ['task_start'] as const, 'inputSnapshot.strategyBinding') }),
+    ...(raw.selectedStrategy === undefined ? {} : { selectedStrategy: validateRuntimeStrategy(raw.selectedStrategy, context, 'inputSnapshot.selectedStrategy') }),
     group: { snapshot: bodyRef(group.snapshot, 'inputSnapshot.group.snapshot'),
       manifest: bodyRef(group.manifest, 'inputSnapshot.group.manifest'), prompt: bodyRef(group.prompt, 'inputSnapshot.group.prompt') },
     requiredInputs, digests: { snapshotDigest: digest(digests.snapshotDigest, 'inputSnapshot.digests.snapshotDigest'),
@@ -256,14 +266,25 @@ export function validateAttemptInputSnapshot(value: unknown): AttemptInputSnapsh
 
 export function validateAttemptUsageSummary(value: unknown): AttemptUsageSummary | null {
   if (value === null) return null;
-  const raw = object(value, ['schemaVersion', 'inputTokens', 'outputTokens', 'costMicros', 'currency'], 'usageSummary');
+  const raw = object(value, ['schemaVersion', 'inputTokens', 'outputTokens', 'costMicros', 'currency',
+    'cacheReadTokens', 'cacheWriteTokens', 'cacheReadIncludedInInput', 'cacheWriteIncludedInInput'], 'usageSummary');
+  const cache: { cacheReadTokens?: number | null; cacheWriteTokens?: number | null;
+    cacheReadIncludedInInput?: boolean; cacheWriteIncludedInInput?: boolean } = {};
+  for (const key of ['cacheReadTokens', 'cacheWriteTokens'] as const) {
+    if (raw[key] !== undefined) cache[key] = nullable(raw[key], nonnegative, `usageSummary.${key}`);
+  }
+  for (const key of ['cacheReadIncludedInInput', 'cacheWriteIncludedInInput'] as const) {
+    if (raw[key] === undefined) continue;
+    if (typeof raw[key] !== 'boolean') throw validationError(context, `usageSummary.${key}`, 'boolean_required');
+    cache[key] = raw[key];
+  }
   const currency = nullable(raw.currency, text, 'usageSummary.currency');
   if (currency !== null && !/^[A-Z]{3}$/.test(currency)) throw validationError(context, 'usageSummary.currency', 'invalid_currency');
   const costMicros = nullable(raw.costMicros, nonnegative, 'usageSummary.costMicros');
   if (costMicros !== null && currency === null) throw validationError(context, 'usageSummary.currency', 'cost_requires_currency');
   return { schemaVersion: version(raw.schemaVersion, 'usageSummary.schemaVersion'),
     inputTokens: nullable(raw.inputTokens, nonnegative, 'usageSummary.inputTokens'),
-    outputTokens: nullable(raw.outputTokens, nonnegative, 'usageSummary.outputTokens'), costMicros, currency };
+    outputTokens: nullable(raw.outputTokens, nonnegative, 'usageSummary.outputTokens'), costMicros, currency, ...cache };
 }
 
 export function validateAttemptRecord(value: unknown): AttemptRecord {

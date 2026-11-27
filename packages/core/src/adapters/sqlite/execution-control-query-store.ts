@@ -260,8 +260,16 @@ export function createSqliteExecutionControlQueryStore(
          JOIN runs ON runs.project_id = claims.project_id AND runs.id = claims.run_id
          WHERE claims.project_id = ? AND claims.id = ? AND claims.claim_version = ?`,
       ).get(projectId, lease.ownerId, lease.ownerVersion);
-      if (owner === undefined || owner.feature_id !== owner.run_feature_id) {
+      if (owner !== undefined && owner.feature_id !== owner.run_feature_id) {
         throw corrupt(operation, '资源租约缺少一致的派发归属', projectId, lease.id);
+      }
+      if (owner === undefined) {
+        // Integration and finalization own valid leases independently of dispatch Claims.
+        // Do not invent a Run identity, or hide project-wide blockers from scoped diagnostics.
+        if (selector?.featureId !== undefined && lease.resource.kind === 'worktree_write_exclusive'
+          && lease.resource.key !== `project:${projectId}:worktree:${selector.featureId}`) continue;
+        rows.push({ lease, featureId: null, batchId: null, runId: null });
+        continue;
       }
       if (selector?.featureId !== undefined && owner.feature_id !== selector.featureId) continue;
       if (selector?.batchId !== undefined && owner.batch_id !== selector.batchId) continue;

@@ -32,7 +32,9 @@ export function createSqliteWorkspaceRetentionStore(session: SqliteStorageSessio
     if (attempt.runId !== input.runId || attempt.taskId !== input.taskId) fail('attempt_scope_mismatch');
     const workspace = workspaces.readWorkspace(input.identity.projectId, attempt.featureId);
     if (!workspace || workspace.id !== input.workspaceId || workspace.status === 'cleaned') return fail('workspace_scope_mismatch');
-    if (db.prepare('SELECT id FROM workspace_leases WHERE owner_id <> ? LIMIT 1').get(attempt.id)) fail('another_execution_occupies_resources');
+    const workspaceKey = `workspace:${createHash('sha256').update(JSON.stringify([workspace.repoIdentity, workspace.canonicalPath])).digest('hex')}`;
+    if (db.prepare("SELECT id FROM workspace_leases WHERE resource_key=? AND owner_id<>? AND state IN ('held','quarantined') LIMIT 1")
+      .get(workspaceKey, attempt.id)) fail('another_execution_occupies_resources');
     // Workspace initial identity is immutable; latest operation, not first owner, fences later Tasks.
     const writer = db.prepare(`SELECT attempt_id FROM state_events WHERE project_id = ? AND aggregate_id = ?
       AND event_type = 'workspace.operation_updated' ORDER BY sequence DESC LIMIT 1`).get(input.identity.projectId, attempt.featureId) as { attempt_id: string } | undefined;

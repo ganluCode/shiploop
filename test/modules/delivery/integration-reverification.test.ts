@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSqliteGitIntegrationJournal } from '../../../packages/core/src/adapters/sqlite/git-integration-journal.ts';
 import {
@@ -13,7 +15,7 @@ import {
 import type { IntegrationVerificationExecutionResult } from '../../../packages/core/src/ports/integration-verification.ts';
 import type { VerificationPlan } from '../../../packages/core/src/ports/verification-plan.ts';
 import { NOW } from '../../helpers/p03-3/budget-fixture.ts';
-import { createRealInputs, digest, openIntegrationFixture } from '../../helpers/p05-7-integration-vertical.ts';
+import { createRealInputs, digest, git, openIntegrationFixture } from '../../helpers/p05-7-integration-vertical.ts';
 
 // Service/store coverage only: this does not replace resolveConflicts authorization,
 // live workspace inspection, command dispatch, or Run-baseline settlement tests.
@@ -96,6 +98,32 @@ async function failedFixture() {
 }
 
 describe('integration reverification with real SQLite/Git and verification service', () => {
+  it('binds passing evidence to a repair commit while retaining the failed candidate', async () => {
+    const f = await failedFixture();
+    const before = f.snapshot();
+    const candidate = f.candidate();
+    const path = candidate.observation.workspace!.path;
+    writeFileSync(join(path, 'repair.txt'), 'repair\n');
+    git(path, 'add', '--', 'repair.txt');
+    git(path, 'commit', '-m', 'Repair integration candidate');
+    const head = git(path, 'rev-parse', 'HEAD');
+    const tree = git(path, 'rev-parse', 'HEAD^{tree}');
+    expect(git(path, 'rev-parse', 'HEAD^')).toBe(f.input.head);
+    f.create({ ...f.input, head, tree });
+    expect(() => f.settle(f.passed)).toThrow(expect.objectContaining({ details: { reason: 'result_identity_conflict' } }));
+    const verified = { ...f.passed, commitSha: head, treeSha: tree };
+    validateExecutionResult(verified, candidate);
+    f.f.box.atomic.transact('reverification-test.bind-repair', tx => {
+      f.store.settleInTransaction(f.input.projectId, f.input.attemptId, verified);
+      tx.updateIntegrationPlanResult({ projectId: f.input.projectId, integrationId: candidate.sourcePlanId,
+        expectedRevision: candidate.sourcePlan.revision, operationId: f.input.operationId,
+        ownerId: f.input.ownerId, ownerVersion: f.input.ownerVersion,
+        integrationResult: oldIntegrationResult(candidate, verified) });
+    });
+    expect(f.readSource()).toMatchObject({ status: 'integration_passed', integrationResult: { commitSha: head, treeSha: tree } });
+    expect(f.snapshot()).toEqual(before);
+  });
+
   it('keeps the original failed operation and claim while storing independent passing evidence', async () => {
     const f = await failedFixture();
     const before = f.snapshot();

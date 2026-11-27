@@ -89,6 +89,10 @@ describe('P03-6 F-009 Runtime fenced settlement', () => {
       expect(session).toMatchObject({ status: 'ended', recordingWatermark: current.recordingWatermark, providerSessionId: 'native-current' });
       expect(session.recordingGaps).toEqual(expect.arrayContaining(['recovery:source_watermark_unknown', 'recording_required', 'stop_unconfirmed']));
       const bytes = await f.verifier.readVerifiedContent(f.projectId, session.resultRef!);
+      expect(JSON.parse(Buffer.from(bytes.content).toString('utf8')).routing.selected).toEqual({
+        runtime: input.request.strategy.runtime, provider: input.request.strategy.provider,
+        model: input.request.strategy.model, source: 'execution_request',
+      });
       expect(JSON.parse(Buffer.from(bytes.content).toString('utf8'))).toMatchObject({ recovery: {
         source: { ...source, providerSessionId: 'native-[REDACTED]' }, sourceWatermark: null, decision: null, coverage: 'unknown', historicalUsage: 'excluded_unknown_scope' } });
       expect(Buffer.from(bytes.content).toString('utf8')).not.toContain('sensitive-test-value');
@@ -317,10 +321,12 @@ describe('P03-6 F-009 Runtime fenced settlement', () => {
       const input = await f.input();
       if (input.result.status !== 'fulfilled') throw new Error('missing result');
       input.result = { status: 'fulfilled', value: { ...input.result.value,
-        usage: { basis: 'reported', inputTokens: 7, outputTokens: null, costUsdMicros: 125 } } };
+        usage: { basis: 'reported', inputTokens: 7, outputTokens: null, costUsdMicros: 125,
+          cacheReadTokens: 80, cacheWriteTokens: 0, cacheReadIncludedInInput: false, cacheWriteIncludedInInput: false } } };
       expect(await f.settlement.settle(input)).toMatchObject({ status: 'verifying' });
       expect(createSqliteAttemptAccess(f.session).getAttempt(f.projectId, f.claim.receipt.attempt.id).usageSummary)
-        .toEqual({ schemaVersion: 1, inputTokens: 7, outputTokens: null, costMicros: 125, currency: 'USD' });
+        .toEqual({ schemaVersion: 1, inputTokens: 7, outputTokens: null, costMicros: 125, currency: 'USD',
+          cacheReadTokens: 80, cacheWriteTokens: 0, cacheReadIncludedInInput: false, cacheWriteIncludedInInput: false });
     } finally { f.close(); }
   });
 

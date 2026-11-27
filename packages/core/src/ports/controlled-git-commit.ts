@@ -5,6 +5,7 @@ import type { WorkspaceContentEntry } from './workspace-inspector.js';
 import type { FeatureResourceLeaseRecord, FeatureResourceSet } from './feature-resources.js';
 import type { CommandProcessIdentity } from './command-process.js';
 import type { WorkResourceIdentity } from './work-resources.js';
+import type { CommandTransaction } from './atomic-commands.js';
 
 /** Real integration/repair delegation; it never fabricates the three Task workspace leases. */
 export interface IntegrationCommitResourceSnapshot {
@@ -17,7 +18,7 @@ export interface IntegrationCommitResourceSnapshot {
   readonly leases: readonly FeatureResourceLeaseRecord[];
 }
 export interface IntegrationCommitResourceFence {
-  read(request: GitCommitRequest, identity: WorkResourceIdentity): IntegrationCommitResourceSnapshot;
+  read(request: GitCommitRequest, identity: WorkResourceIdentity, tx?: CommandTransaction): IntegrationCommitResourceSnapshot;
   verifyStopped(snapshot: IntegrationCommitResourceSnapshot): Promise<boolean>;
 }
 
@@ -56,13 +57,17 @@ export interface GitCommitCommandResult {
   readonly reason: string | null;
 }
 export interface GitCommitDriverSession {
+  /** Remaining shared operation budget, including local Git and retry waits. */
+  remainingBudgetMs?(): number;
+  waitForRetry?(waitMs: number): Promise<void>;
   branchHead?(branch: string): Promise<string | null>;
   remoteIdentity?(remote: string): Promise<string>;
   remoteHead?(remote: string, branch: string): Promise<string | null>;
   pushCommit?(remote: string, branch: string, commit: string): Promise<void>;
   /** Read-only pending merge parent census. Missing capability cannot authorize a merge repair. */
   mergeHeads?(): Promise<readonly string[]>;
-  facts(): Promise<GitCommitFacts>;
+  /** Omit commit for the current checkout; an explicit commit must be a full immutable object ID. */
+  facts(commit?: string): Promise<GitCommitFacts>;
   /** P03-9 / F-006 read-only ancestry check; no ref, index or working-tree mutation. */
   isAncestor(ancestor: string, descendant: string): Promise<boolean>;
   /** Read-only shared lineage proof for independently advanced integration inputs. */

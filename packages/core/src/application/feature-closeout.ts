@@ -1,6 +1,7 @@
 import type { FeatureCloseoutKey, FeatureCloseoutRecord, FeatureCloseoutStore } from '../ports/feature-closeout.js';
-import { FeatureCloseoutPreparationError } from '../ports/feature-closeout.js';
+import { FeatureCloseoutDeliveryError, FeatureCloseoutPreparationError } from '../ports/feature-closeout.js';
 import { validateStableId } from '../ports/validation.js';
+import { debugEvent, debugSpan } from './execution-debug.js';
 
 export interface FeatureCloseoutConsumers {
   /** Recheck approved plan/policy, Task gate, control state and manual holds. */
@@ -28,21 +29,27 @@ export function createFeatureCloseoutCoordinator(options: {
     // authorizes stealing it: recovery must first establish durable stop evidence.
     if (row.owner !== options.owner) return row;
     while (row.stage === 'pending' || row.stage === 'verified') {
+      debugEvent('feature.stage', { ...key, stage: row.stage, repairOrdinal: row.repairCount, maxRepairs: row.maxRepairs });
       const authority = await options.consumers.authorize(key);
       if (!authority.allowed) return options.store.transition(row, { stage: 'blocked', reason: authority.reason });
       if (row.stage === 'verified') {
         if (!row.evidenceRef) return options.store.transition(row, { stage: 'failed', reason: 'verification_evidence_missing' });
         row = options.store.transition(row, { stage: 'committing' });
         try {
-          const stage = await options.consumers.complete(key, row.evidenceRef!);
+          const stage = await debugSpan('feature.delivery', () => options.consumers.complete(key, row.evidenceRef!));
           return options.store.transition(row, { stage });
-        } catch {
+        } catch (error) {
+          if (error instanceof FeatureCloseoutDeliveryError) {
+            return options.store.transition(row, {
+              stage: error.reason === 'auto_push_stop_unconfirmed' ? 'reconcile_required' : 'blocked', reason: error.reason,
+            });
+          }
           return options.store.transition(row, { stage: 'reconcile_required', reason: 'delivery_outcome_unknown' });
         }
       }
       row = options.store.transition(row, { stage: 'verifying' });
       let verified: Awaited<ReturnType<FeatureCloseoutConsumers['verify']>>;
-      try { verified = await options.consumers.verify(key); }
+      try { verified = await debugSpan('feature.verify', () => options.consumers.verify(key)); }
       catch (error) { return options.store.transition(row, error instanceof FeatureCloseoutPreparationError
         ? { stage: 'blocked', reason: error.reason }
         : { stage: 'reconcile_required', reason: 'verification_outcome_unknown' }); }
@@ -58,7 +65,7 @@ export function createFeatureCloseoutCoordinator(options: {
         evidenceRef: verified.evidenceRef, reason: 'verification_failed' });
       row = options.store.transition(row, { stage: 'repairing', evidenceRef: verified.evidenceRef, reason: verified.reason });
       try {
-        const repair = await options.consumers.repair(key, row.repairCount);
+        const repair = await debugSpan('feature.repair', () => options.consumers.repair(key, row.repairCount), { repairOrdinal: row.repairCount });
         if (!repair.stopped) return options.store.transition(row, { stage: 'reconcile_required', reason: 'repair_stop_unconfirmed' });
         if (!repair.repaired) return options.store.transition(row, { stage: 'failed', reason: 'repair_failed' });
       } catch { return options.store.transition(row, { stage: 'reconcile_required', reason: 'repair_outcome_unknown' }); }

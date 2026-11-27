@@ -370,7 +370,7 @@ describe('F-013 FR-1/FR-2/FR-3 集成闭环（真实 SQLite + 真实 Git + 真�
 
         // FR-2：普通脱敏导出——引用原样保留、不含执行就绪标记、不含合成秘密。
         const exported = await app.configurationService.exportSettings(project.id);
-        expect(exported.exportFormatVersion).toBe(1);
+        expect(exported.exportFormatVersion).toBe(2);
         expect(exported.scope).toBe('project');
         expect(exported.projectId).toBe(project.id);
         expect(exported.current.revision).toBe(2);
@@ -712,7 +712,7 @@ describe('F-013 FR-1/FR-2/FR-3 集成闭环（真实 SQLite + 真实 Git + 真�
 
         // 故障与失败分支之后，已有值与引用完整保留。
         const finalGlobal = await configService.getCurrentSettings({ kind: 'global' });
-        expect(finalGlobal.payload).toEqual(GLOBAL_PAYLOAD);
+        expect(finalGlobal.payload).toEqual({ ...GLOBAL_PAYLOAD, locale: 'en-US' });
         expect(finalGlobal.revision).toBe(1);
         expect(countRows(session, 'projects')).toBe(2);
         expect(countRows(session, 'repository_bindings')).toBe(2);

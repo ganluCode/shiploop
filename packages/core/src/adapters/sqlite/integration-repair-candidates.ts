@@ -34,7 +34,9 @@ export function createSqliteIntegrationRepairCandidates(session: SqliteStorageSe
         maxRuntimeMs:attempt.maxRuntimeMs,output:attempt.output,stoppedAtUtcMs:attempt.stoppedAtUtcMs}]};
   }
   return {
-    read(projectId:string,repairId:string) {return atomic.transact('IntegrationRepairCandidates.read',tx=>read(tx,projectId,repairId));},
+    read(projectId:string,repairId:string,tx?:CommandTransaction) {
+      return tx === undefined ? atomic.transact('IntegrationRepairCandidates.read',tx=>read(tx,projectId,repairId)) : read(tx,projectId,repairId);
+    },
     hold(projectId:string,repairId:string,reason:GitAgentRepairHold) {
       if (!GIT_AGENT_REPAIR_HOLDS.includes(reason)) fail('candidate_hold_invalid');
       return atomic.transact('IntegrationRepairCandidates.hold',tx=>{

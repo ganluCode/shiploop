@@ -427,6 +427,7 @@ export interface PlanningRunView {
  * planStatus=draft）亦是完整视图，不伪造批准身份。
  */
 export interface PlanningInputPreparationView {
+  readonly verificationCatalog?: PlanningVerificationCatalog;
   readonly locale?: import('./locale.js').WorkflowLocale;
   readonly context: PlanningContextRecord;
   readonly planningTask: PlanningTaskView;
@@ -501,7 +502,14 @@ export interface PlanningInputManifest {
  * 代码基线、用途策略副本、权限面与必需输入引用；不携带任何业务计划批准
  * 身份（无业务计划时 planDigest 为 null，如实记录）。
  */
+export interface PlanningVerificationCatalog {
+  readonly policyDigest: string;
+  readonly checks: readonly { readonly id: string; readonly scope: 'task' | 'module' }[];
+  readonly modules: readonly string[];
+}
+
 export interface PlanningInputSnapshot {
+  readonly verificationCatalog?: PlanningVerificationCatalog;
   readonly locale?: import('./locale.js').WorkflowLocale;
   readonly schemaVersion: typeof PLANNING_INPUT_GROUP_SCHEMA_VERSION;
   readonly kind: 'planning-input';
@@ -586,7 +594,7 @@ export function validatePlanningInputSnapshot(value: unknown, operation: string)
     object,
     [
       'locale', 'schemaVersion', 'kind', 'projectId', 'phaseId', 'featureId', 'runId', 'planningTaskId',
-      'candidateId', 'request', 'target', 'codeBaseline', 'purposeStrategy', 'permissions', 'requiredInputs',
+      'candidateId', 'request', 'target', 'codeBaseline', 'purposeStrategy', 'permissions', 'requiredInputs', 'verificationCatalog',
     ],
     context,
     'snapshot',
@@ -622,6 +630,9 @@ export function validatePlanningInputSnapshot(value: unknown, operation: string)
   return {
     schemaVersion: PLANNING_INPUT_GROUP_SCHEMA_VERSION,
     kind: 'planning-input',
+    ...(object.verificationCatalog === undefined ? {} : {
+      verificationCatalog: validatePlanningVerificationCatalog(object.verificationCatalog, context),
+    }),
     ...(object.locale === undefined ? {} : { locale: resolveWorkflowLocale(object.locale) }),
     projectId: validateStableId(object.projectId, context, 'snapshot.projectId'),
     phaseId: validateStableId(object.phaseId, context, 'snapshot.phaseId'),
@@ -678,6 +689,28 @@ export function validatePlanningInputSnapshot(value: unknown, operation: string)
     permissions: { grants: [...(permissions.grants as readonly string[])] },
     requiredInputs: (object.requiredInputs as readonly unknown[]).map((ref, index) =>
       validateExecutionInputRef(ref, `${operation}[requiredInput:${index}]`)),
+  };
+}
+
+function validatePlanningVerificationCatalog(value: unknown, context: ValidationContext): PlanningVerificationCatalog {
+  const field = 'snapshot.verificationCatalog';
+  const catalog = requirePlainObject(value, context, field);
+  rejectUnknownKeys(catalog, ['policyDigest', 'checks', 'modules'], context, field);
+  if (!Array.isArray(catalog.checks) || !Array.isArray(catalog.modules)) {
+    throw validationError(context, field, 'Expected check and module arrays');
+  }
+  return {
+    policyDigest: validateSha256Digest(catalog.policyDigest, context, `${field}.policyDigest`),
+    checks: catalog.checks.map((item, index) => {
+      const key = `${field}.checks[${index}]`;
+      const check = requirePlainObject(item, context, key);
+      rejectUnknownKeys(check, ['id', 'scope'], context, key);
+      if (check.scope !== 'task' && check.scope !== 'module') {
+        throw validationError(context, `${key}.scope`, 'Expected a local check');
+      }
+      return { id: validateStableId(check.id, context, `${key}.id`), scope: check.scope };
+    }),
+    modules: catalog.modules.map((id, index) => validateStableId(id, context, `${field}.modules[${index}]`)),
   };
 }
 

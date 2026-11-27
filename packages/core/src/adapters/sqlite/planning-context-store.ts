@@ -1,4 +1,7 @@
-import { resolveWorkflowLocale } from '../../ports/locale.js';
+import { mergeEffectiveSettings } from '../../application/effective-settings.js';
+import { computeFeatureCheckPolicyDigest } from '../../ports/plan-approval-verification.js';
+import { checkAvailableForTask } from '../../ports/task-verification-policy.js';
+import { createSqliteStateAccess } from './state-store.js';
 /**
  * P05-1 / F-002 规划上下文窄存储原语（adapters/sqlite 层）。
  *
@@ -131,6 +134,7 @@ export function createSqlitePlanningContextStore(
   options: SqlitePlanningContextStoreOptions = {},
 ): SqlitePlanningContextStore {
   const nowUtcMs = options.nowUtcMs ?? Date.now;
+  const state = createSqliteStateAccess(session);
 
   function assertOpen(operation: string): void {
     if (!session.isOpen()) {
@@ -556,9 +560,21 @@ export function createSqlitePlanningContextStore(
         inputSnapshot: basis,
       };
 
-      const global = session.database.prepare<[], { payload: string }>('SELECT payload FROM global_settings LIMIT 1').get();
-      const locale = resolveWorkflowLocale(global ? JSON.parse(global.payload).locale : undefined);
-      return { context, planningTask, feature, run, locale };
+      const global = state.getGlobalSettingsOrNull();
+      const project = state.getProjectSettingsOrNull(validProjectId);
+      const effective = mergeEffectiveSettings({
+        global: global && { scopeRevision: global.revision, payload: global.payload },
+        project: project && { scopeRevision: project.revision, payload: project.payload },
+      });
+      const policy = effective.policies.verification?.value;
+      const checks = (policy?.checkDefinitions ?? []).flatMap(check =>
+        check.scope !== 'project' && checkAvailableForTask(policy ?? {}, check, feature.id)
+          ? [{ id: check.checkKey, scope: check.scope }] : []);
+      return { context, planningTask, feature, run, locale: effective.locale, verificationCatalog: {
+        policyDigest: computeFeatureCheckPolicyDigest(policy),
+        checks: checks.sort((a, b) => a.id.localeCompare(b.id)),
+        modules: (policy?.modules ?? []).map(module => module.moduleKey).sort(),
+      } };
     });
   }
 

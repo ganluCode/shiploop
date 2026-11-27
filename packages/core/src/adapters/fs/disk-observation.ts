@@ -17,10 +17,11 @@
  *   staging 目录（`.` 前缀）与 `.incomplete.json` 报告不是完整包，跳过；
  * - 错误信息只含相对逻辑位置与原因码，不回显绝对路径或正文内容。
  */
-import { stat, readdir, statfs, readFile } from 'node:fs/promises';
+import { lstat, opendir, readdir, statfs, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   MANAGED_USAGE_AREAS,
+  MANAGED_SCAN_MAX_ENTRIES_MAX,
   type BackupCatalogEntry,
   type BackupCatalogRead,
   type BackupCatalogReader,
@@ -69,6 +70,7 @@ interface AreaWalk {
   entries: number;
   exhausted: boolean;
   failed: boolean;
+  reason?: string;
 }
 
 /** 单区域有界遍历：不跟随符号链接；预算耗尽停止并标记。 */
@@ -77,45 +79,40 @@ async function walkArea(root: string, budget: number): Promise<AreaWalk> {
   const pending: string[] = [root];
   while (pending.length > 0) {
     const dir = pending.pop() as string;
-    let entries;
     try {
-      entries = await readdir(dir, { withFileTypes: true });
+      const info = await lstat(dir);
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        result.failed = true; result.reason = 'symlink_rejected'; return result;
+      }
+      const entries = await opendir(dir);
+      for await (const entry of entries) {
+        if (result.entries >= budget) { result.exhausted = true; return result; }
+        result.entries += 1;
+        if (entry.isSymbolicLink()) continue;
+        const child = join(dir, entry.name);
+        if (entry.isDirectory()) pending.push(child);
+        else if (entry.isFile()) {
+          const stats = await lstat(child);
+          if (!stats.isFile() || stats.isSymbolicLink()) {
+            result.failed = true; result.reason = 'content_changed'; return result;
+          }
+          result.bytes += stats.size; result.files += 1;
+        }
+      }
     } catch (error) {
       const code = reasonOf(error, 'readdir_failed');
-      if (code === 'ENOENT') {
+      if (code === 'ENOENT' && dir === root && result.entries === 0) {
         continue;
       }
       result.failed = true;
+      result.reason = code === 'ENOENT' ? 'content_changed' : 'readdir_failed';
       return result;
-    }
-    for (const entry of entries) {
-      if (result.entries >= budget) {
-        result.exhausted = true;
-        return result;
-      }
-      result.entries += 1;
-      // 符号链接不跟随：计入预算，不计入字节（目标可能是任意外部路径）。
-      if (entry.isSymbolicLink()) {
-        continue;
-      }
-      const child = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        pending.push(child);
-      } else if (entry.isFile()) {
-        try {
-          const stats = await stat(child);
-          result.bytes += stats.size;
-          result.files += 1;
-        } catch {
-          // 单文件 stat 失败不终止扫描：该文件不计入字节（部分低估），扫描继续。
-        }
-      }
     }
   }
   return result;
 }
 
-/** 受管区域有界扫描：projects/staging/backups 目录树 + 数据库文件（含 wal/shm）。 */
+/** Bounded scan of managed directory trees and database sidecars. */
 export function createManagedAreaScanner(options: { readonly dataRoot: string }): ManagedAreaScanner {
   if (typeof options.dataRoot !== 'string' || options.dataRoot.length === 0) {
     throw new TypeError('ManagedAreaScanner.create: 必须提供受控数据根');
@@ -123,30 +120,29 @@ export function createManagedAreaScanner(options: { readonly dataRoot: string })
   const dataRoot = options.dataRoot;
   return {
     async scan(maxEntries: number): Promise<ManagedUsageScan> {
+      if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > MANAGED_SCAN_MAX_ENTRIES_MAX) {
+        throw new RangeError('Managed area scan entry budget is invalid');
+      }
       const areas: ManagedAreaUsage[] = [];
       let entriesExamined = 0;
       let budgetExhausted = false;
       for (const area of MANAGED_USAGE_AREAS) {
         if (area === 'database') {
-          const stats = await Promise.all(
-            [DATABASE_FILE_NAME, `${DATABASE_FILE_NAME}-wal`, `${DATABASE_FILE_NAME}-shm`].map(async name => {
-              try {
-                return (await stat(join(dataRoot, name))).size;
-              } catch (error) {
-                if (reasonOf(error, 'stat_failed') === 'ENOENT') {
-                  return 0;
-                }
-                throw error;
-              }
-            }),
-          ).catch(() => null);
-          if (stats === null) {
-            areas.push({ area, status: 'unknown', reason: 'stat_failed' });
-          } else {
-            const bytes = stats.reduce((sum, size) => sum + size, 0);
-            entriesExamined += 1;
-            areas.push({ area, status: 'observed', bytes, files: stats.filter(size => size > 0).length });
+          let bytes = 0, files = 0, failure: string | undefined, exhausted = false;
+          for (const name of [DATABASE_FILE_NAME, `${DATABASE_FILE_NAME}-wal`, `${DATABASE_FILE_NAME}-shm`]) {
+            try {
+              const info = await lstat(join(dataRoot, name));
+              if (info.isSymbolicLink() || !info.isFile()) { failure = 'symlink_rejected'; break; }
+              if (entriesExamined >= maxEntries) { exhausted = true; continue; }
+              entriesExamined += 1; bytes += info.size; files += 1;
+            } catch (error) {
+              if (reasonOf(error, 'stat_failed') !== 'ENOENT') { failure = 'stat_failed'; break; }
+            }
           }
+          budgetExhausted ||= exhausted;
+          areas.push(failure ? { area, status: 'unknown', reason: failure }
+            : { area, status: exhausted ? 'partial' : 'observed', bytes, files,
+              ...(exhausted ? { reason: 'budget_exhausted' } : {}) });
           continue;
         }
         const walk = await walkArea(join(dataRoot, area), Math.max(0, maxEntries - entriesExamined));
@@ -154,7 +150,7 @@ export function createManagedAreaScanner(options: { readonly dataRoot: string })
         budgetExhausted = budgetExhausted || walk.exhausted;
         areas.push(
           walk.failed
-            ? { area, status: 'unknown', reason: 'readdir_failed' }
+            ? { area, status: 'unknown', reason: walk.reason ?? 'readdir_failed' }
             : {
               area,
               status: walk.exhausted ? 'partial' : 'observed',

@@ -17,6 +17,7 @@
  *   HostProtocolError，details 只含受控 reason，不回显响应原文或秘密。
  */
 import { validateBatchDeliveryCommandResult, validateKnowledgeQueryResponse } from 'shiploop-core/protocol';
+import { EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES } from 'shiploop-core/protocol';
 import { validateBatchRepairAuthorizationResult } from 'shiploop-core/protocol';
 import type { KnowledgeSearchResultSet, KnowledgeReadResult, MemorySearchResultSet } from 'shiploop-core/protocol';
 import { validateTaskStrategyReapplicationPreview, validateTaskStrategyReapplicationResult } from 'shiploop-core/protocol';
@@ -2287,6 +2288,8 @@ function validateExecutionInputRefWire(
 
 /** execution.input.prepare completed 结果（可绑定制品组身份；正文永不内联）。 */
 export interface ExecutionInputPrepareResult {
+  readonly strategyBinding?: 'task_start';
+  readonly selectedStrategy?: { readonly runtime: string; readonly provider: string; readonly model: string; readonly credentialRef?: string; readonly endpointRef?: string };
   readonly schemaVersion: number;
   readonly bindable: true;
   readonly preparedAt: string;
@@ -2330,7 +2333,19 @@ export function validateExecutionInputPrepareResultWire(
     'taskRevision',
     'promptBytes',
     'tokenEstimate',
+    'strategyBinding', 'selectedStrategy',
   ]);
+  let selectedStrategy: ExecutionInputPrepareResult['selectedStrategy'];
+  if (object.strategyBinding !== undefined || object.selectedStrategy !== undefined) {
+    if (object.strategyBinding !== 'task_start') malformed(operation, 'input_strategy_binding_invalid');
+    const selected = requirePlain(operation, object.selectedStrategy);
+    exactKeys(operation, selected, ['runtime', 'provider', 'model', 'credentialRef', 'endpointRef']);
+    selectedStrategy = { runtime: requireNonEmptyString(operation, selected.runtime, 'input_strategy_invalid'),
+      provider: requireNonEmptyString(operation, selected.provider, 'input_strategy_invalid'),
+      model: requireNonEmptyString(operation, selected.model, 'input_strategy_invalid'),
+      ...(selected.credentialRef === undefined ? {} : { credentialRef: requireNonEmptyString(operation, selected.credentialRef, 'input_strategy_invalid') }),
+      ...(selected.endpointRef === undefined ? {} : { endpointRef: requireNonEmptyString(operation, selected.endpointRef, 'input_strategy_invalid') }) };
+  }
   if (object.bindable !== true) {
     malformed(operation, 'input_group_not_bindable');
   }
@@ -2384,6 +2399,7 @@ export function validateExecutionInputPrepareResultWire(
     schemaVersion: requirePositiveInteger(operation, object.schemaVersion),
     bindable: true,
     preparedAt: object.preparedAt,
+    ...(selectedStrategy === undefined ? {} : { strategyBinding: 'task_start' as const, selectedStrategy }),
     group: {
       snapshot: validateExecutionInputGroupBodyRefWire(operation, group.snapshot, 'snapshot'),
       manifest: validateExecutionInputGroupBodyRefWire(operation, group.manifest, 'manifest'),
@@ -3411,12 +3427,12 @@ function validateExecutionPreviewMembershipWire(
   const plan = requirePlain(operation, summary.plan);
   const approval = requirePlain(operation, summary.approval);
   if (plan.taskCount !== tasks.length || plan.planDigest !== approval.planDigest || approval.checkPolicyDigest !== summary.checkPolicyDigest) malformed(operation, 'execution_preview_members_invalid');
-  const pending = tasks.filter(task => task.status === 'pending' || task.status === 'failed').map(task => task.taskId as string).sort();
+  const pending = tasks.filter(task => (EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES as readonly unknown[]).includes(task.status)).map(task => task.taskId as string).sort();
   if (pending.length === 0) malformed(operation, 'execution_preview_members_invalid');
   if (JSON.stringify(pending) !== JSON.stringify([...(plan.pendingTaskIds as string[])].sort())) malformed(operation, 'execution_preview_members_invalid');
   if (members !== undefined) for (const member of members) {
     const own = tasks.filter(task => (task.featureId ?? ids[0]) === member.featureId);
-    const ownPending = own.filter(task => task.status === 'pending' || task.status === 'failed').map(task => task.taskId as string).sort();
+    const ownPending = own.filter(task => (EXECUTION_PREVIEW_PENDING_WORK_TASK_STATUSES as readonly unknown[]).includes(task.status)).map(task => task.taskId as string).sort();
     if (member.taskCount !== own.length || JSON.stringify(ownPending) !== JSON.stringify([...(member.pendingTaskIds as string[])].sort())) malformed(operation, 'execution_preview_members_invalid');
   }
 }
@@ -3507,7 +3523,8 @@ function validateExecutionPreviewSummaryWire(operation: HostOperation, value: un
   const tasks = rows(summary.tasks);
   for (const value of tasks) {
     const task = requirePlain(operation, value);
-    exactKeys(operation, task, ['taskId', 'featureId', 'status', 'strategyCopyDigest', 'strategyConfigSource']);
+    exactKeys(operation, task, ['taskId', 'featureId', 'status', 'strategyCopyDigest', 'strategyConfigSource', 'checkKeys']);
+    if (task.checkKeys !== undefined) requireStringArrayWire(operation, task.checkKeys, 'execution_preview_task_invalid');
     if (task.featureId !== undefined) requireStableId(operation, task.featureId);
     requireStableId(operation, task.taskId);
     if (!(TASK_STATUSES as readonly unknown[]).includes(task.status)) malformed(operation, 'execution_preview_task_invalid');
@@ -3547,8 +3564,8 @@ function validateExecutionPreviewSummaryWire(operation: HostOperation, value: un
 function validateExecutionPreviewBlockerWire(operation: HostOperation, value: unknown): void {
   const row = requirePlain(operation, value);
   const fields: Record<string, readonly string[]> = {
-    execution_preflight: ['kind', 'featureId', 'taskId', 'stage', 'reason'],
-    verification_policy: ['kind', 'featureId', 'reason'],
+    execution_preflight: ['kind', 'featureId', 'taskId', 'stage', 'reason', 'inputPath'],
+    verification_policy: ['kind', 'featureId', 'reason', 'taskId'],
     plan_approval: ['kind', 'reason', 'featureId'], project_not_active: ['kind', 'status', 'featureId'],
     phase_not_executable: ['kind', 'status', 'featureId'], active_run: ['kind', 'runId', 'status', 'featureId'],
     active_batch_in_phase: ['kind', 'batchId', 'featureId', 'status'],
@@ -3567,8 +3584,16 @@ function validateExecutionPreviewBlockerWire(operation: HostOperation, value: un
   };
   if (typeof row.kind !== 'string' || !Object.hasOwn(fields, row.kind)) malformed(operation, 'execution_preview_blocked_invalid');
   exactKeys(operation, row, fields[row.kind]!);
+  if (row.kind === 'verification_policy' && row.taskId !== undefined) requireStableId(operation, row.taskId);
   if (row.kind === 'execution_preflight') {
     if (row.taskId !== undefined) requireStableId(operation, row.taskId);
+    if (row.inputPath !== undefined && (row.stage !== 'input' && !(row.stage === 'verification' && row.reason === 'task_test_target_not_bound')
+      || row.taskId === undefined
+      || typeof row.inputPath !== 'string' || row.inputPath.length > 1024
+      || /^[~]|^[A-Za-z]:|[\\\x00-\x1f\x7f]/.test(row.inputPath)
+      || row.inputPath.split('/').some(part => !part || part === '.' || part === '..'))) {
+      malformed(operation, 'execution_preview_blocked_invalid');
+    }
     if (typeof row.stage !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(row.stage)
       || typeof row.reason !== 'string' || !/^[a-z][a-z0-9_]{0,127}$/.test(row.reason)) malformed(operation, 'execution_preview_blocked_invalid');
   }
@@ -3707,10 +3732,12 @@ function budgetDimensions(operation: HostOperation, value: unknown, keys: readon
   for (const value of Object.values(dimensions)) {
     const dimension = requirePlain(operation, value);
     exactKeys(operation, dimension, ['limit', 'used', 'remaining', 'exhausted']);
-    budgetNumber(operation, dimension.limit);
+    budgetNumber(operation, dimension.limit, true);
     budgetNumber(operation, dimension.used, true);
     budgetNumber(operation, dimension.remaining, true);
-    if (dimension.used === null ? dimension.remaining !== null || dimension.exhausted !== null : typeof dimension.exhausted !== 'boolean' || dimension.remaining === null) {
+    if (dimension.limit === null
+      ? dimension.remaining !== null || (dimension.exhausted !== false && dimension.exhausted !== null)
+      : dimension.used === null ? dimension.remaining !== null || dimension.exhausted !== null : typeof dimension.exhausted !== 'boolean' || dimension.remaining === null) {
       malformed(operation, 'execution_budget_dimension_invalid');
     }
   }
@@ -3745,7 +3772,7 @@ export function validateExecutionBudgetStatusResultWire(
   if (typeof batch.budgetRevision !== 'number' || !Number.isSafeInteger(batch.budgetRevision) || batch.budgetRevision < 1) {
     malformed(operation, 'execution_budget_revision_invalid');
   }
-  if (typeof batch.deadlineAtUtcMs !== 'number' || !Number.isSafeInteger(batch.deadlineAtUtcMs)) {
+  if (batch.deadlineAtUtcMs !== null && (typeof batch.deadlineAtUtcMs !== 'number' || !Number.isSafeInteger(batch.deadlineAtUtcMs))) {
     malformed(operation, 'execution_budget_deadline_invalid');
   }
   validateBudgetSnapshot(operation, batch.budget, 'batch.budget');
@@ -3778,8 +3805,8 @@ export function validateExecutionBudgetStatusResultWire(
     requireNonNegativeInteger(operation, run.attemptsCreated);
     const limits = requirePlain(operation, run.limits);
     exactKeys(operation, limits, ['maxAttemptsPerRun', 'runTimeLimitMs']);
-    requirePositiveInteger(operation, limits.maxAttemptsPerRun);
-    requirePositiveInteger(operation, limits.runTimeLimitMs);
+    if (limits.maxAttemptsPerRun !== null) requirePositiveInteger(operation, limits.maxAttemptsPerRun);
+    if (limits.runTimeLimitMs !== null) requirePositiveInteger(operation, limits.runTimeLimitMs);
     budgetDimensions(operation, run.dimensions, ['maxAttemptsPerRun', 'runTimeLimitMs']);
     budgetDate(operation, run.startedAt, true);
     budgetDate(operation, run.endedAt, true);
@@ -3847,7 +3874,7 @@ export function validateBudgetRevisionListResultWire(
     if (typeof record.version !== 'number' || !Number.isSafeInteger(record.version) || record.version < 1) {
       malformed(operation, 'execution_budget_revision_record_invalid');
     }
-    if (typeof record.deadlineAtUtcMs !== 'number' || !Number.isSafeInteger(record.deadlineAtUtcMs) || typeof record.approvedBy !== 'string' || typeof record.reason !== 'string' || !isIsoUtcDateTime(record.createdAt)) {
+    if ((record.deadlineAtUtcMs !== null && (typeof record.deadlineAtUtcMs !== 'number' || !Number.isSafeInteger(record.deadlineAtUtcMs))) || typeof record.approvedBy !== 'string' || typeof record.reason !== 'string' || !isIsoUtcDateTime(record.createdAt)) {
       malformed(operation, 'execution_budget_revision_record_invalid');
     }
   }
@@ -4366,7 +4393,7 @@ function validateExecutionControlBatchBriefWire(operation: HostOperation, value:
   }
   if (batch.reason !== null) requireNonEmptyString(operation, batch.reason, 'execution_control_batch_invalid');
   requireIsoUtcOrNull(operation, batch.pauseRequestedAt);
-  if (!isIsoUtcDateTime(batch.deadlineAt)) {
+  if (batch.deadlineAt !== null && !isIsoUtcDateTime(batch.deadlineAt)) {
     malformed(operation, 'execution_control_date_invalid');
   }
   requirePositiveInteger(operation, batch.budgetRevision);
@@ -4614,7 +4641,7 @@ export function validateRunRecoveryDetailResultWire(
   exactKeys(operation, budget, ['batchId', 'budgetRevision', 'deadlineAt', 'limits', 'counters', 'usage']);
   requireStableId(operation, budget.batchId);
   requirePositiveInteger(operation, budget.budgetRevision);
-  if (!isIsoUtcDateTime(budget.deadlineAt)) {
+  if (budget.deadlineAt !== null && !isIsoUtcDateTime(budget.deadlineAt)) {
     malformed(operation, 'execution_recovery_date_invalid');
   }
   validateBudgetSnapshot(operation, budget.limits, 'budget.limits');
@@ -4958,9 +4985,12 @@ export function validateResourceListResultWire(
       'ownerVersion', 'revision', 'kind', 'accessMode', 'leaseMode', 'resourceKey',
       'state', 'waitingReason', 'blockingReason', 'acquiredAt', 'leaseUntil',
     ]);
-    for (const field of ['id', 'projectId', 'featureId', 'batchId', 'runId', 'claimId', 'ownerId']) {
+    for (const field of ['id', 'projectId', 'ownerId']) {
       requireStableId(operation, record[field]);
     }
+    for (const field of ['featureId', 'batchId', 'runId', 'claimId']) requireStableIdOrNull(operation, record[field]);
+    const nullParents = ['featureId', 'batchId', 'runId', 'claimId'].filter(field => record[field] === null).length;
+    if (nullParents !== 0 && nullParents !== 4) malformed(operation, 'execution_resource_owner_scope_invalid');
     const ownerVersion = record.ownerVersion;
     const revision = record.revision;
     if (typeof ownerVersion !== 'number' || !Number.isSafeInteger(ownerVersion) || ownerVersion < 1 ||
@@ -5673,15 +5703,24 @@ function validateGitOperationReceiptWire(
 
 function validateGitIntegrationResultWire(operation: HostOperation, value: unknown): Record<string, unknown> {
   const result = requirePlain(operation, value);
-  exactKeys(operation, result, ['commitSha', 'treeSha', 'inputDigest', 'verificationEvidence']);
+  exactKeys(operation, result, ['commitSha', 'treeSha', 'inputDigest', 'verificationEvidence', 'integrationId', 'targetBaseline']);
   requireGitOidOrNull(operation, result.commitSha);
   requireGitOidOrNull(operation, result.treeSha);
   requireSha256Hex(operation, result.inputDigest, 'integration_digest_invalid');
+  if (result.integrationId !== undefined) requireStableId(operation, result.integrationId);
+  if (result.targetBaseline !== undefined) requireGitOid(operation, result.targetBaseline);
   if (result.verificationEvidence !== null) {
     const evidence = requirePlain(operation, result.verificationEvidence);
-    exactKeys(operation, evidence, ['evidenceId', 'evidenceDigest']);
+    exactKeys(operation, evidence, ['evidenceId', 'evidenceDigest', 'planRef', 'resultRef']);
     requireStableId(operation, evidence.evidenceId);
     requireSha256Hex(operation, evidence.evidenceDigest, 'integration_evidence_invalid');
+    for (const key of ['planRef', 'resultRef'] as const) {
+      if (evidence[key] === undefined || evidence[key] === null) continue;
+      const ref = requirePlain(operation, evidence[key]);
+      exactKeys(operation, ref, ['id', 'digest']);
+      requireStableId(operation, ref.id);
+      requireSha256Hex(operation, ref.digest, 'integration_evidence_invalid');
+    }
   }
   return result;
 }
@@ -6135,7 +6174,13 @@ export function validateBatchDeliveryResultWire(value: unknown, operation: HostO
     ...(object.finalization===undefined?[]:['finalization'])]);
   if(object.finalization!==undefined) {
     const finalization=requirePlain(operation,object.finalization);
-    exactKeys(operation,finalization,['candidateId','candidateRevision','status','reason','integrationOperationId','repairAuthorizationId']);
+    exactKeys(operation,finalization,['candidateId','candidateRevision','status','reason','integrationOperationId','repairAuthorizationId',
+      ...['integrationCommitSha','verificationScope','reverifyAvailable'].filter(key => finalization[key] !== undefined)]);
+    if (finalization.integrationCommitSha !== undefined && finalization.integrationCommitSha !== null
+      && (typeof finalization.integrationCommitSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(finalization.integrationCommitSha))) malformed(operation,'batch_candidate_commit_invalid');
+    if (finalization.verificationScope !== undefined && (!Array.isArray(finalization.verificationScope)
+      || finalization.verificationScope.length > 256 || finalization.verificationScope.some(value => typeof value !== 'string' || !value || value.length > 256))) malformed(operation,'batch_candidate_checks_invalid');
+    if (finalization.reverifyAvailable !== undefined && typeof finalization.reverifyAvailable !== 'boolean') malformed(operation,'batch_candidate_reverification_invalid');
     requireStableId(operation,finalization.candidateId);
     requirePositiveInteger(operation,finalization.candidateRevision);
     if(!['pending_integration','awaiting_verification','reconciliation_required','blocked','ready_for_phase_approval'].includes(String(finalization.status)))malformed(operation,'batch_candidate_status_invalid');
@@ -7061,12 +7106,12 @@ export function validateWorkspaceDiscardPreviewWire(
   requirePositiveInteger(operation, object.expiresAtUtcMs);
   requirePositiveInteger(operation, object.observedAtUtcMs);
   const contents = requirePlain(operation, object.contents);
-  exactKeys(operation, contents, ['tracked', 'untracked', 'ignored', 'counts', 'truncated', 'excludedDependencyPaths']);
-  if (contents.excludedDependencyPaths !== undefined) {
-    if (!Array.isArray(contents.excludedDependencyPaths) || contents.excludedDependencyPaths.length > 256) {
+  exactKeys(operation, contents, ['tracked', 'untracked', 'ignored', 'counts', 'truncated', 'excludedDependencyPaths', 'excludedGeneratedPaths']);
+  for (const key of ['excludedDependencyPaths', 'excludedGeneratedPaths']) if (contents[key] !== undefined) {
+    if (!Array.isArray(contents[key]) || contents[key].length > 256) {
       malformed(operation, 'discard_preview_contents_invalid');
     }
-    for (const path of contents.excludedDependencyPaths) {
+    for (const path of contents[key]) {
       requireNonEmptyString(operation, path, 'discard_preview_contents_invalid');
       if (typeof path !== 'string' || path.startsWith('/') || path.includes('\0')
         || path.split('/').some(part => !part || part === '.' || part === '..')) {
@@ -7195,7 +7240,7 @@ export function validatePlanningDecisionResultWire(
   if (application.planningContextStatus !== 'applied' || !Array.isArray(result.verification)) malformed(operation, 'planning_decision_result_invalid');
   for (const value of result.verification as unknown[]) {
     const intent = requirePlain(operation, value);
-    exactKeys(operation, intent, ['taskId', 'checkRefs', 'moduleRefs', 'impactScope']);
+    exactKeys(operation, intent, ['taskId', 'checkRefs', 'moduleRefs', 'impactScope', 'intent']);
     requireStableId(operation, intent.taskId);
     for (const key of ['checkRefs', 'moduleRefs', 'impactScope']) requireStringArrayWire(operation, intent[key], 'planning_decision_result_invalid');
   }
@@ -7331,8 +7376,8 @@ function validatePlanningRunRecordWire(operation: HostOperation, value: unknown)
   requireIsoOrNull(operation, run.endedAt, 'planning_run_date_invalid');
   requireIsoOrNull(operation, run.pauseRequestedAt, 'planning_run_date_invalid');
   requireNonNegativeInteger(operation, run.attemptsCreated);
-  requirePositiveInteger(operation, run.maxAttemptsPerRun);
-  requirePositiveInteger(operation, run.runTimeLimitMs);
+  if (run.maxAttemptsPerRun !== null) requirePositiveInteger(operation, run.maxAttemptsPerRun);
+  if (run.runTimeLimitMs !== null) requirePositiveInteger(operation, run.runTimeLimitMs);
 }
 
 function validatePlanningAttemptRecordWire(operation: HostOperation, value: unknown): void {
@@ -7541,11 +7586,27 @@ export function validatePlanningCandidateDetailResultWire(
   }
   for (const intentValue of candidate.taskVerification as unknown[]) {
     const intent = requirePlain(operation, intentValue);
-    exactKeys(operation, intent, ['taskId', 'checkRefs', 'moduleRefs', 'impactScope']);
+    exactKeys(operation, intent, ['taskId', 'checkRefs', 'moduleRefs', 'impactScope', 'intent', 'bindingStatus']);
+    if (intent.bindingStatus !== undefined && !['registration_required', 'review_required', 'available', 'policy_changed'].includes(intent.bindingStatus as string)) {
+      malformed(operation, 'planning_candidate_verification_invalid');
+    }
     requireStableId(operation, intent.taskId);
     requireStringArrayWire(operation, intent.checkRefs, 'planning_candidate_verification_invalid');
     requireStringArrayWire(operation, intent.moduleRefs, 'planning_candidate_verification_invalid');
     requireStringArrayWire(operation, intent.impactScope, 'planning_candidate_verification_invalid');
+    if (intent.intent !== undefined) {
+      const metadata = requirePlain(operation, intent.intent);
+      if (metadata.kind === 'reuse') {
+        exactKeys(operation, metadata, ['kind']);
+      } else if (metadata.kind === 'new_test') {
+        exactKeys(operation, metadata, ['kind', 'targets', 'criteria']);
+        requireStringArrayWire(operation, metadata.targets, 'planning_candidate_verification_invalid');
+        requireStringArrayWire(operation, metadata.criteria, 'planning_candidate_verification_invalid');
+      } else if (metadata.kind === 'static_review') {
+        exactKeys(operation, metadata, ['kind', 'criteria']);
+        requireStringArrayWire(operation, metadata.criteria, 'planning_candidate_verification_invalid');
+      } else malformed(operation, 'planning_candidate_verification_invalid');
+    }
   }
   const ref = (object.context as PublicPlanningContextRecord).candidate;
   if (ref.state !== 'published' || ref.artifactId !== artifact.artifactId || ref.contentHash !== artifact.contentHash

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evaluateTaskDag } from '../../application/task-dag.js';
+import { resolveTaskRuntimeStrategy } from '../../application/task-runtime-strategy.js';
+import { computeExecutionStrategyCopyDigest } from '../../ports/execution-input-prepare.js';
 import { mergeEffectiveSettings } from '../../application/effective-settings.js';
 import { validateAttemptRecord, validateWorkspaceLeaseRecord } from '../../ports/attempt-store.js';
 import { StorageError } from '../../ports/errors.js';
@@ -127,6 +129,11 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             fail(reason === 'resource_busy' ? 'resource_busy' : 'not_ready', { eligibility: reason });
           }
           const snapshot = valid.inputSnapshot;
+          if (snapshot.strategyBinding === 'task_start') {
+            const { schemaVersion: _version, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
+              fallbacks: _fallbacks, fallbackPolicy: _policy, ...selected } = resolveTaskRuntimeStrategy(task, view.settings).executionConfig;
+            if (!isDeepStrictEqual(selected, snapshot.selectedStrategy)) fail('not_ready', { eligibility: 'selected_strategy_changed' });
+          }
           const memberApproval=Array.isArray(view.batch.configSnapshot.members)
             ? (view.batch.configSnapshot.members as {featureId:string;approval?:Record<string,unknown>}[]).find(member=>member.featureId===view.run.featureId)?.approval : undefined;
           const approval = memberApproval ?? view.batch.configSnapshot.approval as Record<string, unknown>;
@@ -138,7 +145,9 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             || snapshot.taskId !== valid.taskId || snapshot.approval.planDigest !== approval.planDigest
             || snapshot.approval.decisionId !== approval.decisionId
             || snapshot.approval.checkPolicyDigest !== approval.checkPolicyDigest
-            || snapshot.digests.strategyCopyDigest !== strategies.find(t => t.taskId === valid.taskId)?.digest
+            || snapshot.digests.strategyCopyDigest !== (snapshot.strategyBinding === 'task_start'
+              ? computeExecutionStrategyCopyDigest(resolveTaskRuntimeStrategy(task, view.settings))
+              : strategies.find(t => t.taskId === valid.taskId)?.digest)
             || snapshot.digests.permissionsDigest !== permissions.find(t => t.taskId === valid.taskId)?.digest) {
             fail('not_ready', { eligibility: 'input_identity_changed' });
           }
@@ -153,7 +162,13 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             fail('not_ready', { eligibility: 'permissions_changed' });
           }
           const requiredIds = new Set([...view.plan.feature.sourceRefs, ...task.requirementsRefs].map(ref => ref.artifactId));
-          const required = view.inputs.filter(ref => requiredIds.has(ref.artifactId));
+          for (const ref of snapshot.rework?.failureEvidenceRefs ?? []) requiredIds.add(ref.artifactId);
+          const required = [
+            ...view.inputs.filter(ref => requiredIds.has(ref.artifactId)),
+            ...(snapshot.rework?.failureEvidenceRefs ?? []).map(ref => ({
+              artifactId: ref.artifactId, version: ref.version, contentHash: ref.contentHash,
+            })),
+          ].sort((a, b) => a.artifactId < b.artifactId ? -1 : a.artifactId > b.artifactId ? 1 : 0);
           const supplied = snapshot.requiredInputs.map(ref => ({ artifactId: ref.artifactId, version: ref.version, contentHash: ref.contentHash }))
             .sort((a, b) => a.artifactId < b.artifactId ? -1 : 1);
           if (!isDeepStrictEqual(required, supplied)) fail('not_ready', { eligibility: 'required_inputs_changed' });

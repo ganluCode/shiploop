@@ -6,6 +6,9 @@ import type { GitAgentRepairQueryReadStore } from '../../ports/git-agent-repair-
 import type { PlanListRequest } from '../../ports/queries.js';
 import { validateStableId } from '../../ports/validation.js';
 import type { SqliteStorageSession } from './session.js';
+import { createSqliteAtomicCommandStore } from './atomic-commands.js';
+import { createSqliteIntegrationRepairAuthorizations } from './integration-repair-authorizations.js';
+import { createSqliteIntegrationRepairCandidates } from './integration-repair-candidates.js';
 
 interface RepairRow {
   repair_id: string;
@@ -41,7 +44,19 @@ export function createSqliteGitAgentRepairQueryStore(session: SqliteStorageSessi
     const id = validateStableId(repairId, { operation: 'GitAgentRepairQuery' }, 'repairId');
     const row = db.prepare('SELECT repair_id, project_id, request, receipt, authorization_version, run_id, blocked_reason FROM git_agent_repairs WHERE repair_id = ? AND project_id = ?')
       .get(id, project) as RepairRow | undefined;
-    if (row === undefined) return undefined;
+    if (row === undefined) {
+      if (!db.prepare('SELECT 1 FROM integration_repair_authorizations WHERE project_id=? AND repair_id=?').get(project, id)) return undefined;
+      const attempt = db.prepare('SELECT attempt_id,owner_id,host_instance_id,execution_version FROM integration_repair_attempts WHERE project_id=? AND repair_id=?')
+        .get(project, id) as { attempt_id: string; owner_id: string; host_instance_id: string; execution_version: number } | undefined;
+      if (attempt) return createSqliteIntegrationRepairCandidates(session, { claim: { projectId: project, repairId: id,
+        attemptId: attempt.attempt_id, ownerId: attempt.owner_id, hostInstanceId: attempt.host_instance_id,
+        executionVersion: attempt.execution_version } }).read(project, id);
+      const authorization = createSqliteAtomicCommandStore(session).transact('GitAgentRepairQuery.integration', tx =>
+        createSqliteIntegrationRepairAuthorizations(session).read(tx, project, id));
+      return { request: authorization.request, receipt: { repairId: id, parentBatchId: authorization.request.parentBatchId,
+        runId: authorization.request.runId, authorizationDigest: authorization.request.authorizationDigest, blockedReason: null },
+        authorizationVersion: authorization.fence.ownerVersion, blockedReason: null, attempts: [] };
+    }
     try {
       const request = validateGitAgentRepairRequest(JSON.parse(row.request), { nowUtcMs: 0 });
       const receipt = JSON.parse(row.receipt);
@@ -88,9 +103,11 @@ export function createSqliteGitAgentRepairQueryStore(session: SqliteStorageSessi
           (request.afterId !== null && typeof request.afterId !== 'string')) {
         throw new StorageError('validation', 'GitAgentRepairQuery', '分页参数无效');
       }
-      const rows = db.prepare(`SELECT repair_id FROM git_agent_repairs
-        WHERE project_id = ? AND (? IS NULL OR repair_id > ?) ORDER BY repair_id LIMIT ?`)
-        .all(project, request.afterId, request.afterId, request.limit + 1) as { repair_id: string }[];
+      const rows = db.prepare(`SELECT repair_id FROM (
+        SELECT repair_id FROM git_agent_repairs WHERE project_id=?
+        UNION SELECT repair_id FROM integration_repair_authorizations WHERE project_id=?)
+        WHERE (? IS NULL OR repair_id > ?) ORDER BY repair_id LIMIT ?`)
+        .all(project, project, request.afterId, request.afterId, request.limit + 1) as { repair_id: string }[];
       const hasMore = rows.length > request.limit;
       const pageRows = hasMore ? rows.slice(0, request.limit) : rows;
       return { records: pageRows.map(row => read(project, row.repair_id)!).filter(Boolean), nextCursor: hasMore ? pageRows.at(-1)!.repair_id : null };

@@ -18,6 +18,8 @@
  */
 
 /** 发现文档结构版本（discovery.json）；未知值拒绝，不猜测降级。 */
+import { EXECUTION_PREVIEW_RESULT_MAX_BYTES } from 'shiploop-core/protocol';
+
 export const DISCOVERY_SCHEMA_VERSION = 1 as const;
 
 /**
@@ -35,6 +37,8 @@ export const DISCOVERY_SCHEMA_VERSION = 1 as const;
 // P06-5：仓库移动预览/确认进入应用能力集合，握手线 schema 升为 6；
 // discovery schema、Core 命令信封和其他协议版本独立保持不变。
 export const CURRENT_SCHEMA_VERSION = 6 as const;
+/** Cleanup capability negotiation evolves independently of status/stop and Core envelopes. */
+export const CURRENT_HANDSHAKE_SCHEMA_VERSION = 7 as const;
 
 /** 当前 Host 生命周期线协议版本；本 Feature 只实现 v1。 */
 export const CURRENT_PROTOCOL_VERSION = 1 as const;
@@ -50,6 +54,17 @@ export const MAX_HTTP_BODY_BYTES = 16_384;
 
 /** P02-2 §3.2/§13：/v1/commands 请求/响应体与查询响应体字节上限（配置 v2 payload 更大）。 */
 export const MAX_APP_BODY_BYTES = 65_536;
+
+/** Settings support the CLI's 1 MiB document plus bounded command/receipt metadata. */
+export const MAX_SETTINGS_BODY_BYTES = 1_048_576 + MAX_APP_BODY_BYTES;
+
+export function applicationCommandResponseLimit(operation: string): number {
+  return operation.startsWith('settings.') ? MAX_SETTINGS_BODY_BYTES
+    : operation === 'execution.preview' ? MAX_EXECUTION_PREVIEW_RESPONSE_BYTES : MAX_APP_BODY_BYTES;
+}
+
+/** Preview result plus bounded receipt metadata; request bodies keep their existing limit. */
+export const MAX_EXECUTION_PREVIEW_RESPONSE_BYTES = EXECUTION_PREVIEW_RESULT_MAX_BYTES + MAX_APP_BODY_BYTES;
 
 /** P02-2 §3.2/§13：GET 查询串（不含 `?`）字节上限。 */
 export const MAX_QUERY_STRING_BYTES = 8_192;

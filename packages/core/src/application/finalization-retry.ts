@@ -36,6 +36,7 @@ import {
 } from '../ports/finalization-retry.js';
 import { isStorageError } from '../ports/errors.js';
 import type { ExecutionBatchRecord, RunRecord } from '../ports/execution-store.js';
+import { executionBatchIncludesFeature } from '../ports/execution-store.js';
 import type { FeatureDeliveryQueryReadStore, FeatureDeliveryView } from '../ports/feature-delivery-query.js';
 import { FEATURE_VERIFICATION_OPERATION } from '../ports/feature-verification.js';
 import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
@@ -43,7 +44,7 @@ import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
 import type { TaskApprovalItemRecord } from '../ports/plan-store.js';
 import type { TaskDagStore, TaskDagView } from '../ports/task-dag.js';
 import type { TaskEvidenceQueryReadStore, TaskVerificationBatchView } from '../ports/task-evidence-query.js';
-import { featureCheckRefs, featureOnlyCheckRefs, type CheckDefinition } from '../ports/task-verification-policy.js';
+import { featureCheckRefs, localTaskChecks, taskCheckBindings, type CheckDefinition } from '../ports/task-verification-policy.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import { computeExecutionStrategyCopyDigest } from '../ports/execution-input-prepare.js';
 import { validateStableId } from '../ports/validation.js';
@@ -229,7 +230,7 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
       if (run.projectId !== request.projectId || batch.projectId !== request.projectId) {
         return rejected('run_not_found');
       }
-      if (run.featureId !== request.featureId || batch.featureId !== request.featureId || run.batchId !== batch.id) {
+      if (run.featureId !== request.featureId || !executionBatchIncludesFeature(batch, request.featureId) || run.batchId !== batch.id) {
         return rejected('identity_mismatch');
       }
       if (run.workKey !== request.workKey) return rejected('work_key_mismatch');
@@ -351,9 +352,9 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
       const definitionByKey = new Map(definitions.map(definition => [definition.checkKey, definition]));
       const fullFallbackRefs = verificationPolicy?.fullFallback?.checkRefs ?? [];
       const featureRefs = featureCheckRefs(verificationPolicy, request.featureId);
-      const explicitFeatureScope = verificationPolicy?.featureChecksByFeature !== undefined || verificationPolicy?.featureChecks !== undefined;
+      const explicitFeatureScope = verificationPolicy?.featureChecksByFeature !== undefined || verificationPolicy?.featureChecks !== undefined
+        || taskCheckBindings(verificationPolicy ?? {}, request.featureId) !== undefined;
       const plannedKeys = explicitFeatureScope ? [...featureRefs] : plannedCheckKeys(definitions, fullFallbackRefs);
-      const featureOnly = featureOnlyCheckRefs(verificationPolicy ?? {});
 
       const verifyReady = async (artifactId: string): Promise<boolean> => {
         try {
@@ -375,9 +376,8 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
         const latestBatch = latestTaskBatch(evidenceView);
         const latestAttempt = evidenceView.latestAttempt;
         const snapshotKeys = latestBatch === null ? [] : latestBatch.batch.checkSnapshot.map(entry => entry.checkKey);
-        const candidateKeys = snapshotKeys.length > 0 ? snapshotKeys : definitions.filter(check =>
-          check.scope !== 'project' && !(check.scope === 'module' && featureOnly.has(check.checkKey))
-          && (!check.requirementRefs.length || check.requirementRefs.includes(task.id))).map(check => check.checkKey);
+        const candidateKeys = snapshotKeys.length > 0 ? snapshotKeys
+          : localTaskChecks(verificationPolicy ?? {}, task.id, request.featureId).map(check => check.checkKey);
         const globalReasons = new Set<FinalizationEvidenceReason>();
         const checkReasons = new Map<string, Set<FinalizationEvidenceReason>>();
         const addCheckReason = (checkKey: string, reason: FinalizationEvidenceReason): void => {
@@ -409,7 +409,8 @@ export function createFinalizationRetryPlanner(deps: FinalizationRetryPlannerDep
             configSource: task.configSource,
             configSourceKey: task.configSourceKey,
           });
-          if (currentStrategyDigest !== latestAttempt.inputSnapshot.digests.strategyCopyDigest) {
+          if (!('strategyBinding' in latestAttempt.inputSnapshot && latestAttempt.inputSnapshot.strategyBinding === 'task_start')
+            && currentStrategyDigest !== latestAttempt.inputSnapshot.digests.strategyCopyDigest) {
             addReason(globalReasons, 'config_changed');
           }
           const currentInputs = new Map(view.inputs.map(ref => [ref.artifactId, ref]));

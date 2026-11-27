@@ -366,6 +366,7 @@ describe('F-003 PathService 受权定位', () => {
           'staging_directory',
           'artifact_content',
           'feature_worktree_directory',
+      'planning_workspace_directory',
         ]);
         for (const type of ['worktree', 'session_directory', 'run_directory', 'documents', '']) {
           await expectStorageErr('validation', () => authed.locateProjectResource(scope, { type }));

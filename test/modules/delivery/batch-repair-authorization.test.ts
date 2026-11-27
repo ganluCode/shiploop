@@ -18,6 +18,14 @@ it('requires explicit confirmation and CAS before accepting the CLI repair grant
   expect(parseAppCliArgs([...args,'--confirm','--json'])).toMatchObject({commandId:'execution.repair-authorize',
     batchId:batch,revision:4,inputFile:'grant.json',confirm:true});
 });
+it('accepts only a single-attempt extension tied to a previous authorization',()=>{
+  const extendAfterAuthorizationId='a'.repeat(64);
+  expect(validateBatchRepairAuthorizationPayload({...payload,extendAfterAuthorizationId}))
+    .toEqual({...payload,extendAfterAuthorizationId});
+  expect(()=>validateBatchRepairAuthorizationPayload({...payload,extendAfterAuthorizationId:'wrong'})).toThrow();
+  expect(()=>validateBatchRepairAuthorizationPayload({...payload,extendAfterAuthorizationId,
+    budget:{...payload.budget,remainingAttempts:2}})).toThrow();
+});
 it('requires explicit confirmation before executing an authorized repair during finalize',()=>{
   const batch='c662c7d8-bae0-4a38-b854-1be67182ad3d';
   const args=['execution','finalize',batch,'--project','acd37b04-391d-45e6-8f74-c6c472087bbb','--phase','phase-1',

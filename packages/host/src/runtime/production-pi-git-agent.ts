@@ -173,7 +173,10 @@ export function createProductionPiGitAgentDriver(options: {
       try {
         const output = await session.result;
         terminal = output.terminal;
-        if (terminal !== 'completed') code = terminal === 'failed' ? 'git_agent_runtime_failed' : terminal;
+        if (terminal === 'failed') {
+          code = output.reason && /^[a-z][a-z0-9_]{0,63}$/.test(output.reason)
+            ? output.reason : 'git_agent_runtime_failed';
+        } else if (terminal !== 'completed') code = terminal;
         if (['runner_crashed', 'runner_disconnected', 'runner_process_lost'].includes(output.reason ?? '')) {
           terminal = 'process_exited'; code = 'git_agent_process_exited';
         }
@@ -183,7 +186,7 @@ export function createProductionPiGitAgentDriver(options: {
           || typeof u.cacheReadIncludedInInput !== 'boolean' || typeof u.cacheWriteIncludedInInput !== 'boolean'
           || (u.cacheReadIncludedInInput === false && u.cacheReadTokens == null)
           || (u.cacheWriteIncludedInInput === false && u.cacheWriteTokens == null)) {
-          code = 'git_agent_usage_unknown';
+          code ??= 'git_agent_usage_unknown';
         } else {
           usage = { consumedTokens: u.inputTokens + u.outputTokens
             + (u.cacheReadIncludedInInput ? 0 : u.cacheReadTokens!) + (u.cacheWriteIncludedInInput ? 0 : u.cacheWriteTokens!), runtimeMs: output.durationMs };
@@ -196,6 +199,8 @@ export function createProductionPiGitAgentDriver(options: {
         if (!code && terminal === 'completed' && !cancelled) {
           await options.authority.assertCurrent(request);
           changedPaths = await options.authority.inspectCandidate(request);
+          if (request.authorization.source.failureKind === 'conflict' && changedPaths.length === 0)
+            code = 'git_agent_conflict_unresolved';
         }
       } catch {
         code = 'git_agent_runtime_failed';

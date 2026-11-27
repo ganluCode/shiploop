@@ -190,6 +190,12 @@ export async function openNotificationVerticalFixture(
 
   /* 公开入口建立项目/计划/授权/输入/Run（含交付策略与已确认 Git 身份）。 */
   const binding = await openBindingFixture({
+    verificationPolicy: {
+      checkDefinitions: [{ checkKey: 'tests', scope: 'task', kind: 'command',
+        argv: [process.execPath, '--version'], cwdRef: null, environmentRef: null,
+        timeout: 60_000, required: true, requirementRefs: [] }],
+      fullFallback: { checkRefs: ['tests'] },
+    },
     deliveryPolicy: {
       commitMode: 'task_and_feature',
       gitIdentity: { name: 'P07-4 F-010 Owner', email: 'p07-4-f010@example.test', confirmed: true },
@@ -242,6 +248,8 @@ export async function openNotificationVerticalFixture(
         dataRoot: binding.box.dataRoot,
         capabilityCatalog: CATALOG,
         env: {},
+        // The fixture drives verification explicitly to inject the desired result.
+        workTaskVerificationFactory: null,
         workRuntimeFactory(context) {
           const requests = new Map<string, RuntimeExecutionRequest>();
           const fake = createFakeRuntime({

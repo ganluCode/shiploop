@@ -1,3 +1,4 @@
+import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { StorageError } from '../../ports/errors.js';
@@ -94,7 +95,7 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
     if (policy.status !== 'ready' || policy.selectedChecks.length === 0) integrationFailure('verification_plan_unavailable');
     const delivery = resolveDeliveryPolicyForUse(settings.policies.deliveryPolicy?.value);
     if (delivery.status !== 'ready') integrationFailure(delivery.reason);
-    const deadlineUtcMs = Math.min(batch.deadlineAtUtcMs, run.startedAtUtcMs === null ? batch.deadlineAtUtcMs : run.startedAtUtcMs + run.runTimeLimitMs);
+    const deadlineUtcMs = Math.min(batch.deadlineAtUtcMs, runDeadlineUtcMs(run, now()));
     if (!existingRunBudgetAllowsIntegration(batch,run,now()) || deadlineUtcMs <= now()) integrationFailure('budget_exhausted');
     const predecessors = edges.map(edge => {
       const parent = delivered.readInTransaction(tx, projectId, edge.depends_on_id, binding);
@@ -116,7 +117,7 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
     const intent=validateGitOperationRegisterInput(JSON.parse(row!.intent));
     return { row:row!, intent };
   }
-  function authorize(tx:CommandTransaction, projectId:string, operationId:string) {
+  function authorize(tx:CommandTransaction, projectId:string, operationId:string, reacquire: false | 'verification' | 'stopped' = false) {
     const {row,intent}=claim(projectId,operationId);
     if (row.admission!=='owned') integrationFailure(row.reason ?? 'integration_quarantined');
     const current=read(tx,projectId,row.run_id);
@@ -139,9 +140,43 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
       ...current.resourceSet.resources.map(({accessMode:_a,leaseMode:_l,...resource})=>resource),
       {kind:'worktree_write_exclusive',key:`worktree:${plan.integrationId}`},
     ]});
+    if (reacquire === 'stopped') {
+      if (tx.getGitOperation(projectId, operationId).status !== 'pending'
+        || db.prepare('SELECT 1 FROM integration_processes WHERE project_id=? AND operation_id=? AND stopped=0 LIMIT 1')
+          .get(projectId, operationId)
+        || db.prepare('SELECT 1 FROM integration_repair_attempts WHERE project_id=? AND operation_id=? AND stopped_at IS NULL LIMIT 1')
+          .get(projectId, operationId)) integrationFailure('integration_stop_unconfirmed');
+      const owner = { ownerId: row.owner_id, ownerVersion: row.owner_version };
+      const owned = resources.listOwnerInTransaction(projectId, owner);
+      if (!owned.length || owned.some(lease => !resourceSet.resources.some(resource => isDeepStrictEqual(resource, lease.resource))
+        || (lease.state === 'quarantined' && lease.waitingReason?.code !== 'lease_expired_unverified'))) integrationFailure('workspace_not_held');
+      if (resourceSet.resources.some(resource => !owned.some(lease => isDeepStrictEqual(resource, lease.resource)
+        && lease.state === 'held' && lease.leaseUntilUtcMs > now()))) {
+        // Only the caller's confirmed stop census authorizes replacing expired
+        // leases. Identity, approvals and frozen predecessor checks ran above.
+        resources.releaseOwnerAfterStopInTransaction(projectId, owner);
+        resources.acquireInTransaction({ resourceSet, owner,
+          leaseUntilUtcMs: Math.min(current.deadlineUtcMs, now() + 3_600_000) });
+      }
+    }
+    if (reacquire === 'verification') {
+      const operation = tx.getGitOperation(projectId, operationId);
+      const result = row.verification_result && JSON.parse(row.verification_result);
+      if (operation.status !== 'failed' || operation.reasonCode !== 'verification_failed'
+        || !result || result.stopped !== true || result.status === 'passed'
+        || db.prepare('SELECT 1 FROM integration_processes WHERE project_id=? AND operation_id=? AND stopped=0 LIMIT 1')
+          .get(projectId, operationId)) integrationFailure('verification_retry_not_safe');
+      // Released leases can be acquired again after a formal recheck. Active,
+      // quarantined and expired-unverified owners still fail the normal fence.
+      resources.acquireInTransaction({ resourceSet, owner: { ownerId: row.owner_id, ownerVersion: row.owner_version },
+        leaseUntilUtcMs: Math.min(current.deadlineUtcMs, now() + 3_600_000) });
+    }
     const leases=resources.listProjectInTransaction(projectId);
     assertIntegrationResourceFence({projectId,integrationId:plan.integrationId,ownerId:row.owner_id,ownerVersion:row.owner_version,resourceSet,leases},now());
     return { current,row,intent,resourceSet,leases };
   }
-  return { atomic,resources,read,claim,authorize,snapshot:(projectId:string,runId:string)=>atomic.transact('DagIntegration.snapshot',tx=>read(tx,projectId,runId)) };
+  return { atomic,resources,read,claim,authorize,
+    reauthorizeVerification: (tx: CommandTransaction, projectId: string, operationId: string) => authorize(tx, projectId, operationId, 'verification'),
+    reauthorizeStopped: (tx: CommandTransaction, projectId: string, operationId: string) => authorize(tx, projectId, operationId, 'stopped'),
+    snapshot:(projectId:string,runId:string)=>atomic.transact('DagIntegration.snapshot',tx=>read(tx,projectId,runId)) };
 }

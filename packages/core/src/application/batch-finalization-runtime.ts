@@ -1,7 +1,7 @@
 /** Compensates lost delivery wakeups. Submit persists command receipts and candidate evidence. */
 export function createBatchFinalizationRuntime(options: {
-  list(): readonly { projectId: string; batchId: string }[];
-  submit(projectId: string, batchId: string): Promise<unknown>;
+  list(): readonly { projectId: string; batchId: string; recoveryCommandId?: string }[];
+  submit(projectId: string, batchId: string, recoveryCommandId?: string): Promise<unknown>;
 }) {
   let started = false, quiescing = false, wakePending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -13,7 +13,10 @@ export function createBatchFinalizationRuntime(options: {
     active = Promise.resolve().then(async () => {
       for (const item of options.list()) {
         if (quiescing) break;
-        try { await options.submit(item.projectId,item.batchId); }
+        try {
+          if (item.recoveryCommandId === undefined) await options.submit(item.projectId, item.batchId);
+          else await options.submit(item.projectId, item.batchId, item.recoveryCommandId);
+        }
         catch { /* Candidate/command failures remain durable; no automatic model or Git replay. */ }
       }
     }).catch(() => { /* List failures must not become unhandled background rejections. */ }).finally(() => { active=undefined;

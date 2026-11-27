@@ -21,6 +21,7 @@ export function createPlanningStoppedRecovery(options: {
   artifacts: ArtifactVerifier;
   paths: PathService;
   inspector: RepositoryInspector;
+  inspectorForBinding?: (binding: RepositoryBindingRecord) => RepositoryInspector;
   resources: WorkResourceAccess;
   stopVerifier: WorkResourceStopVerifier;
   binding(projectId: string): Promise<RepositoryBindingRecord>;
@@ -35,7 +36,7 @@ export function createPlanningStoppedRecovery(options: {
     if (binding.id !== baseline.repositoryBindingId || binding.bindingRevision !== baseline.repositoryBindingRevision
       || binding.repoIdentity !== baseline.repoIdentity) fail('planning_binding_changed');
     const path = await options.paths.locateProjectResource({ projectId }, { type: 'planning_workspace_directory', featureId });
-    const inspected = await options.inspector.inspect(path.absolutePath);
+    const inspected = await (options.inspectorForBinding?.(binding) ?? options.inspector).inspect(path.absolutePath);
     if (inspected.canonicalPath !== path.absolutePath || inspected.repoIdentity !== binding.repoIdentity
       || inspected.gitCommonDir !== binding.gitCommonDir || inspected.headCommit !== baseline.headCommit
       || inspected.hasUncommittedChanges) fail('planning_snapshot_changed');

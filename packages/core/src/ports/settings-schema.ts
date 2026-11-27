@@ -156,6 +156,9 @@ export interface ExecutionLimitsPolicyV2 {
 }
 
 export interface VerificationPolicyV2 {
+  readonly taskChecksByFeature?: import('./task-verification-policy.js').ConfirmedTaskVerificationPolicy['taskChecksByFeature'];
+  /** External files which must exist before the selected Task starts a Runtime. */
+  readonly inputPrerequisitesByTask?: Readonly<Record<string, readonly string[]>>;
   readonly phaseChecksByPhase?: Readonly<Record<string, readonly string[]>>;
   readonly featureChecks?: readonly string[];
   readonly featureChecksByFeature?: Readonly<Record<string, readonly string[]>>;
@@ -237,6 +240,9 @@ export const DISK_MIN_FREE_PERCENT_MAX = 99;
 export interface RetentionPolicyV2 {
   /** 受管证据保留期限（天；到期只是可清理候选，引用保护在清理执行时复核）。 */
   readonly evidenceRetentionDays?: number;
+  readonly progressLogRetentionDays?: number;
+  readonly progressLogCompressionDays?: number;
+  readonly orphanArtifactRetentionDays?: number;
   /** 备份保留期限（天；到期备份进入轮换候选，最新一包始终保留）。 */
   readonly backupRetentionDays?: number;
   /** 完整备份包份数上限（含最新一包；超过部分为轮换候选）。 */
@@ -304,7 +310,7 @@ const PURPOSE_KEYS = ['planner', 'judge', 'review'] as const;
 const POLICIES_KEYS = ['executionLimits', 'verification', 'securityPolicy', 'deliveryPolicy', 'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu', 'workspaceCleanup'] as const;
 const EXECUTION_LIMITS_KEYS = ['maxConcurrentWorks', 'workTimeoutMs', 'toolTimeoutMs', 'maxAttemptsPerTask', 'maxCodeAttempts', 'envAllowlist'] as const;
 const SECURITY_POLICY_KEYS = ['isolation'] as const;
-const RETENTION_POLICY_KEYS = ['evidenceRetentionDays', 'backupRetentionDays', 'maxBackupCount', 'diskMinFreeBytes', 'diskMinFreePercent'] as const;
+const RETENTION_POLICY_KEYS = ['evidenceRetentionDays', 'progressLogRetentionDays', 'progressLogCompressionDays', 'orphanArtifactRetentionDays', 'backupRetentionDays', 'maxBackupCount', 'diskMinFreeBytes', 'diskMinFreePercent'] as const;
 
 /** 以 Unicode 码点计数（String.length 会把 emoji 记为 2）。 */
 function codePointLength(value: string): number {
@@ -664,6 +670,9 @@ function validateRetentionPolicySection(
   const globalScope = context.entity?.type === 'global_settings';
   const result: {
     evidenceRetentionDays?: number;
+    progressLogRetentionDays?: number;
+    progressLogCompressionDays?: number;
+    orphanArtifactRetentionDays?: number;
     backupRetentionDays?: number;
     maxBackupCount?: number;
     diskMinFreeBytes?: number;
@@ -686,6 +695,15 @@ function validateRetentionPolicySection(
       RETENTION_DAYS_MIN,
       RETENTION_DAYS_MAX,
     );
+  }
+  for (const key of ['progressLogRetentionDays', 'progressLogCompressionDays', 'orphanArtifactRetentionDays'] as const) {
+    if (object[key] === undefined) continue;
+    if (!globalScope || projectScope) {
+      throw new StorageError('validation', context.operation, 'Storage retention requires global scope', {
+        entity: context.entity, details: { field: `${field}.${key}`, reason: 'global_only_field' },
+      });
+    }
+    result[key] = validateBoundedInteger(object[key], context, `${field}.${key}`, RETENTION_DAYS_MIN, RETENTION_DAYS_MAX);
   }
   if (object.maxBackupCount !== undefined) {
     result.maxBackupCount = validateBoundedInteger(

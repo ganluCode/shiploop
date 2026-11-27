@@ -75,7 +75,7 @@ function createExecutor(options: IntegrationVerificationExecutorOptions, candida
       || input.targets.length !== plan.selectedChecks.length
       || plan.selectedChecks.some(check => !plan.selectedCheckKeys.includes(check.checkKey) || !input.targets.includes(check.checkKey))) fail('verification_plan_unavailable');
     const grant = structuredClone(await options.authorize(input));
-    if (!Number.isSafeInteger(grant.deadlineUtcMs) || typeof grant.bindingId !== 'string' || !grant.bindingId
+    if ((grant.deadlineUtcMs !== Infinity && !Number.isSafeInteger(grant.deadlineUtcMs)) || typeof grant.bindingId !== 'string' || !grant.bindingId
       || !Number.isSafeInteger(grant.bindingRevision) || grant.bindingRevision < 1) fail('authorization_invalid');
     const assertGrant = async () => {
       options.signal?.throwIfAborted();

@@ -61,6 +61,17 @@ function input(overrides: Partial<IntegrationExecutionPlanInput> = {}): Integrat
 }
 
 describe('P05-7 F-001 integration execution plan contract', () => {
+  it('isolates Batch revalidation operations without changing historical unscoped identities', () => {
+    const baseline = createIntegrationExecutionPlan(input());
+    const first = createIntegrationExecutionPlan({ ...input(), finalizationCandidateId: 'a'.repeat(64) });
+    const retry = createIntegrationExecutionPlan({ ...input(), finalizationCandidateId: 'b'.repeat(64) });
+    expect(first.integrationId).not.toBe(retry.integrationId);
+    expect(createIntegrationExecutionPlan({ ...input(), finalizationCandidateId: 'a'.repeat(64) })).toEqual(first);
+    expect(createIntegrationExecutionPlan(input())).toEqual(baseline);
+    expect(first.predecessors).toEqual(retry.predecessors);
+    expect(first.target).toEqual(retry.target);
+    expect(() => createIntegrationExecutionPlan({ ...input(), finalizationCandidateId: 'invalid' })).toThrow();
+  });
   it('[case:execution-plan-freezes-identities] freezes ownership, target, predecessor commits and stable input digest', () => {
     const first = createIntegrationExecutionPlan(input());
     const reorderedRawPredecessors = createIntegrationExecutionPlan({

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readChunkedJsonFile } from './chunked-json-file.js';
 import { constants, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, unlinkSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -257,10 +258,9 @@ export function createBackupPackageVerificationService(options: BackupPackageVer
       const packageStat = lstatSync(input.packagePath);
       if (!packageStat.isDirectory() || packageStat.isSymbolicLink()) throw new Error('package_root_not_directory');
       const manifestPath = safePackageEntry(packageRoot, 'manifest.json');
-      const manifestBytes = readFileSync(manifestPath);
-      report.manifestDigest = digest(manifestBytes);
       let parsed: unknown;
-      try { parsed = JSON.parse(manifestBytes.toString('utf8')); } catch { throw new StorageError('corrupt', OPERATION, '备份 manifest JSON 损坏', { entity: { type: 'backup' } }); }
+      try { const read = readChunkedJsonFile(manifestPath); parsed = read.value; report.manifestDigest = read.digest; }
+      catch { throw new StorageError('corrupt', OPERATION, '备份 manifest JSON 损坏', { entity: { type: 'backup' } }); }
       let manifest: BackupManifest;
       try { manifest = validateBackupManifest(parsed, OPERATION); } catch (error) {
         const reason = error instanceof StorageError && error.kind === 'unsupported_version'

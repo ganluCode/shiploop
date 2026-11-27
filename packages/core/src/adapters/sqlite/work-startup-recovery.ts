@@ -1,4 +1,7 @@
 import { readCurrentWorkspaceWriter, isUnstartedClaimBeforeWorkspacePreparation } from './workspace-writer.js';
+import { readPendingTaskPush } from './pending-task-push.js';
+import { readPendingTaskCommit } from './pending-task-commit.js';
+import { readPendingTaskVerification } from './pending-task-verification.js';
 import { canRecoverFailedVerification, canRecoverFailedRuntime } from './failed-verification-recovery.js';
 import { createSqliteAttemptAccess } from './attempt-store.js';
 import { readVerificationProcesses } from './verification-processes.js';
@@ -10,8 +13,10 @@ import { StorageError } from '../../ports/errors.js';
 import { mapStateEvent, type PersistedStateEventRow } from '../../ports/events.js';
 import type { WorkStartupRecoveryEvidence, WorkStartupRecoveryStore, WorkStartupRecoveryTarget } from '../../ports/work-startup-recovery.js';
 import { createSqliteDispatchRecovery } from './dispatch-recovery.js';
+import { createSqliteExecutionAccess } from './execution-store.js';
 import { transactSqliteConsistentRead } from './state-store.js';
 import type { SqliteStorageSession } from './session.js';
+import { debugEvent } from '../../application/execution-debug.js';
 
 const LIMIT = 128;
 type RecoveryPhase = 'fenced' | 'observed' | 'recorded' | 'reprobed' | 'run_interrupted' | 'scan_limited' | 'failed';
@@ -84,10 +89,128 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
   function isDeeplyEqualProcessIdentity(left: unknown, right: unknown): boolean {
     return isDeepStrictEqual(left, right);
   }
+  function stoppedRuntimeEvidence(projectId: string, attemptId: string): { stopEvidenceRef: string } | object {
+    const row = db.prepare(`SELECT s.result_ref FROM sessions s WHERE s.project_id=? AND s.attempt_id=?
+      AND s.status='stopped' AND s.result_ref IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM sessions live WHERE live.project_id=s.project_id
+        AND live.attempt_id=s.attempt_id AND live.status<>'stopped')
+      AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=s.project_id
+        AND l.owner_id=s.attempt_id AND l.state IN ('held','quarantined'))`)
+      .get(projectId, attemptId) as { result_ref: string } | undefined;
+    return row ? { stopEvidenceRef: row.result_ref } : {};
+  }
+  function supersededStoppedHistory(source: WorkStartupRecoveryEvidence): boolean {
+    if (source.stopConfirmed !== true) return false;
+    const row = db.prepare(`SELECT a.* FROM attempts a
+      JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id AND t.feature_id=a.feature_id
+      WHERE a.project_id=? AND a.id=? AND a.run_id=? AND a.status IN ('failed','cancelled','interrupted')
+        AND t.execution_version>a.execution_version
+        AND EXISTS (SELECT 1 FROM attempts successor JOIN sessions completed ON completed.attempt_id=successor.id
+          AND completed.project_id=successor.project_id AND completed.status='stopped'
+          WHERE successor.project_id=a.project_id AND successor.task_id=a.task_id AND successor.feature_id=a.feature_id
+            AND successor.execution_version=t.execution_version
+            AND ((t.status='passed' AND successor.status='succeeded')
+              OR (t.status IN ('failed','pending') AND successor.status='failed'
+                AND successor.error_kind='code_failure' AND successor.execution_stage='verification')))
+        AND EXISTS (SELECT 1 FROM sessions s WHERE s.project_id=a.project_id AND s.attempt_id=a.id AND s.status='stopped')
+        AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.project_id=a.project_id AND s.attempt_id=a.id AND s.status<>'stopped')
+        AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id AND l.owner_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id=a.project_id AND g.attempt_id=a.id
+          AND g.status IN ('pending','unknown'))
+        AND NOT EXISTS (SELECT 1 FROM workspace_operations w WHERE w.project_id=a.project_id AND w.attempt_id=a.id
+          AND w.status IN ('pending','reconcile_required'))`).get(source.projectId, source.attemptId, source.runId) as AttemptRow | undefined;
+    if (!row) return false;
+    const workspace = db.prepare('SELECT id FROM managed_workspaces WHERE project_id=? AND feature_id=?')
+      .get(row.project_id, row.feature_id) as { id: string } | undefined;
+    const writer = workspace && readCurrentWorkspaceWriter(session, row.project_id, workspace.id);
+    if (!writer || writer.attempt_id === row.id) return false;
+    const link = dispatch.link(row);
+    if (link.gaps.some(gap => gap !== 'dispatch_generation_changed') || (link.claim && link.claim.state !== 'released')) return false;
+    if (link.claim && db.prepare("SELECT id FROM execution_slot_claims WHERE claim_id=? AND state<>'released' LIMIT 1").get(link.claim.id)) return false;
+    debugEvent('resume.history.superseded', { projectId: row.project_id, runId: row.run_id, attemptId: row.id,
+      reason: 'stopped_replacement' });
+    return true;
+  }
   return {
-    fence() {
+    settleFailedVerificationDispatch(projectId, runId) {
+      return session.transactWrite('Work.resumeRecovery.settleFailedVerificationDispatch', () => {
+        const latest = db.prepare<[string, string], AttemptRow>(`SELECT * FROM attempts
+          WHERE project_id=? AND run_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1`).get(projectId, runId);
+        return latest !== undefined && dispatch.releaseSettledCodeFailure(latest, now());
+      });
+    },
+    fenceFailedVerificationTargets(projectId, targetKind, targetId) {
+      return session.transactWrite('Work.resumeRecovery.fenceFailedVerification', () => {
+        const filter = targetKind === 'run' ? 'a.run_id=?' : targetKind === 'feature' ? 'a.feature_id=?' : 'r.batch_id=?';
+        const rows = db.prepare<string[], AttemptRow>(`SELECT a.* FROM attempts a
+          JOIN runs r ON r.project_id=a.project_id AND r.id=a.run_id
+          JOIN sessions s ON s.project_id=a.project_id AND s.attempt_id=a.id
+          WHERE a.project_id=? AND ${filter} AND r.status='paused' AND s.status='stopped'
+            AND ((r.reason='infrastructure_error' AND a.status='failed' AND a.error_kind='non_code_failure'
+              AND a.execution_stage='verification' AND EXISTS (SELECT 1 FROM workspace_leases l
+                WHERE l.project_id=a.project_id AND l.owner_id=a.id AND l.state='quarantined'))
+              OR (r.reason IN ('code_attempts_exhausted','task_verification_failed') AND a.status='failed'
+                AND a.error_kind='code_failure' AND a.execution_stage='verification'
+                AND EXISTS (SELECT 1 FROM managed_workspaces w WHERE w.project_id=a.project_id
+                  AND w.feature_id=a.feature_id AND w.status='quarantined'))
+              OR (r.reason IN ('user_pause', 'service_close') AND a.status='cancelled' AND a.execution_stage='runtime'
+                AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id AND l.owner_id=a.id)
+                AND EXISTS (SELECT 1 FROM managed_workspaces w WHERE w.project_id=a.project_id
+                  AND w.feature_id=a.feature_id AND (w.status='quarantined' OR (r.reason='service_close' AND w.status='retained')))))
+          ORDER BY a.id LIMIT ${LIMIT + 1}`).all(projectId, targetId);
+        if (rows.length > LIMIT) throw new StorageError('conflict', 'Work.resumeRecovery', 'recovery_history_limit');
+        const targets: WorkStartupRecoveryTarget[] = [];
+        for (const row of rows) {
+          const attempt = attempts.getAttempt(projectId, row.id);
+          if (!canRecoverFailedVerification(session, attempt) && !canRecoverFailedRuntime(session, attempt)) continue;
+          const leases = db.prepare<[string], LeaseRow & { state: string }>(
+            'SELECT * FROM workspace_leases WHERE owner_id=? ORDER BY resource_kind,resource_key LIMIT 4').all(row.id);
+          const gaps = [...dispatch.link(row).gaps];
+          if (leases.length !== 3 || leases[0]?.resource_key !== 'global:execution'
+            || leases[1]?.resource_key !== `project:${projectId}:work` || leases[2]?.resource_kind !== 'workspace'
+            || leases.some(l => l.state !== 'quarantined' || l.project_id !== projectId || l.owner_id !== row.id
+              || l.host_instance_id !== row.host_instance_id || l.execution_version !== row.execution_version
+              || l.process_identity !== leases[0]?.process_identity)) gaps.push('incomplete_resource_group');
+          let processIdentity = null;
+          try {
+            const raw = leases[0]?.process_identity;
+            if (raw != null) {
+              const { schemaVersion, ...identity } = JSON.parse(raw);
+              if (schemaVersion !== 2) throw new Error('unsupported_process_identity');
+              processIdentity = validateWorkProcessIdentity(identity);
+            }
+          } catch { gaps.push('invalid_process_identity'); }
+          const workspace = db.prepare('SELECT id FROM managed_workspaces WHERE project_id=? AND feature_id=?')
+            .get(projectId, row.feature_id) as { id: string } | undefined;
+          const writer = workspace ? readCurrentWorkspaceWriter(session, projectId, workspace.id) : null;
+          if (!writer || writer.owner_id !== row.owner_id || writer.host_instance_id !== row.host_instance_id
+            || writer.execution_version !== row.execution_version || writer.run_id !== row.run_id
+            || writer.attempt_id !== row.id) gaps.push('workspace_identity_mismatch');
+          let verificationProcesses: ReturnType<typeof readVerificationProcesses> | undefined;
+          try { verificationProcesses = readVerificationProcesses(session, projectId, row.id); }
+          catch { gaps.push('verifier_process_census_incomplete'); }
+          const target: WorkStartupRecoveryTarget = { projectId, runId: row.run_id, attemptId: row.id,
+            ...(processIdentity === null ? stoppedRuntimeEvidence(projectId, row.id) : {}),
+            owner: row.owner_id, hostInstanceId: row.host_instance_id, executionVersion: row.execution_version,
+            executionStage: row.execution_stage, processIdentity, gaps,
+            ...(verificationProcesses?.length ? { verificationProcesses } : {}) };
+          const prior = findEvent('fenced', row.id);
+          if (prior) {
+            const old = JSON.parse(prior.payload) as WorkStartupRecoveryTarget;
+            gaps.push(...old.gaps);
+          } else event('fenced', projectId, row.run_id,
+            { schemaVersion: 1, ...target, stopConfirmed: false, workspaceReconciled: false }, row.id, row.execution_stage);
+          targets.push(target);
+        }
+        return targets;
+      });
+    },
+    fence(options) {
       return session.transactWrite('Work.startupRecovery.fence', () => {
         const timestamp = now();
+        if (options?.recoverUnstartedPlannerStops) {
+          createSqliteExecutionAccess(session, { nowUtcMs: now }).recoverUnstartedPlannerStopsInTransaction(LIMIT);
+        }
         const census = dispatch.fence(timestamp);
         const rows = db.prepare<string[], AttemptRow>(`SELECT a.* FROM attempts a
           JOIN runs r ON r.project_id = a.project_id AND r.id = a.run_id
@@ -104,6 +227,17 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
         let limited = census.limited || rows.length > LIMIT || runs.length > LIMIT;
         const targets: WorkStartupRecoveryTarget[] = [];
         for (const row of rows.slice(0, LIMIT)) {
+          if (readPendingTaskPush(session, row.project_id, row.id)
+            || readPendingTaskCommit(session, row.project_id, row.run_id)?.id === row.id
+            || readPendingTaskVerification(session, row.project_id, row.run_id)?.id === row.id) {
+            // Keep the stopped verification identity for an explicit delivery retry.
+            // Quarantine still blocks dispatch; only the trusted resume path may
+            // prove stop/source/approval, push, and finalize this same Attempt.
+            db.prepare(`UPDATE workspace_leases SET state='quarantined',revision=revision+1,updated_at=?
+              WHERE project_id=? AND owner_id=? AND host_instance_id=? AND execution_version=? AND state='held'`)
+              .run(timestamp, row.project_id, row.id, row.host_instance_id, row.execution_version);
+            continue;
+          }
           const leases = db.prepare<[string], LeaseRow>('SELECT * FROM workspace_leases WHERE owner_id = ? ORDER BY resource_kind, resource_key LIMIT 4').all(row.id);
           const gaps: string[] = [...(census.gaps.get(row.id) ?? dispatch.link(row).gaps)];
           if (leases.length !== 3 || leases[0]?.resource_key !== 'global:execution'
@@ -156,6 +290,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           try { verificationProcesses = readVerificationProcesses(session, row.project_id, row.id); }
           catch { gaps.push('verifier_process_census_incomplete'); }
           const target: WorkStartupRecoveryTarget = { projectId: row.project_id, runId: row.run_id, attemptId: row.id,
+            ...(processIdentity === null ? stoppedRuntimeEvidence(row.project_id, row.id) : {}),
             ...(verificationProcesses?.length ? { verificationProcesses } : {}),
             owner: row.owner_id, hostInstanceId: row.host_instance_id, executionVersion: row.execution_version,
             executionStage: row.execution_stage, processIdentity, gaps };
@@ -226,11 +361,13 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             AND e.sequence = (SELECT MAX(latest.sequence) FROM state_events latest
               WHERE latest.event_type = 'work.recovery.updated' AND latest.attempt_id = e.attempt_id
                 AND json_extract(latest.payload, '$.phase') IN ('recorded', 'reprobed'))
-            AND (a.status = 'interrupted' OR (a.status = 'failed' AND a.error_kind = 'non_code_failure'
+            AND (a.status = 'interrupted' OR (a.status='cancelled' AND a.execution_stage='runtime'
+              AND r.status='paused' AND r.reason='user_pause') OR (a.status = 'failed' AND a.error_kind = 'non_code_failure'
               AND a.execution_stage = 'verification' AND r.status = 'paused' AND r.reason = 'infrastructure_error'
               AND EXISTS (SELECT 1 FROM tasks t WHERE t.id = a.task_id AND t.project_id = a.project_id
                 AND t.status = 'pending' AND t.execution_version = a.execution_version))
-              OR (a.status='failed' AND a.execution_stage='runtime' AND r.status='paused' AND r.reason='runtime_failed'
+              OR (a.status='failed' AND a.execution_stage='runtime' AND r.status='paused'
+                AND (r.reason='runtime_failed' OR (r.reason='category_not_switchable' AND a.error_kind='process'))
                 AND EXISTS (SELECT 1 FROM tasks t WHERE t.id=a.task_id AND t.project_id=a.project_id
                   AND t.status='failed' AND t.execution_version=a.execution_version)))
             AND NOT (r.status = 'cancelled' AND NOT EXISTS
@@ -262,7 +399,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
       const { schemaVersion: _schema, kind: _kind, stopConfirmed: _stopped, observedAtUtcMs: _at,
         workspaceReconciled: _workspace, stopEvidenceRef: _stopRef, observationRevision: _revision, observationKind: _observationKind,
         previousObservationAtUtcMs: _previousObservationAt, gaps, ...identity } = evidence;
-      const { gaps: currentGaps, ...currentIdentity } = target;
+      const { gaps: currentGaps, stopEvidenceRef: _currentStopRef, ...currentIdentity } = target;
       if (!isDeepStrictEqual(identity, currentIdentity) || currentGaps.some(gap => !gaps.includes(gap))) {
         throw new TypeError('Recovery observation identity changed');
       }
@@ -362,13 +499,19 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
             AND a.project_id = ?
             AND r.status IN ('interrupted', 'paused')
             ${targetFilter}
-            AND ((a.status = 'failed' AND a.execution_stage = 'runtime' AND r.status = 'paused' AND r.reason = 'runtime_failed')
+            AND ((a.status='cancelled' AND a.execution_stage='runtime' AND r.status='paused' AND r.reason IN ('user_pause', 'service_close'))
+              OR (a.status = 'failed' AND a.execution_stage = 'runtime' AND r.status = 'paused'
+                AND (r.reason = 'runtime_failed' OR (r.reason='category_not_switchable' AND a.error_kind='process')))
+              OR (a.status = 'interrupted' AND a.execution_stage = 'verification' AND r.status IN ('paused', 'interrupted')
+                AND NOT EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id=a.project_id
+                  AND g.run_id=a.run_id AND g.status='pending'))
               OR (a.status = 'interrupted' AND EXISTS (SELECT 1 FROM git_operations g WHERE g.project_id = a.project_id
               AND g.attempt_id = a.id AND g.run_id = a.run_id AND g.status = 'pending'
               AND g.operation_type = 'task_commit')))
           ORDER BY e.sequence LIMIT ${LIMIT + 1}`).all(projectId, targetId) as { payload: string }[];
         if (rows.length > LIMIT) throw new StorageError('conflict', 'WorkStartupRecovery.backlog', 'recovery_history_limit');
-        return rows.map(row => JSON.parse(row.payload) as WorkStartupRecoveryEvidence);
+        return rows.map(row => JSON.parse(row.payload) as WorkStartupRecoveryEvidence)
+          .filter(source => !supersededStoppedHistory(source));
       };
       return db.inTransaction ? read() : transactSqliteConsistentRead(session, 'WorkStartupRecovery.backlog', read);
     },

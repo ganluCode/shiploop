@@ -15,6 +15,7 @@ export interface ExecutionResumeFactsRequest {
 }
 
 export interface ExecutionResumeWorkspaceFacts {
+  readonly uncreatedProof?: string;
   readonly workspaceId: string;
   readonly revision: number;
   readonly status: string;

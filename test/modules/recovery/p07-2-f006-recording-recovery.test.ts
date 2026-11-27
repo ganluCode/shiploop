@@ -16,6 +16,16 @@ const verifier = {
   async readVerifiedContent() { return { content: Buffer.from('{"event":"complete"}') }; },
 };
 
+it('verifies a stopped session beyond 256 events without truncating its watermark', async () => {
+  const messages = Array.from({ length: 494 }, (_, index) => ({ ...RECORDING_MESSAGE,
+    id: `message-${index}`, sequence: index + 1, eventId: `event-${index}`, messageKey: `message-${index}` }));
+  const result = await inspectWorkRecordingRecovery({ identity, sessionStatus: 'stopped', sessionWatermark: 494,
+    sessionGaps: [], messages, manifests: [{ ...RECORDING_MANIFEST, manifestRef: RECORDING_ARTIFACT,
+      watermark: 494, finalSequence: 494, sequenceReconciliation: 'match', coverage: 'complete',
+      missingReasons: [], unknownEventCount: 0, finalized: true }], artifacts: [artifact] }, verifier);
+  expect(result).toMatchObject({ status: 'verified_prefix', verifiedThrough: 494, gaps: [] });
+});
+
 it('[case:verified-prefix-is-metadata-only] verifies the durable prefix without granting Runtime continuation', async () => {
   const result = await inspectWorkRecordingRecovery({ identity, sessionStatus: 'stopped', sessionWatermark: 1, sessionGaps: [],
     messages: [RECORDING_MESSAGE], manifests: [{ ...RECORDING_MANIFEST, manifestRef: RECORDING_ARTIFACT, watermark: 1, finalSequence: 1, sequenceReconciliation: 'match',

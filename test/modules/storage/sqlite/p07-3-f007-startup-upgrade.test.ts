@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, existsSync, writeFileSync, mkdirSync } from 
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { assertUpgradeProcessesStopped, openUpgradedSqliteStorage, upgradeBackupFileLimit } from '../../../../packages/core/src/adapters/sqlite/startup-upgrade.ts';
+import { assertUpgradeProcessesStopped, openUpgradedSqliteStorage, upgradeBackupFileLimit, requiresUpgradeArtifactBackup } from '../../../../packages/core/src/adapters/sqlite/startup-upgrade.ts';
 import { openSqliteStorageSession } from '../../../../packages/core/src/adapters/sqlite/session.ts';
 import { migrateSqliteStorage } from '../../../../packages/core/src/adapters/sqlite/migrator.ts';
 import { SQLITE_MIGRATIONS } from '../../../../packages/core/src/adapters/sqlite/migrations.ts';
@@ -22,6 +22,35 @@ it('sizes upgrade backup creation and verification for retained artifacts with d
   expect(upgradeBackupFileLimit(27_057)).toBe(27_059);
   for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER]) {
     expect(() => upgradeBackupFileLimit(invalid)).toThrow();
+  }
+});
+
+it('uses the verified SQLite rollback snapshot for an additive index without copying artifact bodies', async () => {
+  const index = { version: 1, checksum: '', sql: 'CREATE INDEX locator_idx ON artifacts(project_id, storage_locator);' };
+  expect(requiresUpgradeArtifactBackup([index])).toBe(false);
+  for (const sql of ['DROP TABLE artifacts;', index.sql + ' DELETE FROM artifacts;', 'CREATE UNIQUE INDEX x ON artifacts(id);']) {
+    expect(requiresUpgradeArtifactBackup([{ ...index, sql }])).toBe(true);
+  }
+  expect(requiresUpgradeArtifactBackup([{ ...index, foreignKeysOff: true }])).toBe(true);
+  for (const [from, to, object] of [
+    [81, 82, 'artifacts_project_locator_index'],
+    [82, 83, 'runs_budget_amendment_guard'],
+    [83, 84, 'runs_active_clock_update'],
+    [84, 85, 'runs_budget_amendment_guard'],
+  ] as const) {
+    await fixture(async root => {
+      const path = join(root, 'core.sqlite');
+      const old = openSqliteStorageSession({ path });
+      try { await migrateSqliteStorage(old, { migrations: SQLITE_MIGRATIONS.slice(0, from) }); }
+      finally { old.close(); }
+      const upgraded = await openUpgradedSqliteStorage({ path, dataRoot: root, stopProbe: absent,
+        migrations: SQLITE_MIGRATIONS.slice(0, to) });
+      try {
+        expect(existsSync(join(root, 'backups'))).toBe(false);
+        expect(readdirSync(root).some(name => name.startsWith(`state-backup-v${from}-to-v${to}-`))).toBe(true);
+        expect(upgraded.database.prepare('SELECT name FROM sqlite_master WHERE name=?').get(object)).toEqual({ name: object });
+      } finally { upgraded.close(); }
+    });
   }
 });
 
@@ -104,7 +133,7 @@ describe('F-007 upgrade rollback and stop uncertainty', () => {
       expect(verification.manifest?.database.schemaVersion).toBe(54);
       const reopened = await openUpgradedSqliteStorage({ path: join(root, 'core.sqlite'), dataRoot: root });
       reopened.close();
-      expect(readdirSync(join(root, 'backups')).filter(name => existsSync(join(root, 'backups', name, 'manifest.json')))).toHaveLength(2);
+      expect(readdirSync(join(root, 'backups')).filter(name => existsSync(join(root, 'backups', name, 'manifest.json')))).toHaveLength(1);
     });
   });
 
@@ -191,7 +220,9 @@ describe('F-007 upgrade rollback and stop uncertainty', () => {
       await assertUpgradeProcessesStopped(db, { probe: absent });
       expect(db.prepare('SELECT status FROM verification_batches').get()).toEqual({ status: 'passed' });
       const insert = db.prepare('INSERT INTO verification_processes (batch_id, check_key, process_identity) VALUES (?, ?, ?)');
-      db.transaction(() => { for (let index = 0; index < 256; index++) insert.run('batch-old', `check-${index}`, JSON.stringify(verifier)); })();
+      db.transaction(() => { for (let index = 0; index < 414; index++) insert.run('batch-old', `check-${index}`, JSON.stringify(verifier)); })();
+      await assertUpgradeProcessesStopped(db, { probe: absent });
+      db.transaction(() => { for (let index = 414; index < 2048; index++) insert.run('batch-old', `check-${index}`, JSON.stringify(verifier)); })();
       await expect(assertUpgradeProcessesStopped(db, { probe: absent })).rejects.toMatchObject({ details: { reason: 'process_census_incomplete' } });
     } finally { f.close(); }
   });
@@ -230,6 +261,68 @@ describe('F-007 upgrade rollback and stop uncertainty', () => {
         expect(observations).toBe(1);
         expect(db.prepare('SELECT * FROM baseline_occupancy').all()).toEqual(before);
       } finally { db.close(); }
+    });
+  });
+
+  it('accepts a reused PID only when its start time and group differ and the original group is empty', async () => {
+    await fixture(async root => {
+      const db = new Database(join(root, 'core.sqlite'));
+      try {
+        baseline(db);
+        const before = db.prepare('SELECT * FROM baseline_occupancy').all();
+        const reused = { ...processIdentity, startTime: 'new-process-start', processGroupId: processIdentity.processGroupId + 1,
+          command: '/bin/zsh -i' };
+        await expect(assertUpgradeProcessesStopped(db, { probe: { ...absent, readSupervisorRow: async () => reused } }))
+          .resolves.toBeUndefined();
+        await expect(assertUpgradeProcessesStopped(db, { probe: { ...absent, readSupervisorRow: async () => reused,
+          listGroupMembers: async () => [999] } })).rejects.toMatchObject({ details: { reason: 'process_group_active' } });
+        expect(db.prepare('SELECT * FROM baseline_occupancy').all()).toEqual(before);
+      } finally { db.close(); }
+    });
+  });
+
+  it('accepts a provably recycled group leader without treating its unrelated group as an old writer', async () => {
+    await fixture(async root => {
+      const db = new Database(join(root, 'core.sqlite'));
+      try {
+        const old = { ...processIdentity, startTime: 'Sat Nov 14 10:29:18 2026' };
+        baseline(db, old);
+        const before = db.prepare('SELECT * FROM baseline_occupancy').all();
+        const current = { ...old, startTime: 'Wed Nov 18 01:38:50 2026', command: '/bin/zsh' };
+        const probe = { ...absent, readSupervisorRow: async () => current,
+          listGroupMembers: async () => [old.pid, old.pid + 1] };
+        await expect(assertUpgradeProcessesStopped(db, { probe })).resolves.toBeUndefined();
+        await expect(assertUpgradeProcessesStopped(db, { probe: { ...probe,
+          readSupervisorRow: async () => ({ ...current, startTime: old.startTime }) } }))
+          .rejects.toMatchObject({ details: { reason: 'process_group_active' } });
+        expect(db.prepare('SELECT * FROM baseline_occupancy').all()).toEqual(before);
+      } finally { db.close(); }
+    });
+  });
+
+  it.each([false, true])('reuses an upgrade backup only if current SQLite matches; source changed=%s', async changed => {
+    await fixture(async root => {
+      const db = new Database(join(root, 'core.sqlite'));
+      try { baseline(db); } finally { db.close(); }
+      let reads = 0;
+      const interrupted = { ...absent, readSupervisorRow: async () => ++reads === 1 ? null
+        : { ...processIdentity, command: `node ${processIdentity.launchId}` } };
+      await expect(openUpgradedSqliteStorage({ path: join(root, 'core.sqlite'), dataRoot: root, stopProbe: interrupted }))
+        .rejects.toMatchObject({ step: 'backup', cause: { details: { reason: 'process_group_active' } } });
+      const packages = () => readdirSync(join(root, 'backups')).filter(name => name.startsWith('upgrade-v54-'));
+      const before = packages();
+      expect(before).toHaveLength(1);
+      if (changed) {
+        const writer = new Database(join(root, 'core.sqlite'));
+        try { writer.prepare("UPDATE projects SET display_name='changed' WHERE id='project-a'").run(); }
+        finally { writer.close(); }
+      }
+      const upgraded = await openUpgradedSqliteStorage({ path: join(root, 'core.sqlite'), dataRoot: root, stopProbe: absent });
+      try {
+        if (changed) expect(packages()).toHaveLength(2);
+        else expect(packages()).toEqual(before);
+        expect(upgraded.database.prepare('SELECT max(version) AS version FROM schema_migrations').get()).toEqual({ version: SQLITE_MIGRATIONS.length });
+      } finally { upgraded.close(); }
     });
   });
 });

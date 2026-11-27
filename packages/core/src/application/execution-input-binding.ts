@@ -127,7 +127,8 @@ export interface ExecutionInputBindingDeps {
   /** 工作区占用只读（租约归属核验）。 */
   readonly resources: WorkResourceAccess;
   /** 工作区令牌准入与 realpath 复核（P03-5 权威端口）。 */
-  readonly workspaceAuthority: WorkWorkspaceAuthority;
+  readonly workspaceAuthority: WorkWorkspaceAuthority &
+    Pick<import('../ports/workspace-preparation.js').PreparationWorkspaceAuthority, 'verifyPlanning'>;
   /** 可信装配的 cwd 获准根白名单：rootId → 规范授权根（与 authority 同一根集）。 */
   readonly workspaceRoots: Readonly<Record<string, string>>;
   /** 证据制品发布（按 Attempt 关联；成功与拒绝都保留）。 */
@@ -390,7 +391,10 @@ export function createExecutionInputBindingService(
       return reject('workspace', 'workspace_untrusted', '工作区占用未归属当前 Attempt（或已被隔离/过期）');
     }
     try {
-      const fresh = await deps.workspaceAuthority.verify(workspace.binding, workspace.canonicalPath);
+      const authority = deps.workspaceAuthority;
+      const fresh = await (isPlanningAttemptSnapshot(attempt.inputSnapshot)
+        ? authority.verifyPlanning?.(workspace.binding, workspace.canonicalPath) ?? authority.verify(workspace.binding, workspace.canonicalPath)
+        : authority.verify(workspace.binding, workspace.canonicalPath));
       if (fresh.resourceKey !== workspace.resourceKey) {
         return reject('workspace', 'workspace_untrusted', '工作区 realpath 复核身份漂移（目录替换）');
       }
@@ -807,6 +811,11 @@ export function createExecutionInputBindingService(
       return reject('input', 'input_corrupt', '快照缺少实际策略副本');
     }
     const configRecord = executionConfig as Record<string, unknown>;
+    const selectedSnapshotStrategy = 'selectedStrategy' in snapshot ? snapshot.selectedStrategy : undefined;
+    if (selectedSnapshotStrategy !== undefined && ['runtime','provider','model','credentialRef','endpointRef'].some(key =>
+      (selectedSnapshotStrategy as unknown as Record<string, unknown>)[key] !== configRecord[key])) {
+      return reject('input', 'strategy_mismatch', '实际模型身份与快照正文不一致');
+    }
     const fallbackStrategy = snapshot.runtimeFallback?.strategy;
     const fallbackStrategyMatches = fallbackStrategy !== undefined
       && fallbackStrategy.runtime === validated.strategy.runtime

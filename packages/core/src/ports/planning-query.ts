@@ -522,6 +522,8 @@ export interface PublicPlanningCandidateBody {
     readonly dependencyEdgeCount: number;
   };
   readonly taskVerification: readonly {
+    readonly intent?: import('./planning-candidates.js').PlanningVerificationIntent;
+    readonly bindingStatus?: 'registration_required' | 'review_required' | 'available' | 'policy_changed';
     readonly taskId: string;
     readonly checkRefs: readonly string[];
     readonly moduleRefs: readonly string[];

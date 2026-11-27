@@ -1,0 +1,43 @@
+/** Operational diagnostics only; never execution authority or evidence. */
+import type { NotificationHealth } from './notification-health.js';
+export interface DebugScope {
+  readonly projectId?: string; readonly batchId?: string; readonly runId?: string;
+  readonly featureId?: string; readonly taskId?: string; readonly attemptId?: string;
+  readonly sessionId?: string; readonly operationId?: string; readonly commandId?: string;
+  readonly featureCode?: string; readonly taskCode?: string;
+}
+export interface DebugConfiguration { readonly enabled: boolean; readonly projectId?: string }
+export interface DebugRecord extends DebugScope {
+  readonly schemaVersion: 1; readonly time: string; readonly event: string;
+  readonly phase: string; readonly hostInstanceId: string; readonly sourceRevision: string;
+  readonly sequence: number; readonly spanId?: string; readonly parentSpanId?: string;
+  readonly durationMs?: number; readonly facts?: Readonly<Record<string, unknown>>;
+  readonly error?: Readonly<Record<string, unknown>>;
+}
+export interface DebugReadRequest {
+  readonly batchId?: string; readonly runId?: string; readonly after?: number; readonly limit?: number;
+}
+export interface DebugPage {
+  readonly records: readonly DebugRecord[]; readonly cursor: number;
+  readonly truncated: boolean; readonly oldestSequence: number | null;
+}
+export interface DebugStatus extends DebugConfiguration {
+  readonly notifications?: NotificationHealth;
+  readonly queued: number; readonly dropped: number; readonly writeFailures: number;
+  readonly lastError: string | null; readonly maxFileBytes: number; readonly maxFiles: number;
+  readonly maxTotalBytes: number; readonly retentionDays: number;
+  readonly active: readonly (DebugScope & { event: string; spanId: string; elapsedMs: number })[];
+}
+export interface DebugSink {
+  enabled(scope: DebugScope): boolean;
+  emit(scope: DebugScope, record: Omit<DebugRecord, keyof DebugScope | 'schemaVersion' | 'time' | 'sequence' | 'hostInstanceId' | 'sourceRevision'>): void;
+}
+export interface ExecutionDebug {
+  run<T>(scope: DebugScope, work: () => T): T;
+  instrument<T extends object>(stage: string, service: T): T;
+  configure(value: DebugConfiguration): Promise<DebugStatus>;
+  status(): DebugStatus;
+  read(request: DebugReadRequest): Promise<DebugPage>;
+  flush(): Promise<void>;
+  close(): Promise<void>;
+}

@@ -7,6 +7,7 @@
  * 不启动 Runtime，也不读取供应商原生库。
  */
 import { createHash } from 'node:crypto';
+import { readUncreatedWorkspaceProof } from './uncreated-workspace.js';
 import type {
   ExecutionResumeFacts,
   ExecutionResumeFactsReader,
@@ -64,6 +65,14 @@ export function createSqliteExecutionResumeFactsReader(
             delete value.delivery_status;
             delete value.updated_at;
           }
+          if (table === 'feature_resource_leases') for (const value of values) {
+            // Renewal changes liveness, not the granted owner/resource scope.
+            // Expiry and all ownership/state changes must still invalidate it.
+            value.lease_valid = Number(value.lease_until) > now();
+            delete value.lease_until;
+            delete value.updated_at;
+            delete value.revision;
+          }
           if (values.length > 1000) throw new StorageError('conflict', OPERATION, 'finalization_authority_limit');
           return [table, values];
         });
@@ -118,7 +127,9 @@ export function createSqliteExecutionResumeFactsReader(
           code_digest, run_id, attempt_id
           FROM managed_workspaces WHERE project_id = ? AND feature_id = ?`)
           .get(request.projectId, featureId);
+        const uncreatedProof = managed && readUncreatedWorkspaceProof(session, request.projectId, managed.id);
         const workspace: ExecutionResumeWorkspaceFacts | null = managed === undefined ? null : {
+          ...(uncreatedProof ? { uncreatedProof } : {}),
           workspaceId: managed.id,
           revision: managed.revision,
           status: managed.status,

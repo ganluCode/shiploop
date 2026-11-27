@@ -59,19 +59,24 @@ export interface ExecutionBudgetWire {
   /** Local expectation only; stripped before the Host budget request. */
   readonly concurrency?: { readonly maxConcurrentWorks: number };
   readonly batch: {
-    readonly maxRuns: number;
-    readonly maxTotalAttempts: number;
-    readonly maxRuntimeStarts: number;
-    readonly maxNoProgressRuns: number;
-    readonly deadlineUtcMs: number;
+    readonly maxRuns: number | null;
+    readonly maxTotalAttempts: number | null;
+    readonly maxRuntimeStarts: number | null;
+    readonly maxNoProgressRuns: number | null;
+    readonly deadlineUtcMs: number | null;
     readonly maxTokenTotal?: number;
     readonly maxCostTotal?: number;
   };
   readonly run: {
-    readonly maxAttemptsPerRun: number;
-    readonly runTimeLimitMs: number;
+    readonly maxAttemptsPerRun: number | null;
+    readonly runTimeLimitMs: number | null;
   };
 }
+
+export const DEFAULT_EXECUTION_BUDGET: ExecutionBudgetWire = {
+  batch: { maxRuns: null, maxTotalAttempts: null, maxRuntimeStarts: null, maxNoProgressRuns: null, deadlineUtcMs: null },
+  run: { maxAttemptsPerRun: null, runTimeLimitMs: null },
+};
 
 /**
  * 数值范围镜像 core ports/execution-budget 契约值（Host 公共面未导出常量，
@@ -214,21 +219,21 @@ export function parseExecutionBudgetDocument(
     }
   }
 
-  const maxRuns = readInteger(batch, 'maxRuns', context, 'batch.maxRuns', BATCH_MAX_RUNS_RANGE);
-  const maxTotalAttempts = readInteger(
+  const maxRuns = batch.maxRuns === null ? null : readInteger(batch, 'maxRuns', context, 'batch.maxRuns', BATCH_MAX_RUNS_RANGE);
+  const maxTotalAttempts = batch.maxTotalAttempts === null ? null : readInteger(
     batch, 'maxTotalAttempts', context, 'batch.maxTotalAttempts', BATCH_MAX_TOTAL_ATTEMPTS_RANGE,
   );
-  const maxRuntimeStarts = readInteger(
+  const maxRuntimeStarts = batch.maxRuntimeStarts === null ? null : readInteger(
     batch, 'maxRuntimeStarts', context, 'batch.maxRuntimeStarts', BATCH_MAX_RUNTIME_STARTS_RANGE,
   );
-  const maxNoProgressRuns = readInteger(
+  const maxNoProgressRuns = batch.maxNoProgressRuns === null ? null : readInteger(
     batch, 'maxNoProgressRuns', context, 'batch.maxNoProgressRuns', BATCH_MAX_NO_PROGRESS_RUNS_RANGE,
   );
-  const deadlineUtcMs = readDeadlineUtcMs(batch, context, 'batch.deadlineUtcMs');
-  const maxAttemptsPerRun = readInteger(
+  const deadlineUtcMs = batch.deadlineUtcMs === null ? null : readDeadlineUtcMs(batch, context, 'batch.deadlineUtcMs');
+  const maxAttemptsPerRun = run.maxAttemptsPerRun === null ? null : readInteger(
     run, 'maxAttemptsPerRun', context, 'run.maxAttemptsPerRun', RUN_MAX_ATTEMPTS_RANGE,
   );
-  const runTimeLimitMs = readInteger(
+  const runTimeLimitMs = run.runTimeLimitMs === null ? null : readInteger(
     run, 'runTimeLimitMs', context, 'run.runTimeLimitMs', RUN_TIME_LIMIT_MS_RANGE,
   );
 
@@ -413,7 +418,7 @@ export function formatExecutionPreviewView(view: ExecutionPreviewView): string {
       ? scopeRecord.memberFeatureIds!.filter((id) => !scopeRecord.requestedFeatureIds!.includes(id)).join(',') || 'none'
       : 'none';
     const concurrency = summary?.concurrency?.maxConcurrentWorks ?? 'unknown';
-    const deadline = summary?.budget.batch.deadlineUtcMs ?? 'unknown';
+    const deadline = summary?.budget.batch.deadlineUtcMs ?? 'off';
     return [
       `shiploop execution preview: status=${view.status} ${scope}`,
       `  dependencies=${dependencies} baseline=${baselines} concurrency=${String(concurrency)} deadline=${String(deadline)}`,
@@ -434,7 +439,7 @@ export function formatExecutionPreviewView(view: ExecutionPreviewView): string {
     .join(',');
   const details = view.blocked.map(reason => {
     if (!isPlainRecord(reason)) return '  unknown';
-    return '  ' + ['stage', 'reason', 'detail', 'featureId', 'taskId'].flatMap(key =>
+    return '  ' + ['stage', 'reason', 'detail', 'featureId', 'taskId', 'inputPath'].flatMap(key =>
       typeof reason[key] === 'string' ? [`${key}=${reason[key]}`] : []).join(' ');
   });
   return (
@@ -559,7 +564,9 @@ export function formatExecutionBudgetView(view: ExecutionBudgetView): string {
   const { budget, revisions } = view;
   const dimensions = Object.entries(budget.batch.dimensions)
     .map(([key, dimension]) =>
-      dimension.exhausted === null
+      dimension.limit === null || dimension.limit === Infinity
+        ? `${key}=off`
+        : dimension.exhausted === null
         ? `${key}=unknown`
         : `${key}=${String(dimension.remaining)}/${String(dimension.limit)}`,
     )

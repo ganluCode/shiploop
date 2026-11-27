@@ -37,7 +37,7 @@
 |---|---|---|
 | Batch | `maxRuns`、`maxTotalAttempts`、`maxRuntimeStarts`、`maxNoProgressRuns`、`deadlineUtcMs`（绝对 UTC epoch 毫秒） | 用户显式授权批次；必需、有限；不得用空 JSON 表示无限预算 |
 | Batch（可选资源） | `maxTokenTotal`、`maxCostTotal` | 可选总额上限；用量未知时保留未知 |
-| Run | `maxAttemptsPerRun`、`runTimeLimitMs` | 新 Run 重置，仍受父 Batch 累计上限 |
+| Run | `maxAttemptsPerRun`、`runTimeLimitMs` | 每个 Run 独立累计实际运行时间。暂停、排队、重启恢复期间不消耗 `runTimeLimitMs`，仍受父 Batch 累计上限 |
 | Task | `maxCodeAttempts`（含首次） | 不因换 Run 清空；显式调整走 Task 策略 CAS 通道（F-009） |
 
 预算快照（budget_snapshot）自带 `schemaVersion=1`（`BUDGET_SNAPSHOT_SCHEMA_VERSION`）：
@@ -62,8 +62,11 @@
 `maxRuns` 1..1 000；`maxTotalAttempts` 1..100 000；`maxRuntimeStarts` 1..100 000；
 `maxNoProgressRuns` 1..1 000；`deadlineUtcMs` 正安全整数；`maxAttemptsPerRun` 1..100；
 `runTimeLimitMs` 1 000..604 800 000（1 秒..7 天）；`maxCodeAttempts` 1..100；
+
 `maxAttemptsPerTask` 1..100（与 settings 契约同源）；`maxTokenTotal` 正安全整数；
 `maxCostTotal` 有限正数（无上限，单位由调用方约定）。
+
+Run 的时间上限按活动运行段累计。暂停、排队或重启恢复期间冻结用时，恢复后继续扣减剩余额度。首次启动时间保留用于审计。
 
 ## 5. maxCodeAttempts 兼容规则（acceptance 3）
 

@@ -6,7 +6,6 @@ import { computeExecutionWorkKey } from '../ports/execution-start.js';
 import { DEFAULT_TASK_MAX_CODE_ATTEMPTS, evaluateRunBudgetReservation, evaluateBatchBudgetReservation } from '../ports/execution-budget.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
 import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
-import { computeExecutionStrategyCopyDigest } from '../ports/execution-input-prepare.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
 import { validateTaskExecutionConfig } from './task-strategy-selection.js';
 
@@ -108,10 +107,9 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
       }; }),
     });
     if (currentPlan.planDigest !== feature.planDigest || feature.planDigest !== approval.planDigest) throw new Error('plan_snapshot_mismatch');
-    const currentStrategies = scope.map(id => ({ taskId: id,
-      digest: computeExecutionStrategyCopyDigest(byId.get(id)!) }));
-    if (!equal([...configTasks].sort((a, b) => String(a.taskId) < String(b.taskId) ? -1 : 1),
-      currentStrategies.sort((a, b) => a.taskId < b.taskId ? -1 : 1))) throw new Error('strategy_snapshot_mismatch');
+    // Batch records the initial strategy for audit. Each claim freezes the
+    // selected strategy; later configuration changes do not invalidate the DAG.
+    for (const id of scope) validateTaskExecutionConfig(byId.get(id)!.executionConfig,'TaskDag.evaluate');
     if (run.workKey !== computeExecutionWorkKey({ featureId: feature.id, purpose: run.purpose,
       planDigest: String(approval.planDigest), inputs: view.inputs.map(ref => ({ ...ref, sizeBytes: 0 })) })) {
       throw new Error('work_key_mismatch');
@@ -149,16 +147,24 @@ export function evaluateTaskDag(view: TaskDagView, nowMs: number): TaskDagResult
       const taskConfig = configTasks.find(t => t.taskId === id)!;
       const permissions = (object(batch.configSnapshot).permissions as unknown[]).map(object).find(p => p.taskId === id)!;
       const requiredIds = new Set([...feature.sourceRefs, ...task.requirementsRefs].map(ref => ref.artifactId));
-      return attempt.status === 'succeeded' && ['verification', 'commit', 'cleanup'].includes(attempt.executionStage) && attempt.exitCode === 0
+      const requiredInputs = [
+        ...view.inputs.filter(ref => requiredIds.has(ref.artifactId)),
+        ...(snapshot.rework?.failureEvidenceRefs ?? []).map(ref => ({
+          artifactId: ref.artifactId, version: ref.version, contentHash: ref.contentHash,
+        })),
+      ];
+      return (attempt.status === 'succeeded' || fact.recoveredAttemptIds?.includes(attempt.id) === true)
+        && ['verification', 'commit', 'cleanup'].includes(attempt.executionStage) && attempt.exitCode === 0
         && attempt.endedAtUtcMs !== null && attempt.codeRef !== null && attempt.executionVersion === fact.executionVersion
         && attempt.projectId === run.projectId && attempt.featureId === feature.id && attempt.taskId === id
         // P05-1 / F-005：planning 快照无业务计划批准身份，不作为编码交付证据。
         && !isPlanningAttemptSnapshot(snapshot)
         && snapshot.approval.planDigest === approval.planDigest && snapshot.approval.checkPolicyDigest === checkPolicyDigest
         && snapshot.approval.decisionId === approval.decisionId
-        && snapshot.digests.strategyCopyDigest === taskConfig.digest && snapshot.digests.permissionsDigest === permissions.digest
+        && (snapshot.strategyBinding === 'task_start' || snapshot.digests.strategyCopyDigest === taskConfig.digest)
+        && snapshot.digests.permissionsDigest === permissions.digest
         && equal(snapshot.requiredInputs.map(ref => ({ artifactId: ref.artifactId, version: ref.version, contentHash: ref.contentHash }))
-          .sort((a, b) => a.artifactId < b.artifactId ? -1 : 1), view.inputs.filter(ref => requiredIds.has(ref.artifactId)).sort((a, b) => a.artifactId < b.artifactId ? -1 : 1));
+          .sort((a, b) => a.artifactId < b.artifactId ? -1 : 1), requiredInputs.sort((a, b) => a.artifactId < b.artifactId ? -1 : 1));
     });
   }));
   const reasons = new Map<string, TaskDagReason>();

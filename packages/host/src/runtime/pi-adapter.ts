@@ -6,6 +6,7 @@
  * 路径、不发现全局插件，也不把凭据传入 prompt、argv 或事件正文。
  */
 import { createPiMcpScope } from './pi-mcp-session.js';
+import { addPiRequestUsage } from './pi-usage-total.js';
 import type { PiMcpAssembly } from './pi-mcp-session.js';
 import type { RuntimeRecoveryRecording, RuntimeEventPayload } from 'shiploop-core';
 import { createHash } from 'node:crypto';
@@ -868,7 +869,8 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
         } else if (accepted && !eventBufferOverflow) {
           acceptedSequence = emitted.sequence;
           if (kind === 'usage') {
-            lastUsage = (payload as Extract<RuntimeEvent['payload'], { readonly kind: 'usage' }>).usage;
+            const usage = (payload as Extract<RuntimeEvent['payload'], { readonly kind: 'usage' }>).usage;
+            lastUsage = nativeSdkMessageUsage ? addPiRequestUsage(lastUsage, usage) : usage;
           }
         }
         return emitted;

@@ -27,6 +27,7 @@
  * import 本模块无副作用：不发起网络、不读文件系统/argv/env。
  */
 import { createHash, randomUUID } from 'node:crypto';
+import { validateBatchReverification, type BatchReverification } from 'shiploop-core/protocol';
 import type { ProjectResourceSourceInput, ProjectResourceSourceResult } from 'shiploop-core/protocol';
 import type { ProjectProfileQueryResult, ProjectProfileMatchQueryResult, KnowledgeSearchInput, KnowledgeReadInput, MemorySearchInput, KnowledgeSearchResultSet, KnowledgeReadResult, MemorySearchResultSet } from 'shiploop-core/protocol';
 import type { ProjectResourceConfiguration, ProjectResourceCandidateDiscoveryResult, ProjectResourceCandidatePreview, BrownfieldMovePreview } from 'shiploop-core/protocol';
@@ -47,6 +48,7 @@ import {
   isValidResultRef,
   validateCommandEnvelope,
   WORK_ACCEPTED_SCHEMA_VERSION,
+  COMMAND_MAX_LIFESPAN_MS,
   WIRE_MESSAGE_SCHEMA_VERSION,
 } from 'shiploop-core/protocol';
 import type {
@@ -151,6 +153,9 @@ import {
   INTEGRATION_PLANS_ROUTE_PREFIX,
   HostProtocolError,
   MAX_APP_BODY_BYTES,
+  MAX_SETTINGS_BODY_BYTES,
+  applicationCommandResponseLimit,
+  MAX_EXECUTION_PREVIEW_RESPONSE_BYTES,
   MAX_ARTIFACT_CONTENT_BYTES,
   MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES,
   PHASES_ROUTE,
@@ -274,8 +279,9 @@ export interface SubmitProjectDeleteConfirmInput {
   readonly issuedAt?: string;
 }
 
-/** P07-3 / F-015：保留清理显式执行命令输入（政策来自全局当前配置；payload 恒空）。 */
+/** Explicit cleanup using the current global policy. */
 export interface SubmitRetentionCleanupInput {
+  readonly previewDigest?: string;
   readonly commandId?: string;
   readonly issuedAt?: string;
 }
@@ -715,6 +721,7 @@ export interface ListPlanningContextsInput {
 export interface ReviseExecutionBudgetInput {
   readonly projectId: string;
   readonly batchId: string;
+  readonly runId?: string;
   readonly expectedRevision: number;
   readonly budget: unknown;
   readonly reason: string;
@@ -731,6 +738,7 @@ export interface ControlExecutionInput {
   readonly runId?: string;
   readonly batchId?: string;
   readonly expectedRevision: number;
+  readonly recoveryOnly?: true;
   readonly commandId?: string;
 }
 
@@ -868,6 +876,7 @@ export interface HostEventSubscription {
 
 /** Explicit human Batch delivery actions; authority is bound by Host. */
 export interface FinalizeBatchInput {
+  readonly reverification?: BatchReverification;
   readonly repairAuthorizationId?: string;
   readonly projectId: string;
   readonly phaseId: string;
@@ -1326,6 +1335,7 @@ export interface HostClientApplication {
    * ------------------------------------------------------------ */
   /** workspaces.list：项目内受管工作区键集分页（只读；不修改任何状态）。 */
   listWorkspaces(projectId: string, input?: ListWorkspacesInput): Promise<WorkspaceListResult>;
+  cleanupWorkspace(input:{projectId:string;featureId:string;workspaceId:string;expectedWorkspaceRevision:number;commandId?:string},options?:SubmitCommandOptions):Promise<CommandReceipt>;
   /** workspaces.get：工作区详情（准备 operation 与最新 operation 完整视图）。 */
   getWorkspace(projectId: string, featureId: string): Promise<WorkspaceDetailResult>;
   /** workspace.operations.list：工作区 operation 审计键集分页。 */
@@ -1511,6 +1521,8 @@ function freezeCommandEnvelope(input: SubmitCommandInput): FrozenEnvelope {
   wire.issuedAt = input.issuedAt ?? new Date().toISOString();
   if (input.expiresAt !== undefined) {
     wire.expiresAt = input.expiresAt;
+  } else if (input.operation === 'execution.resume') {
+    wire.expiresAt = new Date(Date.parse(wire.issuedAt as string) + COMMAND_MAX_LIFESPAN_MS).toISOString();
   }
   wire.payload = input.payload;
   try {
@@ -1804,8 +1816,8 @@ const EXECUTION_PREVIEW_INPUT_KEYS = ['projectId', 'phaseId', 'featureIds', 'bud
 const START_PLANNING_INPUT_KEYS = ['projectId', 'phaseId', 'featureId', 'requirementRefs', 'constraints', 'acceptance', 'strategy', 'budget', 'expectedRevision', 'commandId', 'managedDocuments'] as const;
 const DECIDE_PLANNING_CANDIDATE_INPUT_KEYS = ['projectId', 'candidateId', 'candidateDigest', 'decision', 'reason', 'expectedRevision', 'commandId'] as const;
 const LIST_PLANNING_CONTEXTS_INPUT_KEYS = ['featureId', 'limit', 'cursor'] as const;
-const EXECUTION_BUDGET_REVISE_INPUT_KEYS = ['projectId', 'batchId', 'expectedRevision', 'budget', 'reason', 'commandId'] as const;
-const CONTROL_EXECUTION_INPUT_KEYS = ['projectId', 'runId', 'batchId', 'expectedRevision', 'commandId'] as const;
+const EXECUTION_BUDGET_REVISE_INPUT_KEYS = ['projectId', 'batchId', 'runId', 'expectedRevision', 'budget', 'reason', 'commandId'] as const;
+const CONTROL_EXECUTION_INPUT_KEYS = ['projectId', 'runId', 'batchId', 'expectedRevision', 'recoveryOnly', 'commandId'] as const;
 const RETRY_FINAL_EXECUTION_INPUT_KEYS = ['projectId', 'featureId', 'historicalRunId', 'workKey', 'commandId'] as const;
 const BUDGET_REVISION_LIST_INPUT_KEYS = ['limit', 'cursor'] as const;
 
@@ -1872,7 +1884,8 @@ function controlExecutionPayload(
   readonly projectId: string;
   readonly expectedRevision: number;
   readonly commandId?: string;
-  readonly payload: { readonly runId: string | null; readonly batchId: string | null };
+  readonly recoveryOnly?: true;
+  readonly payload: { readonly runId: string | null; readonly batchId: string | null; readonly recoveryOnly?: true };
 } {
   const object = rejectUnknownInputKeys(operation, input, CONTROL_EXECUTION_INPUT_KEYS);
   const projectId = requireProjectId(operation, object.projectId as string);
@@ -1883,6 +1896,12 @@ function controlExecutionPayload(
     throw invalidInput(operation, 'invalid_control_target', 'runId' );
   }
   const commandIdInput = optionalCommandIdInput(operation, object.commandId);
+  if (object.recoveryOnly !== undefined && (operation !== 'commands.submit' || object.recoveryOnly !== true)) {
+    throw invalidInput(operation, 'invalid_recovery_only', 'recoveryOnly');
+  }
+  if (object.recoveryOnly === true && !hasRun) {
+    throw invalidInput(operation, 'invalid_recovery_target', 'runId');
+  }
   return {
     projectId,
     expectedRevision,
@@ -1890,6 +1909,7 @@ function controlExecutionPayload(
     payload: {
       runId: hasRun ? requireUuidInput(operation, object.runId, 'runId') : null,
       batchId: hasBatch ? requireUuidInput(operation, object.batchId, 'batchId') : null,
+      ...(object.recoveryOnly === true ? { recoveryOnly: true as const } : {}),
     },
   };
 }
@@ -2336,7 +2356,8 @@ export function createHostClientApplication(context: AppClientContext): HostClie
         : operation === 'execution.session.evidence.get' || operation === 'execution.recording.body.get' ? MAX_WORK_SESSION_EVIDENCE_RESPONSE_BYTES
         : operation === 'features.report.get' ? MAX_FEATURE_REPORT_RESPONSE_BYTES
         : operation === 'snapshot.get' || operation === 'execution.batch.delivery.get' || operation === 'execution.batch.control.get' ? MAX_PROJECT_OBSERVATION_RESPONSE_BYTES
-        : MAX_APP_BODY_BYTES,
+        : operation.startsWith('settings.') ? MAX_SETTINGS_BODY_BYTES
+        : operation === 'receipts.get' || operation === 'results.resolve' ? Math.max(MAX_EXECUTION_PREVIEW_RESPONSE_BYTES, MAX_SETTINGS_BODY_BYTES) : MAX_APP_BODY_BYTES,
     });
     if (response.statusCode !== 200) {
       throw mapErrorResponse(response.statusCode, response.json, operation);
@@ -2399,7 +2420,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
         token,
         connectTimeoutMs: context.connectMs,
         overallTimeoutMs: requestBudget(deadlineMs),
-        maxResponseBytes: MAX_APP_BODY_BYTES,
+        maxResponseBytes: applicationCommandResponseLimit(frozen.operation),
         ...(signal !== undefined ? { signal } : {}),
       });
       if (response.statusCode !== 200) {
@@ -2474,7 +2495,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
           body: frozen.wire,
           connectTimeoutMs: context.connectMs,
           overallTimeoutMs: requestBudget(deadlineMs),
-          maxResponseBytes: MAX_APP_BODY_BYTES,
+          maxResponseBytes: applicationCommandResponseLimit(frozen.operation),
           ...(signal !== undefined ? { signal } : {}),
         });
         return receiptFromSubmitResponse(response, frozen, digestExpectation);
@@ -3461,13 +3482,13 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       options?: SubmitCommandOptions,
     ): Promise<CommandReceipt> {
       const op = 'commands.submit';
-      const object = rejectUnknownInputKeys(op, input, ['commandId', 'issuedAt']);
+      const object = rejectUnknownInputKeys(op, input, ['commandId', 'issuedAt', 'previewDigest']);
       return submitCommand({
         ...(typeof object.commandId === 'string' ? { commandId: object.commandId } : {}),
         ...(typeof object.issuedAt === 'string' ? { issuedAt: object.issuedAt } : {}),
         operation: 'retention.cleanup.execute',
         scope: { kind: 'global' },
-        payload: {},
+        payload: object.previewDigest === undefined ? {} : { previewDigest: object.previewDigest },
       }, options);
     },
 
@@ -4307,7 +4328,8 @@ export function createHostClientApplication(context: AppClientContext): HostClie
           operation: 'execution.budget.revise',
           scope: { kind: 'project', projectId },
           expectedRevision,
-          payload: { batchId, budget, reason: object.reason },
+          payload: { batchId, budget, reason: object.reason,
+            ...(object.runId === undefined ? {} : { runId: requireStableIdInput('commands.submit', object.runId, 'runId') }) },
         },
         options,
       );
@@ -4774,13 +4796,14 @@ export function createHostClientApplication(context: AppClientContext): HostClie
 
     async finalizeBatch(input: FinalizeBatchInput, options?: SubmitCommandOptions): Promise<CommandReceipt> {
       const op = 'commands.submit';
-      const object = rejectUnknownInputKeys(op, input, ['projectId', 'phaseId', 'batchId', 'expectedRevision', 'commandId', 'repairAuthorizationId']);
+      const object = rejectUnknownInputKeys(op, input, ['projectId', 'phaseId', 'batchId', 'expectedRevision', 'commandId', 'repairAuthorizationId', 'reverification']);
       const projectId = requireProjectId(op, object.projectId as string);
       const phaseId = requireStableIdInput(op, object.phaseId, 'phaseId');
       const batchId = requireStableIdInput(op, object.batchId, 'batchId');
       const expectedRevision = requireExpectedRevisionInput(op, object.expectedRevision);
       const receipt = await submitCommand({ ...optionalCommandIdInput(op, object.commandId), operation: 'execution.batch.finalize',
         scope: { kind: 'project', projectId }, expectedRevision, payload: { phaseId, batchId,
+          ...(object.reverification === undefined ? {} : { reverification: validateBatchReverification(object.reverification) }),
           ...(object.repairAuthorizationId===undefined?{}:{repairAuthorizationId:requireStableIdInput(op,object.repairAuthorizationId,'repairAuthorizationId')}) } }, options);
       if (receipt.status === 'completed') {
         const result = validateBatchDeliveryCommandResult(receipt.result);
@@ -5333,6 +5356,26 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       input?: PlanListPageInput,
     ): Promise<GitOperationListResult> {
       return this.listGitOperations(projectId, parent, input);
+    },
+
+    async cleanupWorkspace(input,options){
+      const op='commands.submit';
+      const object=rejectUnknownInputKeys(op,input,['projectId','featureId','workspaceId','expectedWorkspaceRevision','commandId']);
+      const projectId=requireProjectId(op,object.projectId as string);
+      const featureId=requireStableIdInput(op,object.featureId,'featureId');
+      const workspaceId=requireStableIdInput(op,object.workspaceId,'workspaceId');
+      const expectedWorkspaceRevision=requireExpectedRevisionInput(op,object.expectedWorkspaceRevision);
+      // Cleanup keys bind the target/CAS, so reconnects do not depend on the original issuedAt.
+      const receipt=await submitCommand({...optionalCommandIdInput(op,object.commandId),operation:'workspace.cleanup',
+        scope:{kind:'project',projectId},payload:{featureId,workspaceId,expectedWorkspaceRevision}},options,'server_anchored');
+      if(receipt.status==='completed'){
+        const result=receipt.result;
+        if(!isPlainObject(result)||result.featureId!==featureId||result.workspaceId!==workspaceId
+          ||!['cleaned','already_cleaned','retained'].includes(String(result.status))||typeof result.reason!=='string'){
+          throw new HostProtocolError('response_malformed',op,'清理回执与请求不一致',{details:{reason:'scope_mismatch'}});
+        }
+      }
+      return receipt;
     },
 
     async previewWorkspaceDiscard(

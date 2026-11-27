@@ -77,3 +77,27 @@ it('checks only delivered predecessors during integration, never future successo
   expect(buildPredecessorCheckPlan(scoped, ['f1', 'f2']).selectedCheckKeys).toEqual(['unit-a', 'unit-b']);
   expect(buildPredecessorCheckPlan(scoped, ['missing']).status).not.toBe('ready');
 });
+
+it('isolates explicit Task bindings, freezes assignments in the approval digest, and uses their Feature union', () => {
+  const configured = {
+    checkDefinitions: [...policy.checkDefinitions, check('composition', 'module')],
+    fullFallback: policy.fullFallback,
+    featureChecksByFeature: { f2: ['unit-b'] },
+    phaseChecksByPhase: { p01: ['composition'] },
+    taskChecksByFeature: { f1: { t1: ['unit-a'] } },
+  };
+  const validated = validateConfirmedTaskVerificationPolicy(configured, { operation: 'test' });
+  expect(localTaskChecks(validated, 't1', 'f1').map(item => item.checkKey)).toEqual(['unit-a']);
+  expect(localTaskChecks(validated, 't2', 'f1')).toEqual([]);
+  expect(buildFeatureCloseoutPlan(validated, ['unit-a'], 'f1').selectedCheckKeys).toEqual(['unit-a']);
+  expect(buildPhaseIntegrationCheckPlan(validated, 'p01', ['f1']).selectedCheckKeys).toEqual(['unit-a', 'composition']);
+  const scope = { featureId: 'f1', taskIds: ['t1', 't2'] };
+  expect(computeFeatureCheckPolicyDigest(validated, scope)).not.toBe(computeFeatureCheckPolicyDigest({
+    ...validated, taskChecksByFeature: { f1: { t2: ['unit-a'] } },
+  }, scope));
+  for (const checkKey of ['unit-b', 'composition', 'all', 'unknown']) {
+    expect(() => validateConfirmedTaskVerificationPolicy({
+      ...configured, taskChecksByFeature: { f1: { t1: [checkKey] } },
+    }, { operation: 'test' })).toThrow();
+  }
+});

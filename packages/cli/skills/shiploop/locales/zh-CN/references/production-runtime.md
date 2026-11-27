@@ -19,6 +19,8 @@ Feature 所有 Task 通过才执行已声明的 Feature 检查。失败时开启
 
 auto_push 在 Task/Feature 检查与审批通过且本地 commit 成功后执行，精确 SHA 到分支、不 force。回执未知先查远端；远端地址漂移或认证失败保留本地提交并停止交付。不要为重试 push 而重跑已完成代码。Git 隔离环境不默认继承用户全局 credential helper。
 
+临时 DNS、连接中断、超时或远端 429/500/502/503/504 最多自动重试 3 次，依次等待 1、2、4 秒，仍受现有 Git 操作预算与授权约束。每次先核对远端 SHA，已推送则直接确认；鉴权、非快进拒绝、未知错误及停止未确认不自动重试。耗尽后保留本地提交与未知交付记录，通过正式 resume 恢复，不重跑已验收 Task。Debug 事件 `git.push.retry` 记录阶段、原因、重试次数和等待时间，不记录原始 stderr 或凭据。
+
 自动清理通过 `policies.workspaceCleanup.enabled: true` 显式开启，JSON/YAML 均支持。Feature 交付唤醒与 Host ready 后每 30 秒有界补扫共用正式非强制清理器；Host 停止时等待清理收尾。该政策独立于获批编码/提交政策摘要，不需要为清理重跑 Task。缺少确认的 Feature push、HEAD 漂移、未停止或未释放的写入者、同 worktree 占用、脏文件和受保护 ignored/目录内容均保留现场。`node_modules` 等 ignored 内容不会自动视为可丢弃。保留/清理原因记录为 `workspace.cleanup_evaluated` 事件并写入 Batch 流程日志；不 force、不删除分支，不把清理失败回写成 Feature 失败。
 
 飞书 notify 字段：run_started、task_started、task_completed、feature_completed、rate_limited、model_fallback、error_stopped、human_blocked。未指定的事件默认开启。启动只认 Session started，不把排队、命令 accepted 或预占当成模型启动；首个 Session 合并展示 Feature 与当前 Task 开始，其后按 Task/Attempt 通知。使用持久通知队列，失败不会回滚业务；网络结果未知可能重复消息，以 delivery ID 识别。普通成功 Run 不重复发送错误通知。
@@ -49,7 +51,7 @@ tail -F "$HOME/Library/Application Support/shiploop/logs/batches/<batchId>.log" 
 
 `heldLeases` 仅说明占用记录，`liveness=unprobed` 表示没有额外探测进程存活，不能把心跳当模型持续生成或任务验收成功。每文件 4 MiB，保留 `.1`、`.2` 两个轮转副本，故使用 `tail -F`。日志故障不改变业务状态；重启从持久扫描位置继续，崩溃末批可能重复，节点带 event sequence。日志首次启用只接续当前现场，不全量回扫历史会话。
 
-卡片与 Nezha 使用相同的宽屏分组布局和颜色：项目与任务、状态详情、Task 用量；成功绿色、失败红色、降级/人工确认橙色。Task 累计当前 Run 内该 Task 的各次尝试，显示难度、执行模型、会话耗时、普通输入＋输出 Token（不含缓存、单位 k）和连接故障次数。缺失值未知，部分数据标注已记录部分；不扫描 transcript 或把缺失指标当零。
+卡片与 Nezha 使用相同的宽屏分组布局和颜色：项目与任务、状态详情、Task 用量；成功绿色、失败红色、降级/人工确认橙色。Task 累计当前 Run 内该 Task 的各次尝试，显示难度、执行模型、会话耗时、输入＋输出 Token（含缓存读取和写入、单位 k）、缓存命中率和连接故障次数。缓存命中率＝累计缓存读取 Token ÷ 累计全部输入 Token（普通输入＋缓存读写），不计输出，不平均各次尝试的百分比。已包含在输入中的缓存不会重复计数。缺失值或零输入的命中率显示未知，部分数据标注已记录部分；历史通知缺少缓存字段时不会伪装为完整总量；不扫描 transcript 或把缺失指标当零。
 
 注意实际时限取所有层最小值。Core 未配置时 Work 为60秒、工具30秒，不会因为生产 Shell 默认600秒就自动延长。Host 默认每 Session 最多256请求；模型上下文和输出能力由 Pi Provider/Model 配置决定，不施加额外输入字节、输出 Token 或估算剩余上下文的限制。Batch 有获批截止时间/启动计数，Token/费用总预算可省略；显式修复总预算不足时拒绝新请求，不通过缩短模型输出凑预算。长度截断报告 model_output_truncated，不当连接中断重试或判成功。
 

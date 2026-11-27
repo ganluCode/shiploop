@@ -457,8 +457,21 @@ describe('F-011 Host 传输面：查询路由 + 命令路由 + 能力握手', ()
         ]),
       );
       expect(client.handshake.capabilities.application.commands).toEqual(
-        expect.arrayContaining(['workspace.discard', 'workspace.discard.preview']),
+        expect.arrayContaining(['workspace.discard', 'workspace.discard.preview','workspace.cleanup']),
       );
+      const current=await client.getWorkspace(v.projectId,v.featureId);
+      const request={projectId:v.projectId,featureId:v.featureId,workspaceId:current.workspace.id,
+        expectedWorkspaceRevision:current.workspace.revision,commandId:randomUUID()};
+      const cleaned=await client.cleanupWorkspace(request);
+      expect(cleaned).toMatchObject({status:'completed',result:{status:'retained',reason:'cleanup_disabled'}});
+      expect(await client.cleanupWorkspace(request)).toEqual({...cleaned,replayed:true});
+      expect(existsSync(v.worktreePath)).toBe(true);
+      const legacy=await loopbackRequest({port:host.port,method:'POST',path:'/v1/host/handshake',headers:auth,
+        body:{schemaVersion:6,protocolVersion:1,hostInstanceId:client.hostInstanceId,dataRootIdentity:client.dataRootIdentity}});
+      expect(legacy.statusCode).toBe(200);
+      const legacyBody=legacy.json() as {schemaVersion:number;capabilities:{application:{commands:string[]}}};
+      expect(legacyBody.schemaVersion).toBe(6);
+      expect(legacyBody.capabilities.application.commands).not.toContain('workspace.cleanup');
     } finally {
       client.close();
     }

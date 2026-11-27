@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveWorkflowLocale, type WorkflowLocale } from 'shiploop-host';
 
 const SKILL_ROOT = fileURLToPath(new URL('../skills/', import.meta.url));
-const SKILL_FILES = ['SKILL.md', 'references/project-init.md', 'references/providers.md', 'references/execution.md', 'references/diagnostics.md', 'references/cli.md', 'references/host.md', 'references/documentation.md', 'references/configuration-files.md', 'references/production-runtime.md', 'templates/feature-prd.md', 'templates/technical-design.md', 'templates/shiploop.yaml', 'templates/shiploop-context.json'] as const;
+const SKILL_FILES = ['SKILL.md', 'references/project-init.md', 'references/providers.md', 'references/execution.md', 'references/diagnostics.md', 'references/debug.md', 'references/cli.md', 'references/host.md', 'references/documentation.md', 'references/configuration-files.md', 'references/production-runtime.md', 'templates/feature-prd.md', 'templates/technical-design.md', 'templates/shiploop.yaml', 'templates/shiploop-context.json'] as const;
 const SKILL_BUNDLES = [
   { name: 'shiploop', files: SKILL_FILES },
   { name: 'shiploop-plan-feature', files: ['SKILL.md', 'feature-map.md'] },

@@ -8,10 +8,10 @@ type RecoveryArtifactVerifier = {
   readVerifiedContent?: (projectId: string, artifactId: string) => Promise<{ readonly content: Uint8Array }>;
 };
 
-/** Recovery reads are deliberately smaller than normal recording limits. */
-export const WORK_RECORDING_RECOVERY_MAX_MESSAGES = 256;
-export const WORK_RECORDING_RECOVERY_MAX_MANIFESTS = 64;
-export const WORK_RECORDING_RECOVERY_MAX_ARTIFACTS = 256;
+/** Recovery must cover a valid production recording, not just its first query page. */
+export const WORK_RECORDING_RECOVERY_MAX_MESSAGES = 100_000;
+export const WORK_RECORDING_RECOVERY_MAX_MANIFESTS = 100_000;
+export const WORK_RECORDING_RECOVERY_MAX_ARTIFACTS = 100_000;
 export const WORK_RECORDING_RECOVERY_MAX_READ_BYTES = 4 * 1024 * 1024;
 
 export interface WorkRecordingRecoveryIdentity {

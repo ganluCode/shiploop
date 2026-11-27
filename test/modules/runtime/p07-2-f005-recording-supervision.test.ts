@@ -64,6 +64,36 @@ async function fixture(mode: RecordingMode = 'required') {
 }
 
 describe('P07-2 F-005 整体期限与监督结算', () => {
+  it('Runtime 自行报告取消后，在现有期限内保存末尾事件', async () => {
+    const f = await fixture();
+    const controller = new AbortController();
+    const tail = gate<void>();
+    try {
+      const cancelled = validateRuntimeExecutionResult({ ...completed, terminal: 'cancelled',
+        reason: 'cancelled', lastEventSequence: 1 });
+      const handle = f.handle({ async *[Symbol.asyncIterator]() {
+        await tail.promise;
+        yield f.event(1);
+      } }, Promise.resolve(cancelled));
+      const runtime = { ...handle, async cancel() {
+        tail.resolve();
+        return handle.cancel();
+      } };
+      const recording = settle(f.recorder().record({ request: f.request, handle: runtime,
+        signal: controller.signal, eventIdentityPrefix: 'evt.f005.' }));
+      let persisted!: RuntimeSettlementInput;
+      const supervision = superviseExecution({ request: f.request, runtime: runtime as RuntimeSession,
+        controller, result: settle(Promise.resolve(cancelled)), stopped: settle(Promise.resolve(stopped)), recording,
+        settlement: { async settle(input) { persisted = input; return f.settlement.settle(input); } },
+        options: { stopWaitMs: 20, drainWaitMs: 1000, closeWaitMs: 100, retain: async () => {} },
+        quarantine: () => {}, evidenceRef: () => f.sessions.getWorkSession(f.projectId, f.request.sessionId).resultRef,
+        timeoutMs: 1000, timeoutReason: 'runtime_timeout', timeoutLayer: 'session', timeoutLimitMs: 1000 });
+      expect(await supervision.completion).toMatchObject({ persisted: true, stopConfirmed: true });
+      expect(persisted.control?.reason).toBe('runtime_cancelled');
+      expect(await recording).toMatchObject({ status: 'fulfilled', value: { status: 'complete', watermark: 1 } });
+    } finally { tail.resolve(); f.close(); }
+  });
+
   it('[case:shared-deadline-before-timer] 共享期限已到时 Recorder 抢先回执仍保留 Runtime 超时事实', async () => {
     const f = await fixture();
     let monotonic = 100;

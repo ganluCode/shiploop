@@ -170,7 +170,10 @@ export function createRuntimeSettlementService(deps: RuntimeSettlementDeps): Run
           provider: token(attempt.inputSnapshot.runtimeFallback.strategy.provider),
           model: token(attempt.inputSnapshot.runtimeFallback.strategy.model),
           source: token(attempt.inputSnapshot.runtimeFallback.strategySource),
-        } : null },
+        } : {
+          runtime: token(request.strategy.runtime), provider: token(request.strategy.provider),
+          model: token(request.strategy.model), source: 'execution_request',
+        } },
       recording: { ...(recordingMode === 'best_effort' ? { mode: recordingMode } : {}),
         complete: runtime.recording.complete, manifestRef, failure: recordingFailure,
         cleanupStatus: recordingError instanceof WorkEvidenceRecordingError ? recordingError.cleanupStatus : 'confirmed',

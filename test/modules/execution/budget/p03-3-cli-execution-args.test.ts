@@ -285,6 +285,13 @@ describe('F-012 执行授权命令面（execution preview/start/budget/revise）
       inputFile: 'budget.json',
     });
   });
+
+  it('execution revise targets a single Run with its own revision', () => {
+    const runId = randomUUID();
+    const args = ['execution', 'revise', BATCH_ID, '--project', PROJECT_ID,
+      '--run', runId, '--revision', '42', '--reason', 'Recover after a rate limit', '--input', 'budget.json'];
+    expect(parseAppCliArgs(args)).toMatchObject({ commandId: 'execution.revise', batchId: BATCH_ID, runId, revision: 42 });
+  });
 });
 
 /* ------------------------------------------------------------------ *
@@ -293,14 +300,11 @@ describe('F-012 执行授权命令面（execution preview/start/budget/revise）
 
 describe('F-012 执行授权参数校验（缺少预算/非法日期与整数/有效并发/冲突参数/缺失确认）', () => {
   it('缺少预算（缺 --input 或预算字段不全）→ missing_budget', () => {
-    expectParseError(
-      ['execution', 'preview', FEATURE_ID, '--project', PROJECT_ID],
-      'missing_budget',
-    );
-    expectParseError(
-      ['execution', 'start', FEATURE_ID, '--project', PROJECT_ID, '--preview-digest', DIGEST, '--confirm'],
-      'missing_budget',
-    );
+    expect(parseAppCliArgs(['execution', 'preview', FEATURE_ID, '--project', PROJECT_ID])).toMatchObject({
+      commandId: 'execution.preview', inputFile: undefined,
+    });
+    expect(parseAppCliArgs(['execution', 'start', FEATURE_ID, '--project', PROJECT_ID, '--preview-digest', DIGEST, '--confirm']))
+      .toMatchObject({ commandId: 'execution.start', inputFile: undefined });
     expectParseError(
       ['execution', 'revise', BATCH_ID, '--project', PROJECT_ID, '--revision', '1', '--reason', 'x'],
       'missing_budget',

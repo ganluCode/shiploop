@@ -18,7 +18,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 export interface IntegrationRepairFinalizationDependencies {
   readonly atomic: AtomicCommandStore;
-  readonly repair: { read(projectId: string, repairId: string): GitAgentRepairView; hold(projectId: string, repairId: string, reason: GitAgentRepairHold): unknown };
+  readonly repair: { read(projectId: string, repairId: string, tx?: CommandTransaction): GitAgentRepairView; hold(projectId: string, repairId: string, reason: GitAgentRepairHold): unknown };
   readonly operations: GitOperationStore;
   readonly inspector: WorkspaceInspector;
   readonly driver: GitCommitDriver;
@@ -30,10 +30,12 @@ export interface IntegrationRepairFinalizationDependencies {
   readonly readVerification: (repair: GitAgentRepairView) => IntegrationRepairVerificationRecord;
   readonly readBaseline: (repair: GitAgentRepairView) => WorkspaceBaseline;
   readonly readBefore: (repair: GitAgentRepairView) => WorkspaceInspection;
-  readonly expectedFeatureRevision: (repair: GitAgentRepairView) => number;
-  readonly assertCurrent: (repair: GitAgentRepairView, operation: GitOperationRecord | null) => boolean;
+  readonly expectedFeatureRevision: (repair: GitAgentRepairView, tx?: CommandTransaction) => number;
+  readonly assertCurrent: (repair: GitAgentRepairView, operation: GitOperationRecord | null, tx?: CommandTransaction) => boolean;
   readonly authorize: (tx: CommandTransaction, repair: GitAgentRepairView, operation: GitOperationRecord) => boolean;
   readonly nowUtcMs?: () => number;
+  /** A repaired merge is one step; the original integration must finish its remaining inputs and checks. */
+  readonly deferIntegrationPublication?: boolean;
 }
 
 export function createIntegrationRepairFinalizationService(deps: IntegrationRepairFinalizationDependencies): GitAgentCandidateFinalizationService {
@@ -41,6 +43,7 @@ export function createIntegrationRepairFinalizationService(deps: IntegrationRepa
   let authorized: ReturnType<typeof createIntegrationRepairCommitAuthorization> | null = null;
   let authorizedRepair: GitAgentRepairView | null = null;
   let mergeParents: readonly string[] | null = null;
+  let commitTransaction: CommandTransaction | undefined;
   const readAuthorization = (context: GitAgentCandidateAuthorizationContext) => {
     authorized = createIntegrationRepairCommitAuthorization({
       repair: context.repair,
@@ -67,24 +70,30 @@ export function createIntegrationRepairFinalizationService(deps: IntegrationRepa
     driver: deps.driver,
     lock: deps.lock,
     resources: deps.resources,
-    integrationResources: deps.integrationResources,
+    integrationResources: {
+      read:(request,identity)=>deps.integrationResources.read(request,identity,commitTransaction),
+      verifyStopped:snapshot=>deps.integrationResources.verifyStopped(snapshot),
+    },
     stopVerifier: { verify: async () => ({}), inspect: snapshot => snapshot as WorkResourceSnapshot },
     readAuthorization: request => {
       if (authorized !== null && authorizedRepair!==null && authorized.intent.projectId === request.projectId && authorized.intent.operationId === request.operationId) {
-        if (!deps.assertCurrent(authorizedRepair,null)
-          || !isDeepStrictEqual(deps.repair.read(request.projectId,authorizedRepair.request.repairId),authorizedRepair)
-          || deps.expectedFeatureRevision(authorizedRepair)!==authorized.intent.expectedFeatureRevision) {
+        if (!deps.assertCurrent(authorizedRepair,null,commitTransaction)
+          || !isDeepStrictEqual(deps.repair.read(request.projectId,authorizedRepair.request.repairId,commitTransaction),authorizedRepair)
+          || deps.expectedFeatureRevision(authorizedRepair,commitTransaction)!==authorized.intent.expectedFeatureRevision) {
           throw new StorageError('conflict','IntegrationRepairFinalization','authorization_not_current',{details:{reason:'authorization_not_current'}});
         }
         return authorized;
       }
       throw new Error('integration_authorization_not_bound');
     },
-    transact: callback => deps.atomic.transact('IntegrationRepairFinalization.commit', callback),
+    transact: callback => deps.atomic.transact('IntegrationRepairFinalization.commit', tx=>{
+      commitTransaction=tx;
+      try {return callback();} finally {commitTransaction=undefined;}
+    }),
     excludedPaths: ['.shiploop'],
     nowMs: now,
   });
-  return createGitAgentCandidateFinalizationService({
+  const service = createGitAgentCandidateFinalizationService({
     repair: deps.repair,
     inspector: deps.inspector,
     driver: deps.driver,
@@ -108,7 +117,7 @@ export function createIntegrationRepairFinalizationService(deps: IntegrationRepa
     integration: {
       readContext: repair => ({ source: deps.readSource(repair), before: deps.readBefore(repair) }),
       assertCurrent: deps.assertCurrent,
-      publish: async (repair, operation) => createGitAgentIntegrationEvidencePublisher({
+      publish: async (repair, operation) => deps.deferIntegrationPublication ? true : createGitAgentIntegrationEvidencePublisher({
         atomic: deps.atomic,
         repair: deps.repair,
         verify: async candidate => {
@@ -121,4 +130,8 @@ export function createIntegrationRepairFinalizationService(deps: IntegrationRepa
       }).publish(repair, operation),
     },
   });
+  return { async finalize(input) {
+    const result = await service.finalize(input);
+    return deps.deferIntegrationPublication ? { ...result, successorUnlocked: false } : result;
+  } };
 }

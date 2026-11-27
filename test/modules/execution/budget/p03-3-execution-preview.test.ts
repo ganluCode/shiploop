@@ -86,6 +86,7 @@ it('reports missing per-Task checks in preview before any Runtime can start', as
   const base = { kind: 'command', argv: ['node', 'check.mjs'], cwdRef: null, environmentRef: null, timeout: 1000, required: true };
   const updated = await s.submit({ ...PROJECT_SETTINGS_PAYLOAD, policies: { verification: {
     featureChecksByFeature: { [s.featureId]: ['feature-unit'] },
+    taskChecksByFeature: { [s.featureId]: { 't-1': ['task-unit'] } },
     checkDefinitions: [
       { ...base, checkKey: 'task-unit', scope: 'task', requirementRefs: ['t-1'] },
       { ...base, checkKey: 'feature-unit', scope: 'module', requirementRefs: [] },
@@ -96,7 +97,7 @@ it('reports missing per-Task checks in preview before any Runtime can start', as
   expect(atomic.transact('test.delivered', tx => verifyDeliveredPlanApprovalInTransaction(tx, s.projectId, s.featureId,
     original.checkPolicyDigest)).validity.valid).toBe(true);
   expect(resultOf(await s.previewSubmit())).toMatchObject({ status: 'blocked', blocked: expect.arrayContaining([
-    { kind: 'verification_policy', reason: 'task_check_policy_missing', featureId: s.featureId },
+    { kind: 'verification_policy', reason: 'task_check_policy_missing', featureId: s.featureId, taskId: 't-2' },
   ]) });
 });
 

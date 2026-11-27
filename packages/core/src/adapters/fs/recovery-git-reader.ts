@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 import { deriveObservedRepoIdentity } from './repository-inspector.js';
+import { matchesRepositoryIdentity } from './repository-identity.js';
 import { GIT_PUBLIC_METADATA_CLAIM_FILE } from '../../ports/git-public-metadata-lock.js';
 import type { GitCommitDriver } from '../../ports/controlled-git-commit.js';
 import type { WorkspaceBaseline } from '../../ports/workspace.js';
@@ -39,6 +40,8 @@ function worktreeGitDirectory(baseline: WorkspaceBaseline): string {
 
 export function createIntegrationGitRecoveryReader(options: {
   readonly driverFor: (projectId: string) => GitCommitDriver;
+  /** Isolated DAG worktrees read immutable inputs; target-branch delivery reads the live checkout. */
+  readonly targetMode?: 'checkout' | 'frozen_commit';
 }): GitIntegrationRecoveryReader {
   function fail(reason: string): never { throw Object.assign(new Error(reason), { reason }); }
   function verifiedDirectory(baseline: WorkspaceBaseline): string {
@@ -49,7 +52,7 @@ export function createIntegrationGitRecoveryReader(options: {
       const common = gitDir === baseline.gitCommonDir ? gitDir
         : realpathSync(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()));
       if (common !== baseline.gitCommonDir || (deriveRepoIdentity(common) !== baseline.repoIdentity
-        && deriveObservedRepoIdentity(common) !== baseline.repoIdentity)) fail('repo_identity_changed');
+        && !matchesRepositoryIdentity(deriveObservedRepoIdentity(common), baseline.repoIdentity))) fail('repo_identity_changed');
       return gitDir;
     } catch { return fail('repo_identity_changed'); }
   }
@@ -72,8 +75,9 @@ export function createIntegrationGitRecoveryReader(options: {
       if (lockExists(join(plan.target.gitCommonDir, GIT_PUBLIC_METADATA_CLAIM_FILE))
         || (await createRecoveryGitReader(options).locks(targetBaseline)).length > 0) fail('git_lock_present');
       const targetSession = driver.open(targetBaseline, () => undefined);
-      const targetFacts = await targetSession.facts();
-      const targetDirty = (await targetSession.stagedPaths()).length > 0 || (await targetSession.unstagedPaths()).length > 0;
+      const frozenTarget = options.targetMode === 'frozen_commit';
+      const targetFacts = await targetSession.facts(frozenTarget ? plan.target.baseCommit : undefined);
+      const targetDirty = !frozenTarget && ((await targetSession.stagedPaths()).length > 0 || (await targetSession.unstagedPaths()).length > 0);
       const workspacePath = operation.intent.worktreePath;
       // Absence before worktree creation is distinct from a partial/foreign worktree.
       try { lstatSync(join(workspacePath, '.git')); }
@@ -86,6 +90,9 @@ export function createIntegrationGitRecoveryReader(options: {
       const gitDir = verifiedDirectory(workspaceBaseline);
       if (readFileSync(join(gitDir, 'HEAD'), 'utf8').trim().startsWith('ref:')) fail('workspace_branch_changed');
       if ((await createRecoveryGitReader(options).locks(workspaceBaseline)).length > 0) fail('git_lock_present');
+      if (typeof operation.intent.budgetSnapshot?.batchCandidateId === 'string'
+        && ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START']
+          .some(name => lockExists(join(gitDir, name)))) fail('git_operation_in_progress');
       let owner;
       try {
         const path = join(gitDir, 'shiploop-integration-owner.json');

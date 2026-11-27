@@ -23,11 +23,12 @@ function validManagedProcess(snapshot: WorkResourceSnapshot, value: WorkManagedP
 /** Stop and cleanup are external effects; the later short transaction fences this evidence. */
 export function createWorkResourceStopVerifier(options: {
   readonly process: Pick<CommandProcessPort, 'recoverStop'>;
+  readonly observeStopped?: NonNullable<CommandProcessPort['recoverStop']>;
   readonly finalize: (snapshot: WorkResourceSnapshot) => Promise<boolean>;
 }): WorkResourceStopVerifier {
   const evidence = new WeakMap<object, WorkResourceSnapshot>();
   return {
-    async verify(snapshot) {
+    async verify(snapshot, mode) {
       if (snapshot.processIdentity === null || snapshot.invocationId === null || snapshot.leases.length !== 3) return null;
       const managed = snapshot.managedProcesses ?? [];
       if (managed.some(item => !validManagedProcess(snapshot, item))) return null;
@@ -35,7 +36,7 @@ export function createWorkResourceStopVerifier(options: {
         ...(snapshot.verificationProcesses ?? [])];
       if (new Set(identities.map(processKey)).size !== identities.length) return null;
       const frozen = structuredClone(snapshot);
-      const stop = options.process.recoverStop;
+      const stop = mode === 'observe' ? options.observeStopped : options.process.recoverStop;
       if (typeof stop !== 'function') return null;
       let stopped: readonly { readonly confirmed: boolean }[];
       try { stopped = await Promise.all(identities.map(identity => stop(identity))); } catch { return null; }

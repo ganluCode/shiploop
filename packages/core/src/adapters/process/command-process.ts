@@ -12,6 +12,8 @@ import type {
 } from '../../ports/command-process.js';
 import { confirmGroupAbsence, forceStopControlledGroup, matchesSupervisorIdentity } from './stop-escalation.js';
 import type { StopEscalationBudgets, StopEscalationProbe, SupervisedProcessRow } from './stop-escalation.js';
+import { validateWorkProcessIdentity } from '../../ports/work-resources.js';
+import { debugSpan } from '../../application/execution-debug.js';
 
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 const BUFFER_LIMIT = 65_536;
@@ -91,6 +93,32 @@ async function groupAbsent(groupId: number): Promise<boolean> {
   const rows = await ps(['-axo', 'pid=,pgid=']);
   return !rows.trim().split('\n').some((row) => Number(row.trim().split(/\s+/)[1]) === groupId);
 }
+/** A fresh, passive full census avoids spawning ps twice for every retained historical process. */
+export async function createPassiveStopCensus(read = () => ps(['-axo', 'pid=,pgid=,stat=,lstart=,command='])):
+Promise<Pick<StopEscalationProbe, 'readSupervisorRow' | 'listGroupMembers'>> {
+  const supervisors = new Map<number, SupervisedProcessRow | null | undefined>();
+  const groups = new Map<number, number[]>();
+  let complete = false;
+  try {
+    const text = await read();
+    if (!text.trim()) throw new Error('empty_process_census');
+    for (const line of text.trim().split('\n')) {
+      const fields = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+      if (!fields) throw new Error('incomplete_process_census');
+      const pid = Number(fields[1]), group = Number(fields[2]);
+      const row = parseSupervisorRow(`${pid} ${group} ${fields[4]}`, pid);
+      if (!row || supervisors.has(pid)) throw new Error('incomplete_process_census');
+      supervisors.set(pid, fields[3]!.startsWith('Z') ? null : /^\([^()]+\)$/.test(row.command) ? undefined : row);
+      const members = groups.get(group) ?? [];
+      members.push(pid); groups.set(group, members);
+    }
+    complete = true;
+  } catch { /* An incomplete census is uncertainty, never evidence of absence. */ }
+  return {
+    async readSupervisorRow(pid) { return complete ? supervisors.has(pid) ? supervisors.get(pid) : null : undefined; },
+    async listGroupMembers(group) { return complete ? [...(groups.get(group) ?? [])] : undefined; },
+  };
+}
 /** F-010 生产停止探测：真实 /bin/ps 身份行、成员清点、受控组信号与延时。 */
 export const realStopProbe: StopEscalationProbe = {
   async readSupervisorRow(pid) {
@@ -137,6 +165,18 @@ export const realStopProbe: StopEscalationProbe = {
   },
   delay: (ms) => new Promise<void>((resolve) => { setTimeout(resolve, ms); }),
 };
+
+/** Passive historical stop observation. This API has no signal capability. */
+export async function observeCommandProcessStopped(input: unknown,
+  probe: Pick<StopEscalationProbe, 'readSupervisorRow' | 'listGroupMembers'> = realStopProbe): Promise<CommandProcessStop> {
+  try {
+    const identity = validateWorkProcessIdentity(input);
+    const row = await probe.readSupervisorRow(identity.pid);
+    if (row === undefined || row !== null && matchesSupervisorIdentity(row, identity)) return { confirmed: false };
+    const members = await probe.listGroupMembers(identity.processGroupId);
+    return { confirmed: members !== undefined && members.length === 0 };
+  } catch { return { confirmed: false }; }
+}
 
 /** 可信装配选项：平台核对与有界停止预算/探测注入（不得放宽冻结上限）。 */
 export interface CommandProcessAdapterOptions {
@@ -425,7 +465,7 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
       }
       return {
         identity,
-        result: result.promise,
+        result: debugSpan('process.running', () => result.promise, { launchId: identity.launchId, pid: identity.pid, timeoutMs: request.timeoutMs }),
         stopped: stopped.promise,
         query: () => ({ identity, state, bufferedOutputBytes: buffered }),
         cancel: async () => { stop('cancelled'); return { accepted: true }; },

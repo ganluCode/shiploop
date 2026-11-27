@@ -51,12 +51,21 @@ do not introduce an owner approval when no explicit human hold or approval item 
 Phase acceptance remains separate. Budget and deadline limits still apply.
 
 Use policies.verification.featureChecksByFeature to map Feature IDs to confirmed check keys.
+After approving a Planner candidate, use `taskIdMapping` from the receipt to find the applied Task IDs.
+Register confirmed check IDs under `policies.verification.taskChecksByFeature.<Feature ID>.<Task ID>`.
+When enabled for a Feature, preview blocks unbound Tasks. Feature verification includes the bound Task checks
+and any explicit Feature checks. New test files may be created during implementation.
+Read the current configuration and revision with `config get`, preserve unrelated fields, and use `config update --revision <n>`.
 A configured map never falls back to another Feature or global scope. Task checks bind Task IDs
 through requirementRefs; module checks reserved for Features are excluded from Task execution.
 After policy changes, refresh affected unexecuted plan approvals and preview again.
 Resolve verification_policy blockers before starting a model.
 
 ## Feature Concurrency and Leaf Finalization
+
+A stopped Task paused by a non-code verification failure can recover through `execution resume --run` without a Host restart. Core observes process absence and verifies only that Run's resource/workspace ownership, recording and check evidence. Changed code requires new checks; historical failures and cumulative budgets remain. Active or unknown processes and stale ownership remain blocked. Online recovery does not scan or interrupt peer Features. Resume a paused multi-Feature Batch one Run at a time rather than issuing another execution start.
+
+A historical cancelled Attempt caused by graceful Host shutdown may retry in a new Session only after verifying its `service_close` settlement, paused Run, stopped process and unchanged ownership. Incomplete recordings remain historical gaps; explicit user cancellation is never eligible. Slow startup recovery can use `host start --start-timeout-ms 300000`; the default remains 15000 milliseconds.
 
 Set policies.executionLimits.maxConcurrentWorks (1–16) in project shiploop.yaml.
 Preserve the other executionLimits fields, sync through config update/watch, then preview again.
@@ -103,3 +112,25 @@ Core checks exact modified paths and protected bytes/refs/index, confirms stop, 
 continues the frozen merge order and verifies the final composition. A new candidate preserves the original blocked candidate.
 Phase owner approval remains explicit; no automatic main merge/push. Further conflict, failed checks, uncertain stop or Host interruption preserves the workspace.
 There is no general Batch reconciliation command yet. Query the original receipt; never blindly retry writes, delete locks/worktrees or edit SQLite.
+
+## Reverify An Already Merged Batch
+
+Query `execution batch-delivery <batchId> --project <id> --json` first. When
+`finalization.reverifyAvailable=true`, use its candidateId, candidateRevision,
+integrationCommitSha and verificationScope:
+
+```bash
+shiploop execution finalize "$BATCH_ID" --project "$PROJECT_ID" --phase "$PHASE_ID" \
+  --revision "$BATCH_REVISION" --reverify-candidate "$CANDIDATE_ID" \
+  --candidate-revision "$CANDIDATE_REVISION" --candidate-commit "$TESTED_COMMIT_SHA" \
+  --confirm --command-id "$COMMAND_ID" --data-root "$DATA_ROOT" --json
+```
+
+Use a full SHA: either the original merged commit or its single direct repair child in a clean workspace.
+Core checks Batch/candidate CAS, the source Git operation, fixed leaves, original checks and stopped writers,
+then acquires resources and runs checks only. A new candidate preserves the original failure.
+The same commandId replays without repeating checks. No merge, coding Run, delivered Feature or model is restarted.
+Owner approval via `phase delivery-approve` is still required. This does not resolve merge conflicts or uncertain stops,
+and cannot be combined with `--repair-authorization`.
+Dependency preparation reuses only complete npm/pnpm trees matching manifests, lockfiles and installation records.
+Without a verified source, it reports package names and check keys rather than installing over the network.

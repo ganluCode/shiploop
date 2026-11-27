@@ -41,6 +41,8 @@ import {
 } from '../ports/retention-evaluation.js';
 import type { RetentionPolicyV2 } from '../ports/settings-schema.js';
 import type { ConfigurationService } from './configuration-service.js';
+import type { RetentionCleanupService } from '../ports/evidence-retention.js';
+import { retentionPreviewDigest } from './evidence-retention.js';
 
 /** 每毫秒一天的滚动窗口（保留天数到期计算的单一换算）。 */
 const MS_PER_DAY = 86_400_000;
@@ -59,6 +61,7 @@ export interface RetentionEvaluationServiceDeps {
   readonly disk: DiskUsageObserver;
   readonly managedScan: ManagedAreaScanner;
   readonly backups: BackupCatalogReader;
+  readonly evidence?: Pick<RetentionCleanupService, 'evaluate'>;
   /** UTC 毫秒时钟（默认 Date.now；测试注入获得确定性行为）。 */
   readonly nowUtcMs?: () => number;
   /** 受管区域扫描条目预算（缺省 MANAGED_SCAN_MAX_ENTRIES_DEFAULT）。 */
@@ -139,15 +142,15 @@ function assessBackupRotation(
 
 /** 汇总分项状态：全部已评=assessed；部分未知=partial/unknown；无配置维度=not_configured。 */
 function rollupComponentStatus(
-  components: readonly (readonly [status: 'not_configured' | 'assessed' | 'unknown', bytes: number | undefined])[],
+  components: readonly (readonly [status: 'not_configured' | 'assessed' | 'partial' | 'unknown', bytes: number | undefined])[],
 ): { status: 'not_configured' | 'assessed' | 'partial' | 'unknown'; bytes?: number } {
   const configured = components.filter(([status]) => status !== 'not_configured');
   if (configured.length === 0) {
     return { status: 'not_configured' };
   }
-  const assessed = configured.filter(([status]) => status === 'assessed');
+  const assessed = configured.filter(([status]) => status === 'assessed' || status === 'partial');
   const bytes = assessed.reduce((sum, [, entryBytes]) => sum + (entryBytes ?? 0), 0);
-  if (assessed.length === configured.length) {
+  if (configured.every(([status]) => status === 'assessed')) {
     return { status: 'assessed', ...(assessed.length === 0 ? {} : { bytes }) };
   }
   return {
@@ -280,21 +283,44 @@ export function createRetentionEvaluationService(deps: RetentionEvaluationServic
           retained: { kind: 'backup_retained' as const, status: 'not_configured' as const },
         }
         : assessBackupRotation(retention, catalog, evaluatedAtUtcMs);
-      const evidenceRetentionConfigured = retention?.evidenceRetentionDays !== undefined;
+      const evidenceRetentionConfigured = retention?.evidenceRetentionDays !== undefined || retention?.orphanArtifactRetentionDays !== undefined;
+      let evidence: Awaited<ReturnType<RetentionCleanupService['evaluate']>> | undefined;
+      if (retention !== undefined && deps.evidence) {
+        try { evidence = await deps.evidence.evaluate({ policy: retention!, nowUtcMs: evaluatedAtUtcMs }); }
+        catch { /* Failed reference analysis remains explicitly unknown. */ }
+      }
+      const evidenceAssessed = evidenceRetentionConfigured && evidence !== undefined && evidence.unknownReasons.length === 0;
+      const previewDigest = evidence && retentionPreviewDigest(evidence);
+      const previewItems = evidence ? [...evidence.candidates, ...evidence.backupCandidates] : [];
+      const evidenceReason = evidence?.unknownReasons[0]?.split(':', 1)[0]
+        ?? (evidence?.candidateScopePartial ? 'candidate_scope_partial' : 'reference_analysis_unavailable');
+      const referenced = evidence?.retained.filter(item => item.object.kind === 'artifact' && item.referenceCount > 0) ?? [];
+      const evidenceCandidates = evidence?.candidates.filter(item => item.object.kind !== 'progress-log') ?? [];
+      const logsConfigured = retention?.progressLogRetentionDays !== undefined || retention?.progressLogCompressionDays !== undefined;
+      const logsAssessed = logsConfigured && evidence !== undefined && evidence.unknownReasons.length === 0;
+      const logs = evidence?.candidates.filter(item => item.object.kind === 'progress-log') ?? [];
       const cleanableComponents: RetentionCleanableComponent[] = [
         rotation.cleanable,
         {
           kind: 'evidence_retention',
-          status: evidenceRetentionConfigured ? 'unknown' : 'not_configured',
-          ...(evidenceRetentionConfigured ? { reason: 'reference_analysis_unavailable' } : {}),
+          status: evidenceAssessed ? evidence!.candidateScopePartial ? 'partial' : 'assessed' : evidenceRetentionConfigured ? 'unknown' : 'not_configured',
+          ...(evidenceAssessed ? { bytes: evidenceCandidates.reduce((sum, item) => sum + item.object.bytes, 0),
+              items: evidenceCandidates.length,
+              ...(evidence!.candidateScopePartial ? { reason: evidenceReason } : {}) }
+            : evidenceRetentionConfigured ? { reason: evidenceReason } : {}),
         },
+        ...(logsConfigured ? [{ kind: 'progress_logs' as const, status: logsAssessed ? 'assessed' as const : 'unknown' as const,
+          ...(logsAssessed ? { bytes: logs.reduce((sum, item) => sum + Number(item.object.metadata?.reclaimableBytes ?? item.object.bytes), 0), items: logs.length }
+            : { reason: evidenceReason }) }] : []),
       ];
       const retainedComponents: RetentionRetainedComponent[] = [
         rotation.retained,
         {
           kind: 'evidence_references',
-          status: evidenceRetentionConfigured ? 'unknown' : 'not_configured',
-          ...(evidenceRetentionConfigured ? { reason: 'reference_analysis_unavailable' } : {}),
+          status: evidenceAssessed ? evidence!.candidateScopePartial ? 'unknown' : 'assessed' : evidenceRetentionConfigured ? 'unknown' : 'not_configured',
+          ...(evidenceAssessed && !evidence!.candidateScopePartial ? { bytes: referenced.reduce((sum, item) => sum + item.object.bytes, 0),
+            items: referenced.length } : evidenceRetentionConfigured ? {
+              reason: evidenceReason } : {}),
         },
       ];
       const cleanable = rollupComponentStatus(
@@ -334,6 +360,9 @@ export function createRetentionEvaluationService(deps: RetentionEvaluationServic
           components: retainedComponents,
         },
         managedUsage,
+        ...(previewDigest === undefined ? {} : { cleanupPreview: { digest: previewDigest,
+          items: previewItems.length, bytes: previewItems.reduce((sum, item) =>
+            sum + Number(item.object.metadata?.reclaimableBytes ?? item.object.bytes), 0) } }),
       };
     },
   };

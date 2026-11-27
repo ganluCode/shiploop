@@ -96,6 +96,22 @@ async function fixture() {
 }
 
 describe('F-003 controlled Git commit', () => {
+  it('commits over 512 changed paths and over 32 KiB of path names through staging batches', async () => {
+    const f = await fixture();
+    const paths = ['source.ts'];
+    for (let i = 0; i < 520; i++) {
+      const name = `changed-${i}-${'x'.repeat(70)}.ts`;
+      paths.push(name);
+      writeFileSync(join(f.root, name), 'export {};\n');
+    }
+    expect(Buffer.byteLength(JSON.stringify(paths))).toBeGreaterThan(32_768);
+    await f.recapture(paths);
+    const result = await f.execute();
+    expect(result.status).toBe('succeeded');
+    expect(git(['diff', '--name-only', f.baseline.baseCommit, 'HEAD'], f.root).trim().split('\n')).toHaveLength(paths.length);
+    expect((await f.execute()).actualCommit).toBe(result.actualCommit);
+  }, 120_000);
+
   it('[case:task-commit-batch-boundary] batches by bytes and retains the single 1 MiB blob boundary', async () => {
     const f = await fixture();
     const paths = ['source.ts'];

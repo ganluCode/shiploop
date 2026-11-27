@@ -61,7 +61,7 @@ const STUB_STARTED_AT = '2026-10-05T00:00:00.000Z';
 
 function handshakeBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     protocolVersion: 1,
     hostInstanceId: STUB_INSTANCE,
     dataRootIdentity: STUB_ROOT_IDENTITY,
@@ -184,7 +184,7 @@ describe('F-007 传输面：合法握手与状态（独立监听 + 伪上下文�
       expectTransportHygiene(response, STUB_TOKEN);
       const body = response.json();
       expect(body).toEqual({
-        schemaVersion: 6,
+        schemaVersion: 7,
         protocolVersion: 1,
         hostInstanceId: STUB_INSTANCE,
         dataRootIdentity: STUB_ROOT_IDENTITY,

@@ -177,6 +177,9 @@ export function buildFeatureExecutionReport(
       evidenceRefs: [...new Set(history.flatMap(attempt => attempt.evidence.map(ref => ref.artifactId)))].sort(), attempts: history };
 
   });
+  // Delivery axes contain coding Tasks only; planning Attempts remain in history and usage.
+  const codingTaskIds = new Set(tasks.map(task => task.current.taskId));
+  const planningAttempts = attempts.filter(attempt => !codingTaskIds.has(attempt.taskId));
   const measured = sessions.filter(s => s.durationMs !== null);
   const starts = sessions.flatMap(s => s.startedAt === null ? [] : [Date.parse(s.startedAt)]);
   const ends = sessions.flatMap(s => s.endedAt === null ? [] : [Date.parse(s.endedAt)]);
@@ -189,8 +192,8 @@ export function buildFeatureExecutionReport(
     schemaVersion: 1 as const,
     scope: 'feature-execution-report' as const,
     consistency: { mode: 'single-read-transaction' as const, eventWatermark: view.eventWatermark },
-    feature: delivery.feature, axes: delivery.axes, outcome: delivery.outcome,
-    tasks, usage, efficiency, sessions,
+    feature: delivery.feature, axes: delivery.axes, outcome: delivery.outcome, dag: delivery.dag,
+    tasks, planningAttempts, usage, efficiency, sessions,
 
     runs: unique(view.runs, r => r.id).map(r => ({ id: r.id, batchId: r.batchId, status: r.status, reason: r.reason,
       startedAt: iso(r.startedAtUtcMs), endedAt: iso(r.endedAtUtcMs) })),

@@ -516,7 +516,7 @@ export function createSqliteFeatureResourceAccess(
           entity: entity(projectId), details: { field: 'leaseUntilUtcMs' },
         });
       }
-      const records = ownerRecords(projectId, owner, 'renewOwnerInTransaction');
+      const records = ownerRecords(projectId, owner, 'renewOwnerInTransaction').filter(record => record.state !== 'released');
       if (records.length === 0) return records;
       const timestamp = now('renewOwnerInTransaction');
       if (records.some(record => record.state === 'quarantined' || record.leaseUntilUtcMs <= timestamp)) {

@@ -17,10 +17,12 @@
  * F-003 受保护存储读取。
  */
 import { randomUUID } from 'node:crypto';
+import type { DebugConfiguration, DebugStatus, DebugReadRequest, DebugPage } from 'shiploop-core';
 import {
   APP_REQUEST_TIMEOUT_MS,
   CURRENT_PROTOCOL_VERSION,
   CURRENT_SCHEMA_VERSION,
+  CURRENT_HANDSHAKE_SCHEMA_VERSION,
   HANDSHAKE_ROUTE,
   HANDSHAKE_TIMEOUT_MS,
   STATUS_ROUTE,
@@ -92,6 +94,9 @@ export interface HostClient extends HostClientApplication {
   readonly handshake: HandshakeResponse;
   /** §9 只读状态查询（响应经版本/实例/数据根核验）。 */
   status(): Promise<HostStatusResponse>;
+  debugStatus(): Promise<DebugStatus>;
+  configureDebug(value: DebugConfiguration): Promise<DebugStatus>;
+  debugLogs(value?: DebugReadRequest): Promise<DebugPage>;
   /** §10 版本化显式停止；返回的 completed/stopping 不等于进程已退出（§10.6）。 */
   stop(options?: HostClientStopOptions): Promise<StopResultView>;
   /** 幂等；只释放本地观察资源（含活跃事件订阅），绝不调用 stop、不影响 Host 存活。 */
@@ -171,13 +176,13 @@ function resolveOptions(options: ConnectHostClientOptions): { canonicalRoot: str
     handshakeMs: requireTimeout(timeoutsInput, 'handshakeMs', HANDSHAKE_TIMEOUT_MS, 100, 60_000),
     statusMs: requireTimeout(timeoutsInput, 'statusMs', STATUS_TIMEOUT_MS, 100, 60_000),
     stopMs: requireTimeout(timeoutsInput, 'stopMs', STOP_TIMEOUT_MS, 100, 60_000),
-    appRequestMs: requireTimeout(timeoutsInput, 'appRequestMs', APP_REQUEST_TIMEOUT_MS, 100, 60_000),
+    appRequestMs: requireTimeout(timeoutsInput, 'appRequestMs', APP_REQUEST_TIMEOUT_MS, 100, 300_000),
     submitBudgetMs: requireTimeout(
       timeoutsInput,
       'submitBudgetMs',
       SUBMIT_COMMAND_BUDGET_MS,
       500,
-      120_000,
+      300_000,
     ),
   };
   return {
@@ -206,6 +211,7 @@ interface ProbeTarget {
 /** §12.2 握手：认证 + 协议/实例/数据根双向核验（含能力冻结形态）。 */
 async function performHandshake(target: ProbeTarget): Promise<HandshakeResponse> {
   const { discovery, token } = target;
+  async function request(schemaVersion:number):Promise<HandshakeResponse>{
   const response = await requestLoopbackJson({
     port: discovery.port,
     method: 'POST',
@@ -213,7 +219,7 @@ async function performHandshake(target: ProbeTarget): Promise<HandshakeResponse>
     operation: 'host.handshake',
     token,
     body: {
-      schemaVersion: CURRENT_SCHEMA_VERSION,
+      schemaVersion,
       protocolVersion: CURRENT_PROTOCOL_VERSION,
       hostInstanceId: discovery.hostInstanceId,
       dataRootIdentity: discovery.dataRootIdentity,
@@ -226,8 +232,17 @@ async function performHandshake(target: ProbeTarget): Promise<HandshakeResponse>
     validateHandshakeResponse(response.json, {
       expectedHostInstanceId: discovery.hostInstanceId,
       expectedDataRootIdentity: discovery.dataRootIdentity,
+      expectedSchemaVersion:schemaVersion,
     }),
   );
+  }
+  try{return await request(CURRENT_HANDSHAKE_SCHEMA_VERSION);}
+  catch(error){
+    if(error instanceof HostProtocolError&&error.code==='unsupported_schema_version'&&error.details?.httpStatus===400){
+      return request(CURRENT_SCHEMA_VERSION);
+    }
+    throw error;
+  }
 }
 
 export interface ProbeDiscoveredHostOptions {
@@ -331,8 +346,42 @@ export async function connectToHost(options: ConnectHostClientOptions): Promise<
     },
   });
 
+  async function debugRequest(operation: HostOperation, path: string, body?: unknown): Promise<unknown> {
+    assertOpen(operation);
+    const response = await requestLoopbackJson({ port: discovery.port, token, method: body === undefined ? 'GET' : 'POST',
+      path, operation, ...(body === undefined ? {} : { body }), maxResponseBytes: 256 * 1024,
+      connectTimeoutMs: resolved.timeouts.connectMs, overallTimeoutMs: resolved.timeouts.appRequestMs });
+    return complete(operation, response.statusCode, response.json, () => {
+      const v = response.json;
+      if (!isPlainObject(v) || (operation === 'host.debug.logs'
+        ? !Array.isArray(v.records) || !Number.isSafeInteger(v.cursor) || typeof v.truncated !== 'boolean'
+        : typeof v.enabled !== 'boolean' || !Number.isSafeInteger(v.writeFailures) || !Array.isArray(v.active))) {
+        throw new HostProtocolError('response_malformed', operation, 'Invalid Debug response');
+      }
+      if (operation !== 'host.debug.logs' && v.notifications !== undefined) {
+        const n = v.notifications;
+        const nullableCounter = (value: unknown) => value === null
+          || (Number.isSafeInteger(value) && Number(value) >= 0);
+        if (!isPlainObject(n) || !['idle', 'healthy', 'degraded'].includes(String(n.health))
+          || !Number.isSafeInteger(n.consecutiveFailures) || Number(n.consecutiveFailures) < 0
+          || ![null, 'projection', 'delivery'].includes(n.lastFailureStage as null | string)
+          || !nullableCounter(n.blockedSequence) || !nullableCounter(n.lastScannedSequence)
+          || !nullableCounter(n.lastSuccessfulRoundAtUtcMs) || !nullableCounter(n.lastRoundAtUtcMs)
+          || typeof n.moreEventsAvailable !== 'boolean') {
+          throw new HostProtocolError('response_malformed', operation, 'Invalid notification health response');
+        }
+      }
+      return v;
+    });
+  }
   return {
     ...application,
+    async debugStatus() { return debugRequest('host.debug.status', '/v1/host/debug') as Promise<DebugStatus>; },
+    async configureDebug(value) { return debugRequest('host.debug.configure', '/v1/host/debug/configure', value) as Promise<DebugStatus>; },
+    async debugLogs(value = {}) {
+      const query = new URLSearchParams(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, String(item)]))).toString();
+      return debugRequest('host.debug.logs', '/v1/host/debug/logs' + (query ? '?' + query : '')) as Promise<DebugPage>;
+    },
     hostInstanceId: handshake.hostInstanceId,
     dataRootIdentity: handshake.dataRootIdentity,
     listenAddress: '127.0.0.1',

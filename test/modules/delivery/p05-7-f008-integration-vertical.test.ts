@@ -23,10 +23,12 @@ function realWorkspace(): IntegrationWorkspaceAdapter {
 async function reconcile(
   f: Awaited<ReturnType<typeof openIntegrationFixture>>,
   operationId: string,
+  frozenTarget = false,
 ) {
   const persisted = f.box.atomic.transact('f008-recovery-read-operation', tx =>
     tx.getGitOperation(f.box.projectId, operationId));
   const reader = createIntegrationGitRecoveryReader({
+    ...(frozenTarget ? { targetMode: 'frozen_commit' as const } : {}),
     driverFor: () => createGitCommitDriver({ confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) }),
   });
   return createGitIntegrationReconciliationService({
@@ -113,7 +115,6 @@ describe('P05-7 F-008 real SQLite/Git vertical acceptance matrix', () => {
   it.each([
     ['conflict', 'merge_conflict'],
     ['dirty', 'source_dirty'],
-    ['target-drift', 'target_head_drift'],
     ['input-sha-drift', 'frozen_plan_changed'],
   ] as const)('[case:f008-real-block-%s] blocks and preserves Git/SQLite facts for %s', async (failure, expectedReason) => {
     const f = await openIntegrationFixture();
@@ -122,10 +123,6 @@ describe('P05-7 F-008 real SQLite/Git vertical acceptance matrix', () => {
       real = createRealInputs(f, failure === 'conflict');
       if (failure === 'dirty') {
         writeFileSync(join(real.repo, 'uncommitted.txt'), 'dirty\n');
-      } else if (failure === 'target-drift') {
-        writeFileSync(join(real.repo, 'drift.txt'), 'drift\n');
-        git(real.repo, 'add', '.');
-        git(real.repo, 'commit', '-m', 'target drift');
       } else if (failure === 'input-sha-drift') {
         f.authorization.intent = {
           ...f.authorization.intent,
@@ -138,7 +135,7 @@ describe('P05-7 F-008 real SQLite/Git vertical acceptance matrix', () => {
           },
         };
       }
-      if (failure === 'target-drift' || failure === 'dirty' || failure === 'conflict') {
+      if (failure === 'dirty' || failure === 'conflict') {
         const result = await f.service(realWorkspace()).start(f.request);
         expect(result.outcome).toBe('blocked');
         expect(result.reason).toBe(expectedReason);
@@ -254,6 +251,45 @@ describe('P05-7 F-008 real SQLite/Git vertical acceptance matrix', () => {
       expect(first.observation).toBeNull();
       expect(git(real.path, 'rev-parse', 'HEAD')).toBe(real.base);
       expect(f.box.session.database.prepare('SELECT COUNT(*) AS count FROM git_integration_observations').get()).toEqual({ count: 0 });
+    } finally {
+      if (real && existsSync(real.path)) removeWorktree(real.repo, real.path);
+      f.close();
+    }
+  }, 90_000);
+
+  it('[case:f008-frozen-target-recovery] recovers an isolated integration after the source checkout advances and becomes dirty', async () => {
+    const f = await openIntegrationFixture();
+    let real: ReturnType<typeof createRealInputs> | undefined;
+    try {
+      real = createRealInputs(f);
+      writeFileSync(join(real.repo, 'before-integration.txt'), 'independent source advance\n');
+      git(real.repo, 'add', 'before-integration.txt');
+      git(real.repo, 'commit', '-m', 'advance source after freezing integration inputs');
+      const merged = await f.service(realWorkspace()).start(f.request);
+      expect(merged.outcome).toBe('pending_verification');
+      const finalHead = git(real.path, 'rev-parse', 'HEAD');
+      writeFileSync(join(real.repo, 'source-only.txt'), 'new source commit\n');
+      git(real.repo, 'add', 'source-only.txt');
+      git(real.repo, 'commit', '-m', 'advance source while isolated integration is pending');
+      const sourceHead = git(real.repo, 'rev-parse', 'HEAD');
+      writeFileSync(join(real.repo, 'source-only.txt'), 'uncommitted user work\n');
+      git(real.repo, 'add', 'source-only.txt');
+      const sourceStatus = git(real.repo, 'status', '--porcelain');
+      f.box.reopen();
+      const checkoutRecovery = await reconcile(f, real.plan.integrationId);
+      expect(await checkoutRecovery.reconcile({ projectId: f.box.projectId, operationId: real.plan.integrationId }))
+        .toMatchObject({ outcome: 'blocked', reasonCode: 'target_head_drift' });
+      const recovery = await reconcile(f, real.plan.integrationId, true);
+      const first = await recovery.reconcile({ projectId: f.box.projectId, operationId: real.plan.integrationId });
+      expect(first).toMatchObject({ outcome: 'matched', reasonCode: null,
+        observation: { outcome: 'pending_verification', workspace: { currentHead: finalHead } } });
+      expect(await recovery.reconcile({ projectId: f.box.projectId, operationId: real.plan.integrationId })).toEqual(first);
+      expect(git(real.repo, 'rev-parse', 'HEAD')).toBe(sourceHead);
+      expect(git(real.repo, 'status', '--porcelain')).toBe(sourceStatus);
+      expect(readFileSync(join(real.repo, 'source-only.txt'), 'utf8')).toBe('uncommitted user work\n');
+      expect(git(real.path, 'rev-parse', 'HEAD')).toBe(finalHead);
+      expect(existsSync(join(real.path, 'source-only.txt'))).toBe(false);
+      expect(existsSync(join(real.path, 'before-integration.txt'))).toBe(false);
     } finally {
       if (real && existsSync(real.path)) removeWorktree(real.repo, real.path);
       f.close();

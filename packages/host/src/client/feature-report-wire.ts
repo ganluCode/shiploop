@@ -49,8 +49,8 @@ function extended(base: Check, extras: Record<string, Check>): Check {
 const attempt = extended(work.attempt, attemptExtras);
 const session = extended(work.session, sessionExtras);
 const counts = object(Object.fromEntries(ATTEMPT_STATUSES.map(status => [status, natural])));
-function malformed(): never {
-  throw new HostProtocolError('response_malformed', 'features.report.get', 'Feature 报告响应不符合线协议', { details: { reason: 'feature_report_malformed' } });
+function malformed(reason = 'feature_report_malformed', counts: Record<string, number> = {}): never {
+  throw new HostProtocolError('response_malformed', 'features.report.get', 'Feature 报告响应不符合线协议', { details: { reason, ...counts } });
 }
 
 /** Reuses the established delivery, verification and Git validators. No I/O or
@@ -65,23 +65,23 @@ export function validateFeatureReportWire(value: unknown, validate: {
   }
   if (!object({ schemaVersion: v => v === 1, scope: v => v === 'feature-execution-report',
     consistency: object({ mode: v => v === 'single-read-transaction', eventWatermark: natural }),
-    feature: isPlainObject, axes: isPlainObject, outcome: isPlainObject,
+    feature: isPlainObject, axes: isPlainObject, outcome: isPlainObject, dag: isPlainObject,
     tasks: array(object({ current: isPlainObject, latestAttempt: nullable(attempt),
       cumulative: object({ attempts: natural, byStatus: counts, reworks: natural }), usage: taskUsage, timing: taskTiming,
       codeChangeRefs: array(id), evidenceRefs: array(id), attempts: array(attempt) })),
-    usage: usageProjection, efficiency: efficiencyProjection, sessions: array(session), runs: array(isPlainObject), verifications: array(isPlainObject), operations: array(isPlainObject), evidence: array(reference),
+    planningAttempts: array(attempt), usage: usageProjection, efficiency: efficiencyProjection, sessions: array(session), runs: array(isPlainObject), verifications: array(isPlainObject), operations: array(isPlainObject), evidence: array(reference),
     timing: object({ cumulativeSessionMs: nullable(natural), wallClockMs: nullable(natural), measuredSessions: natural,
       totalSessions: natural, completeness }),
     counts: object({ tasks: natural, runs: natural, attempts: natural, sessions: natural, operations: natural }), completeness, issues,
   })(value)) malformed();
   const report = value as FeatureExecutionReport;
   const delivery = (run: unknown) => validate.delivery({ schemaVersion: WIRE_MESSAGE_SCHEMA_VERSION, scope: 'feature-delivery',
-    feature: report.feature, axes: report.axes, outcome: report.outcome, run });
+    feature: report.feature, axes: report.axes, outcome: report.outcome, dag: report.dag, run });
   delivery(null);
   report.runs.forEach(delivery);
   report.verifications.forEach(validate.verification);
   report.operations.forEach(validate.operation);
-  const attempts = report.tasks.flatMap(t => t.attempts);
+  const attempts = [...report.tasks.flatMap(t => t.attempts), ...report.planningAttempts];
   const attemptIds = new Set(attempts.map(a => a.id));
   const sessionIds = new Set(report.sessions.map(s => s.id));
   const runIds = new Set(report.runs.map(r => r.id));
@@ -92,7 +92,11 @@ export function validateFeatureReportWire(value: unknown, validate: {
     new Set(report.operations.map(o => o.operationId)).size !== report.operations.length ||
     report.counts.tasks !== report.tasks.length || report.counts.attempts !== attempts.length ||
     report.counts.runs !== report.runs.length || report.counts.sessions !== report.sessions.length ||
-    report.counts.operations !== report.operations.length || report.axes.tasks.records.length !== report.tasks.length) malformed();
+    report.counts.operations !== report.operations.length || report.axes.tasks.records.length !== report.tasks.length)
+    malformed('feature_report_count_mismatch', { expectedAttempts: attempts.length, reportedAttempts: report.counts.attempts,
+      expectedSessions: report.sessions.length, reportedSessions: report.counts.sessions,
+      expectedTasks: report.tasks.length, reportedTasks: report.counts.tasks,
+      uniqueAttempts: attemptIds.size, uniqueSessions: sessionIds.size });
   for (const task of report.tasks) {
     if (!same(task.current, report.axes.tasks.records.find(t => t.taskId === task.current.taskId)) ||
       task.cumulative.attempts !== task.attempts.length || task.cumulative.reworks !== task.attempts.filter(a => a.rework !== null).length ||
@@ -107,6 +111,13 @@ export function validateFeatureReportWire(value: unknown, validate: {
         (primarySession !== undefined && (primarySession.attemptId !== a.id || primarySession.inputRef !== a.inputRef))) malformed();
       previousNumber = a.number;
     }
+  }
+  for (const a of report.planningAttempts) {
+    const primary = report.sessions.find(s => s.id === a.sessionId);
+    if (taskIds.has(a.taskId) || a.featureId !== report.feature.featureId || !runIds.has(a.runId)
+      || a.diagnostics.some(d => d.attemptId !== a.id || d.projectId !== a.projectId)
+      || !same(a.sessionIds, report.sessions.filter(s => s.attemptId === a.id).map(s => s.id))
+      || (primary !== undefined && (primary.attemptId !== a.id || primary.inputRef !== a.inputRef))) malformed();
   }
   for (const s of report.sessions) {
     if (!attemptIds.has(s.attemptId) || (s.parentSessionId !== null && !sessionIds.has(s.parentSessionId))) malformed();
@@ -129,7 +140,7 @@ export function validateFeatureReportWire(value: unknown, validate: {
     report.operations.some(o => o.featureId !== report.feature.featureId) ||
     report.timing.totalSessions !== report.sessions.length ||
     report.timing.measuredSessions !== report.sessions.filter(s => s.durationMs !== null).length ||
-    report.tasks.some(t => t.attempts.some(a => a.completeness === 'complete' && a.issues.length > 0)) ||
+    attempts.some(a => a.completeness === 'complete' && a.issues.length > 0) ||
     (report.completeness === 'complete' && (report.issues.length > 0 || report.timing.completeness !== 'complete' ||
       attempts.some(a => a.completeness !== 'complete') || report.sessions.some(s => s.completeness !== 'complete')))) malformed();
   return report;

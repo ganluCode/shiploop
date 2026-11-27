@@ -5,7 +5,7 @@ import { validateFeaturePlanInput, type ValidatedFeaturePlan } from '../ports/fe
 
 /** Candidate IDs are local authoring labels. Preserve existing identities and
  * deterministically scope new labels that another Feature already owns. */
-export function bindPlanningTaskIdentities(transaction: CommandTransaction, projectId: string,
+export function bindPlanningTaskIdentities(transaction: Pick<CommandTransaction, 'getTaskFeatureLinks'>, projectId: string,
   featureId: string, plan: ValidatedFeaturePlan) {
   const scoped = (id: string) => 'task-' + createHash('sha256')
     .update(JSON.stringify(['shiploop:planning-task:v1', projectId, featureId, id])).digest('hex');

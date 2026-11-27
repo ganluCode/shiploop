@@ -4,7 +4,7 @@
  * 设计依据：FR-2 / PRD §3.1 保留政策与 core-design/08 §2 命令面。
  *
  * 不变量：
- * - 政策唯一来源是全局当前配置（payload 为空对象；客户端不能自带政策或
+ * - 政策唯一来源是全局当前配置（客户端不能自带政策或
  *   限额）；未配置保留段 → rejected（conflict / retention_policy_not_configured），
  *   不注入默认值也不伪造执行；
  * - 授权在 commandService 信封阶段完成（global scope + settings.global.write，
@@ -117,7 +117,18 @@ export function createRetentionCleanupCommandHandler(options: {
       }
 
       // 文件副作用在事务外；operationId 绑定命令身份（重放/续跑不换身份）。
-      const run = await options.cleanup.execute({ operationId: envelope.commandId, policy, nowUtcMs: timestamp });
+      const previewDigest = envelope.payload.previewDigest;
+      let run;
+      try {
+        run = await options.cleanup.execute({ operationId: envelope.commandId, policy, nowUtcMs: timestamp,
+          ...(typeof previewDigest === 'string' ? { previewDigest } : {}) });
+      } catch (error) {
+        if (!isStorageError(error, 'conflict') || error.details?.reason !== 'retention_preview_stale') throw error;
+        const receipt = createRejectedReceipt({ ...identity, error: new PublicError('conflict',
+          RETENTION_CLEANUP_COMMAND_OPERATION, 'Cleanup preview expired', { details: { reason: 'retention_preview_stale' } }) });
+        options.atomicStore.transact(RETENTION_CLEANUP_COMMAND_OPERATION, transaction => transaction.saveReceipt(receipt));
+        return receipt;
+      }
       const receipt = createCompletedReceipt({
         ...identity,
         resultRef: createResultRef(randomBytes(32)),

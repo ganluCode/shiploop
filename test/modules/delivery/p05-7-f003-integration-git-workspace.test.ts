@@ -143,7 +143,7 @@ describe('P05-7 F-003 deterministic integration Git workspace', () => {
     const cleaned = await f.workspace.cleanup(merged.workspace!);
     expect(cleaned.status).toBe('cleaned');
   });
-  it('[case:integration-rejects-dirty-source-and-head-drift] blocks before creating an integration worktree', async () => {
+  it('[case:integration-rejects-dirty-source] blocks before creating an integration worktree', async () => {
     const dirty = fixture();
     writeFileSync(join(dirty.repo, 'untracked.txt'), 'dirty\n');
     const dirtyResult = await dirty.workspace.prepare({ plan: dirty.plan, integrationPath: dirty.integrationPath,
@@ -152,12 +152,26 @@ describe('P05-7 F-003 deterministic integration Git workspace', () => {
     expect(dirtyResult.reason).toBe('source_dirty');
     expect(existsSync(dirty.integrationPath)).toBe(false);
 
+  });
+
+  it('[case:integration-frozen-base-after-source-advance] excludes later source commits and preserves the checkout', async () => {
     const drift = fixture();
-    commit(drift.repo, 'drift.txt', 'drift\n', 'drift');
+    const advanced = commit(drift.repo, 'drift.txt', 'drift\n', 'drift');
+    const beforeRefs = git(drift.repo, ['for-each-ref', '--format=%(refname) %(objectname)']);
+    const beforeIndex = digest(readFileSync(join(drift.repo, '.git', 'index')));
     const driftResult = await drift.workspace.prepare({ plan: drift.plan, integrationPath: drift.integrationPath,
       owner: { ownerId: 'owner-1', ownerVersion: 1 }, gitIdentity: { name: 'ShipLoop', email: 'shiploop@example.test', confirmed: true } });
-    expect(driftResult.status).toBe('blocked');
-    expect(driftResult.reason).toBe('target_head_drift');
-    expect(existsSync(drift.integrationPath)).toBe(false);
+    expect(driftResult.status).toBe('ready');
+    expect(git(drift.integrationPath, ['rev-parse', 'HEAD'])).toBe(drift.base);
+    const merged = await drift.workspace.merge(driftResult.workspace!);
+    expect(merged.status).toBe('succeeded');
+    expect(existsSync(join(drift.integrationPath, 'drift.txt'))).toBe(false);
+    expect(readFileSync(join(drift.integrationPath, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(readFileSync(join(drift.integrationPath, 'b.txt'), 'utf8')).toBe('b\n');
+    expect(git(drift.repo, ['rev-parse', 'HEAD'])).toBe(advanced);
+    expect(readFileSync(join(drift.repo, 'drift.txt'), 'utf8')).toBe('drift\n');
+    expect(git(drift.repo, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(beforeRefs);
+    expect(digest(readFileSync(join(drift.repo, '.git', 'index')))).toBe(beforeIndex);
+    expect((await drift.workspace.cleanup(merged.workspace!)).status).toBe('cleaned');
   });
 });

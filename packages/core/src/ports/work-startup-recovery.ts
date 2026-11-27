@@ -13,14 +13,14 @@ export interface WorkStartupRecoveryTarget {
   readonly executionStage: string;
   readonly processIdentity: CommandProcessIdentity | null;
   readonly verificationProcesses?: readonly CommandProcessIdentity[];
+  /** Immutable stopped Runtime settlement when its process lease was already released. */
+  readonly stopEvidenceRef?: string;
   readonly gaps: readonly string[];
 }
 export interface WorkStartupRecoveryEvidence extends WorkStartupRecoveryTarget {
   readonly schemaVersion: 1;
   readonly kind: 'work-startup-recovery';
   readonly stopConfirmed: boolean;
-  /** Verified immutable Runtime settlement, used when stopped Planner leases have already been released. */
-  readonly stopEvidenceRef?: string;
   readonly observedAtUtcMs: number;
   readonly workspaceReconciled: false;
   /** Monotonic observation revision; schemaVersion remains the evidence contract version. */
@@ -29,8 +29,12 @@ export interface WorkStartupRecoveryEvidence extends WorkStartupRecoveryTarget {
   readonly previousObservationAtUtcMs?: number | null;
 }
 export interface WorkStartupRecoveryStore {
+  /** Only stopped failed verifiers in the explicit resume scope; never scans or fences active Runs. */
+  settleFailedVerificationDispatch?(projectId: string, runId: string): boolean;
+  fenceFailedVerificationTargets?(projectId: string, targetKind: 'run' | 'batch' | 'feature',
+    targetId: string): readonly WorkStartupRecoveryTarget[];
   /** Short transaction: scan, quarantine and revoke old write eligibility before process I/O. */
-  fence(): { readonly targets: readonly WorkStartupRecoveryTarget[]; readonly limited: boolean;
+  fence(options?: { readonly recoverUnstartedPlannerStops?: boolean }): { readonly targets: readonly WorkStartupRecoveryTarget[]; readonly limited: boolean;
     readonly retained: boolean; readonly dispatchBlocked?: boolean; readonly reconcilable: readonly WorkStartupRecoveryEvidence[] };
   /** Resume Artifact publication from the durable observation, without repeating stop I/O. */
   readObservation(target: WorkStartupRecoveryTarget): WorkStartupRecoveryEvidence | null;
@@ -51,6 +55,8 @@ export interface WorkStartupRecoveryOptions {
   readonly isolatedRestore?: boolean;
   readonly store: WorkStartupRecoveryStore;
   readonly process: Pick<CommandProcessPort, 'recoverStop'>;
+  /** Online recovery observes stop without signalling a potentially live process. */
+  readonly stoppedProcess?: Pick<CommandProcessPort, 'recoverStop'>;
   readonly publishEvidence: (projectId: string, evidence: WorkStartupRecoveryEvidence) => Promise<string>;
   /** P03-9 / F-006: optional Git/worktree/recording reconciliation after stopped evidence exists. */
   readonly reconcile?: (evidence: WorkStartupRecoveryEvidence) => Promise<WorkRecoveryReconciliationResult>;

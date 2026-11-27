@@ -472,7 +472,7 @@ describe('P06-6 / F-008 策略与四层标签纵向集成（真实 Host + Batch/
     const scopedPreview = await s.client.previewTaskStrategyReapplication(s.projectId, [s.protectedPendingTaskId]);
     expect(scopedPreview.status).toBe('blocked');
     expect(scopedPreview.blockedReasons).toEqual(
-      expect.arrayContaining(['execution_history', 'active_execution_inputs', 'authorized_batch_scope']));
+      expect.arrayContaining(['active_execution_inputs', 'authorized_batch_scope']));
     expect(scopedPreview.blockedReasons).not.toContain('task_started');
     const scopedConfirm = await s.client.reapplyTaskStrategy(confirmationOf(scopedPreview));
     expect(scopedConfirm).toMatchObject({ status: 'rejected', error: { code: 'conflict' } });

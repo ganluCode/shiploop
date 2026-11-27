@@ -1,13 +1,50 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createWorkTaskVerificationConsumer } from '../../../packages/core/src/application/work-task-verification.ts';
 import type { AttemptRecord } from '../../../packages/core/src/ports/attempt-store.ts';
-import { selectFrozenTaskChecks, taskVerificationFailureReason } from '../../../packages/core/src/adapters/work-task-verification.ts';
+import { selectFrozenTaskChecks, taskVerificationFailureReason, recordTaskVerificationFailure } from '../../../packages/core/src/adapters/work-task-verification.ts';
+import { openBindingFixture, BINDING_NOW } from '../../helpers/p03-6/input-binding-fixture.ts';
+import { createSqliteAttemptAccess } from '../../../packages/core/src/adapters/sqlite/attempt-store.ts';
+import { createSqliteNotificationDeliveryStore } from '../../../packages/core/src/adapters/sqlite/notification-delivery-store.ts';
 import { GitCommitProcessError } from '../../../packages/core/src/ports/controlled-git-commit.ts';
 import { WorkspaceInspectionError } from '../../../packages/core/src/ports/workspace-inspector.ts';
 import { StorageError } from '../../../packages/core/src/ports/errors.ts';
 import { PublicError } from '../../../packages/core/src/ports/commands.ts';
 
 describe('production Task verification consumer', () => {
+  it('atomically records a visible pause after verification delivery fails, without duplicate events or releasing leases', async () => {
+    const f = await openBindingFixture();
+    try {
+      const bound = f.claimAndLaunch('t-1');
+      const a = bound.receipt.attempt;
+      f.session.database.prepare("UPDATE attempts SET status='verifying',execution_stage='verification' WHERE id=?").run(a.id);
+      f.session.database.prepare("UPDATE runs SET status='paused',reason='verification_not_assembled' WHERE id=?").run(f.runId);
+      const attempt = createSqliteAttemptAccess(f.session).getAttempt(f.projectId, a.id);
+      const error = new StorageError('conflict', 'Git.autoPush', 'private error text', { details: {
+        reason: 'auto_push_failed_or_unknown', stage: 'push', causeReason: 'timeout', stopConfirmed: true, exitCode: null,
+      } });
+      const leases = f.session.database.prepare('SELECT * FROM workspace_leases ORDER BY id').all();
+      const budget = f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches');
+      recordTaskVerificationFailure(f.session, attempt, error, BINDING_NOW);
+      recordTaskVerificationFailure(f.session, attempt, error, BINDING_NOW);
+      expect(f.query('SELECT reason FROM runs WHERE id=?', f.runId)).toEqual({ reason: 'auto_push_push_timeout' });
+      const events = f.session.database.prepare("SELECT payload FROM state_events WHERE aggregate_id=? AND event_type='execution.run.paused'").all(f.runId) as { payload: string }[];
+      expect(events).toHaveLength(1);
+      expect(JSON.parse(events[0]!.payload)).toEqual({ paused: true });
+      expect(events[0]!.payload).not.toContain('private error text');
+      const outbox = createSqliteNotificationDeliveryStore({ session: f.session, nowUtcMs: () => BINDING_NOW });
+      outbox.projectNotificationBatch({ channelId: 'local-results', batchSize: 500 });
+      const delivery = f.query("SELECT summary_json FROM notification_deliveries WHERE event_type='execution.run.paused'") as { summary_json: string };
+      expect(JSON.parse(delivery.summary_json)).toMatchObject({ kind: 'run_paused', reason: 'auto_push_push_timeout', runId: f.runId });
+      expect(f.session.database.prepare('SELECT * FROM workspace_leases ORDER BY id').all()).toEqual(leases);
+      expect(f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches')).toEqual(budget);
+      f.session.database.prepare("UPDATE runs SET reason='user_pause',pause_requested_at=? WHERE id=?").run(BINDING_NOW, f.runId);
+      recordTaskVerificationFailure(f.session, attempt, error, BINDING_NOW);
+      expect(f.query('SELECT reason FROM runs WHERE id=?', f.runId)).toEqual({ reason: 'user_pause' });
+      f.session.database.prepare("UPDATE runs SET reason='verification_not_assembled',pause_requested_at=NULL WHERE id=?").run(f.runId);
+      recordTaskVerificationFailure(f.session, { ...attempt, hostInstanceId: 'obsolete-host' }, error, BINDING_NOW);
+      expect(f.query('SELECT reason FROM runs WHERE id=?', f.runId)).toEqual({ reason: 'verification_not_assembled' });
+    } finally { f.close(); }
+  });
   it('retains typed closeout failures without exposing arbitrary error text', () => {
     expect(taskVerificationFailureReason(new GitCommitProcessError('git_timeout', true))).toBe('task_commit_git_timeout');
     expect(taskVerificationFailureReason(new WorkspaceInspectionError('scan_timeout'))).toBe('workspace_inspection_scan_timeout');

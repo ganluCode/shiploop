@@ -140,6 +140,7 @@ export const APPLICATION_COMMAND_CAPABILITIES = [
   // 通道；HostClient/CLI 入口属 F-012）。
   'workspace.discard',
   'workspace.discard.preview',
+  'workspace.cleanup',
   'project.resource.import',
   'project.resource.enable',
   'project.resource.disable',

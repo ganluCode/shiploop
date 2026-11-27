@@ -163,12 +163,12 @@ function validateBudget(value: unknown): FeatureDispatchBudgetSnapshot {
   const raw = requirePlainObject(value, context, 'budget');
   rejectUnknownKeys(raw, ['maxTotalAttempts', 'maxRuntimeStarts', 'attemptsCreated', 'runtimeStarts', 'deadlineUtcMs'], context, 'budget');
   const deadline = raw.deadlineUtcMs;
-  if (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline < 1) {
+  if (deadline !== Infinity && (typeof deadline !== 'number' || !Number.isSafeInteger(deadline) || deadline < 1)) {
     throw validationError(context, 'budget.deadlineUtcMs', '必须是正的安全整数', deadline);
   }
   return {
-    maxTotalAttempts: validatePositiveInteger(raw.maxTotalAttempts, context, 'budget.maxTotalAttempts'),
-    maxRuntimeStarts: validatePositiveInteger(raw.maxRuntimeStarts, context, 'budget.maxRuntimeStarts'),
+    maxTotalAttempts: raw.maxTotalAttempts === Infinity ? Infinity : validatePositiveInteger(raw.maxTotalAttempts, context, 'budget.maxTotalAttempts'),
+    maxRuntimeStarts: raw.maxRuntimeStarts === Infinity ? Infinity : validatePositiveInteger(raw.maxRuntimeStarts, context, 'budget.maxRuntimeStarts'),
     attemptsCreated: validateNonNegativeInteger(raw.attemptsCreated, context, 'budget.attemptsCreated'),
     runtimeStarts: validateNonNegativeInteger(raw.runtimeStarts, context, 'budget.runtimeStarts'),
     deadlineUtcMs: deadline,

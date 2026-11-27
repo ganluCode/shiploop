@@ -150,6 +150,7 @@ describe.each(packageDirs)('package build contract: %s', (dir) => {
 
   it('declares only the pinned adapter-layer storage dependencies (P01-2 F-001) in Core; Host 仅声明 F-006 工作区依赖; CLI 仅声明 F-011 工作区依赖', () => {
     const pinned = {
+      '@streamparser/json': '0.0.22',
       'better-sqlite3': '13.0.3',
       'drizzle-orm': '0.45.3',
     };
@@ -172,7 +173,7 @@ describe.each(packageDirs)('package build contract: %s', (dir) => {
     } else if (dir === 'packages/cli') {
       // F-011（契约 §13.4）：CLI 纯面层只经包名公共面依赖 Host 公共契约；
       // 不直连 Core，不引入任何第三方依赖。
-      expect(pkg.dependencies).toEqual({ 'shiploop-host': '0.0.0' });
+      expect(pkg.dependencies).toEqual({ 'shiploop-host': '0.0.0', yaml: '2.9.0' });
       expect(pkg.devDependencies ?? {}).toEqual({});
       expect(pkg.peerDependencies ?? {}).toEqual({});
       expect(pkg.optionalDependencies ?? {}).toEqual({});
@@ -230,7 +231,7 @@ describe('Core layer boundaries', () => {
   });
 
   it('keeps the Core adapters layer free of every vendor module except the pinned storage stack', () => {
-    const allowed = ['better-sqlite3', 'drizzle-orm'];
+    const allowed = ['better-sqlite3', 'drizzle-orm', '@streamparser/json'];
     const bannedSpecifiers = [
       '@earendil-works/pi-coding-agent',
       'electron',
@@ -290,6 +291,11 @@ describe('Host and CLI entry behaviour boundaries', () => {
       file.endsWith(`${sep}bin.ts`) ||
       file.includes(`${sep}host${sep}execute.ts`) ||
       file.endsWith(`${sep}app-execute.ts`) ||
+      file.endsWith(`${sep}config-file.ts`) ||
+      file.endsWith(`${sep}debug.ts`) ||
+      file.endsWith(`${sep}config-watch.ts`) ||
+      file.endsWith(`${sep}managed-workflow.ts`) ||
+      file.endsWith(`${sep}provider-auth.ts`) ||
       file.endsWith(`${sep}shiploop-skills.ts`);
     const pureSources = allSources.filter(({ file }) => !isExecutionFile(file));
     expect(pureSources.length, '纯面层至少包含 index/host barrel/args/help/output').toBeGreaterThanOrEqual(5);
@@ -322,7 +328,12 @@ describe('Host and CLI entry behaviour boundaries', () => {
     expect(executionSources.map(({ file }) => file.split(sep).pop()).sort()).toEqual([
       'app-execute.ts',
       'bin.ts',
+      'config-file.ts',
+      'config-watch.ts',
+      'debug.ts',
       'execute.ts',
+      'managed-workflow.ts',
+      'provider-auth.ts',
       'shiploop-skills.ts',
     ]);
     for (const { file, code } of executionSources) {
@@ -330,7 +341,7 @@ describe('Host and CLI entry behaviour boundaries', () => {
       // F-016：app-execute.ts 是 config `--input <file>` 的显式输入文件读取层，
       // 因此允许 node:fs（只读用户显式指定的请求输入，不打开状态库、不做 HTTP/spawn）；
       // project init 的 shiploop-skills.ts 仅同步官方资源；host/execute.ts 与 bin.ts 仍禁用 fs。
-      const allowsFileAccess = file.endsWith(`${sep}app-execute.ts`) || file.endsWith(`${sep}shiploop-skills.ts`);
+      const allowsFileAccess = ['app-execute.ts', 'shiploop-skills.ts', 'config-file.ts', 'managed-workflow.ts'].includes(basename(file));
       const bannedBuiltins = [
         'node:child_process',
         'node:net',
@@ -344,7 +355,8 @@ describe('Host and CLI entry behaviour boundaries', () => {
         if (specifier.startsWith('.') || specifier.startsWith('node:')) {
           continue;
         }
-        expect(specifier, `${file} may only depend on the shiploop-host public entry`).toBe('shiploop-host');
+        expect(specifier, `${file} may only depend on approved public entries`).toBe(
+          basename(file) === 'config-file.ts' && specifier === 'yaml' ? 'yaml' : 'shiploop-host');
       }
     }
     // F-012：显式入口 bin.ts 存在（shebang），package.json bin 指向 dist/bin.js。
@@ -352,7 +364,7 @@ describe('Host and CLI entry behaviour boundaries', () => {
     expect(binFiles).toHaveLength(1);
     const cliPkg = readJson('packages/cli/package.json');
     expect(cliPkg.bin).toEqual({ shiploop: './dist/bin.js' });
-    expect(cliPkg.dependencies).toEqual({ 'shiploop-host': '0.0.0' });
+    expect(cliPkg.dependencies).toEqual({ 'shiploop-host': '0.0.0', yaml: '2.9.0' });
     // 公共 barrel 不得 re-export 执行层（import 公共面不得装入 runHostCli）；
     // 只检查 import/export 语句，不禁注释对 F-012 边界的说明。
     const entryImportPattern = /(?:from|import)\s+['"][^'\"]*(?:execute|bin|shiploop-skills)\.js['"]/;
@@ -418,7 +430,7 @@ describe('Host and CLI entry behaviour boundaries', () => {
         expect(Object.keys(currentHostDependencies)).toContain(specifier.split('/').slice(0, 2).join('/'));
       }
       for (const banned of bannedInRuntime) {
-        if (banned === 'node:child_process' && basename(file) === 'mcp-stdio.ts') continue;
+        if (banned === 'node:child_process' && ['mcp-stdio.ts', 'production-command-tools.ts', 'production-project-documents.ts'].includes(basename(file))) continue;
         if (banned === '@earendil-works/pi-coding-agent' && piSdkRuntimeFiles.has(basename(file))) continue;
         const offenders = specifiers.filter((specifier) => specifierMatches(specifier, banned));
         expect(offenders, `${file} must not import ${banned}`).toHaveLength(0);
@@ -427,7 +439,9 @@ describe('Host and CLI entry behaviour boundaries', () => {
       const codeWithoutComments = code
         .replaceAll(/\/\*[\s\S]*?\*\//g, '')
         .replaceAll(/^\s*\/\/.*$/gm, '');
-      expect(codeWithoutComments, `${file} must not read process.argv directly`).not.toContain('process.argv');
+      if (basename(file) !== 'production-pi-runner.ts') {
+        expect(codeWithoutComments, `${file} must not read process.argv directly`).not.toContain('process.argv');
+      } else expect(codeWithoutComments).toContain('fileURLToPath(import.meta.url)');
     }
     // 显式执行入口存在且只经 runtime 公共面启动（契约 §13.1）。
     const startEntry = readText('packages/host/src/start.ts');
@@ -463,7 +477,9 @@ describe('Host and CLI entry behaviour boundaries', () => {
       for (const banned of bannedInClient) {
         // F-013 唯一例外是经过依赖闭包验证的纯协议入口，根/其他子路径仍拒绝。
         const offenders = specifiers.filter((specifier) =>
-          specifierMatches(specifier, banned) && specifier !== 'shiploop-core/protocol');
+          specifierMatches(specifier, banned) && specifier !== 'shiploop-core/protocol'
+          && !(banned === 'shiploop-core' && /^\s*import\s+type\b/m.test(code)
+            && !code.match(/^\s*(?:import|export)(?!\s+type\b)[^;]*?from\s+['"]shiploop-core['"]/m)));
         expect(offenders, `${file} must not import ${banned}`).toHaveLength(0);
       }
       // 客户端绝不监听端口、不读 argv/env（发现/凭据读取一律经 storage/）。

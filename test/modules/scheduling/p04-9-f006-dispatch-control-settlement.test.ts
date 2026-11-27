@@ -309,6 +309,7 @@ describe('F-006 Work 组合根的暂停/取消与派发结算', () => {
     fixtures.push(fixture);
     const core = await openFakeCoreApplication({ dataRoot: fixture.box.dataRoot, capabilityCatalog: fakeCatalog(),
       nowUtcMs: () => BINDING_NOW,
+      workTaskVerificationFactory: null,
       fake: { providers: [{ providerId: 'test-provider', models: ['fake-model'] }],
         script: { schemaVersion: 1, steps: [{ op: 'message', role: 'assistant', text: 'F-006 pause' }] } } });
     cores.push(core);
@@ -365,6 +366,7 @@ describe('F-006 Work 组合根的暂停/取消与派发结算', () => {
     const hold = createFakeRuntimeGate();
     const core = await openFakeCoreApplication({ dataRoot: fixture.box.dataRoot, capabilityCatalog: fakeCatalog(),
       nowUtcMs: () => BINDING_NOW,
+      workTaskVerificationFactory: null,
       fake: { providers: [{ providerId: 'test-provider', models: ['fake-model'] }],
         script: { schemaVersion: 1, steps: [{ op: 'await_gate', name: 'hold' }] },
         gates: { hold } } });

@@ -21,6 +21,13 @@ function preview() {
 }
 
 describe('P06-6 F-003 策略重应用公开 wire', () => {
+  it('accepts the taskEdit source emitted by the official strategy update command', () => {
+    const value = preview();
+    value.items[0]!.current.configSource = 'task_edit';
+    value.items[0]!.current.configSourceKey = 'taskEdit';
+    expect(validateTaskStrategyReapplicationPreview(value)).toEqual(value);
+    expect(validateTaskStrategyReapplicationPreviewWire(value)).toEqual(value);
+  });
   it('[case:wire-schema-authority] Core 与 Host 共用响应 schema，拒绝遗漏字段、身份不一致、伪计数及敏感扩展', () => {
     const valid = preview();
     expect(validateTaskStrategyReapplicationPreview(valid)).toEqual(valid);

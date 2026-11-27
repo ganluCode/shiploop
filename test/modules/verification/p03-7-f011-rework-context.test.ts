@@ -155,6 +155,7 @@ function expectContextError(error: unknown, code: string, field?: string): void 
 function recomputeReworkSnapshotDigest(input: Record<string, unknown>): string {
   const validated = validateContextBuildInput(input);
   const business = {
+    locale: validated.locale ?? 'zh-CN',
     schemaVersion: CONTEXT_INPUT_SCHEMA_VERSION,
     projectId: validated.projectId,
     featureId: validated.featureId,
@@ -170,6 +171,7 @@ function recomputeReworkSnapshotDigest(input: Record<string, unknown>): string {
       configSourceKey: validated.task.configSourceKey,
     },
     checkPolicy: validated.checkPolicy,
+    ...(validated.deliveryPolicy === undefined ? {} : { deliveryPolicy: validated.deliveryPolicy }),
     permissions: validated.permissions,
     requiredInputs: validated.requiredInputs,
     rework: validated.rework,

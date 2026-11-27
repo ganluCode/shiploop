@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { controlledGitCommitLockId, gitAgentIntegrationCommitResult, readGitAgentIntegrationCommitBinding } from '../ports/git-agent-integration-commit.js';
+import { controlledGitCommitLockId, controlledGitCommitParents, gitAgentIntegrationCommitResult, readGitAgentIntegrationCommitBinding } from '../ports/git-agent-integration-commit.js';
 import { StorageError } from '../ports/errors.js';
 import { isUuidV4 } from '../ports/commands.js';
 import { validateStableId } from '../ports/validation.js';
@@ -121,22 +121,24 @@ export function createGitCommitReconciliationService(deps: any): any {
       let actual;
       try { actual = await driver.facts(); }
       catch {
-        const operation = deps.transact(() => {
-          current();
-          const latest = deps.operations.getGitOperation(request.projectId, request.operationId);
-          if (latest.status !== 'pending') return latest;
-          return deps.operations.finalizeGitOperation({ projectId: intent.projectId, operationId: intent.operationId,
-            expectedRevision: original.revision, status: 'unknown', actualCommit: null, actualTree: null,
-            exitCode: null, durationMs: null, reasonCode: 'git_facts_unavailable',
-            deliveryStatus: intent.operationType === 'task_commit' || intent.operationType === 'integration_commit' ? 'not_requested' : 'pending', settledAtUtcMs: now() }).operation;
-        });
-        return recorded(operation);
+        current();
+        const latest = deps.operations.getGitOperation(request.projectId, request.operationId);
+        if (latest.status !== 'pending') {
+          releaseClaim = latest.status !== 'unknown';
+          return recorded(latest);
+        }
+        // An unavailable observation adds no evidence about the original write.
+        return { outcome: 'unknown', reasonCode: 'git_facts_unavailable', operation: latest };
       }
       const before = await deps.inspector.inspect(baseline);
       current();
       if (before.repository.headCommit !== actual.head) fail('head_changed_during_reconciliation');
       const observed = observeGitCommit(intent, actual);
-      if (observed.outcome === 'not_executed') {
+      // An unchanged verified tree needs no commit process. Reconcile this as
+      // no_change only after the same source, approval and index checks below.
+      const noChange = observed.outcome === 'not_executed' && actual.tree === intent.candidateTree
+        && controlledGitCommitParents(intent).length === 1;
+      if (observed.outcome === 'not_executed' && !noChange) {
         return { outcome: 'not_executed', reasonCode: 'commit_not_observed', operation: original };
       }
       let unknownReason = observed.outcome === 'unknown' ? observed.reasonCode : null;
@@ -171,7 +173,7 @@ export function createGitCommitReconciliationService(deps: any): any {
         const latest = deps.operations.getGitOperation(request.projectId, request.operationId);
         if (latest.status !== 'pending') return latest;
         return deps.operations.finalizeGitOperation({ projectId: intent.projectId, operationId: intent.operationId,
-          expectedRevision: original.revision, status: unknownReason ? 'unknown' : reason ? 'failed' : 'succeeded',
+          expectedRevision: original.revision, status: unknownReason ? 'unknown' : reason ? 'failed' : noChange ? 'no_change' : 'succeeded',
           actualCommit: unknownReason ? null : actual.head, actualTree: unknownReason ? null : actual.tree,
           exitCode: null, durationMs: null, reasonCode: reason,
           deliveryStatus: intent.operationType === 'task_commit' || intent.operationType === 'integration_commit' ? 'not_requested' : unknownReason ? 'pending' : reason ? 'failed' : 'succeeded',

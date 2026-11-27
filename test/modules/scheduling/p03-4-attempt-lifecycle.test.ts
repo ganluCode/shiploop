@@ -154,6 +154,8 @@ describe('F-005 fenced Attempt lifecycle', () => {
         .toEqual({ attempt_counter: 1, code_attempts_used: 0, status: 'failed' });
       expect(f.box.session.database.prepare('SELECT attempts_created FROM execution_batches').get()).toEqual({ attempts_created: 1 });
       expect(f.box.session.database.prepare('SELECT * FROM workspace_leases').all()).toEqual([]);
+      expect(f.box.session.database.prepare('SELECT status,reason FROM runs').get())
+        .toEqual({ status: 'paused', reason: 'preparation_failed' });
       expect(f.evaluate().readyTaskIds).toEqual([]);
     } finally { f.box.close(); }
   });

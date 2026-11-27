@@ -27,6 +27,8 @@
  * 真实 provider/model 调用：not_run（未获额外授权；全部为 FakeRuntime 离线执行）。
  */
 import { randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { CommandReceipt } from '../../../packages/core/src/ports/commands.ts';
@@ -34,9 +36,12 @@ import { PLANNING_START_OPERATION } from '../../../packages/core/src/ports/plann
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createSqliteAtomicCommandStore } from '../../../packages/core/src/adapters/sqlite/atomic-commands.ts';
 import { createWorkWorkspaceAuthority } from '../../../packages/core/src/adapters/fs/work-workspace.ts';
+import { createRepositoryInspector } from '../../../packages/core/src/adapters/fs/repository-inspector.ts';
+import { readStableRepositoryIdentity, repositoryDirectoryIdentities } from '../../../packages/core/src/adapters/fs/repository-identity.ts';
 import {
   F007_NOW_BASE,
   F007_STANDARD_STEPS,
+  openF007Fixture,
   openF007ControlFixture,
   type F007Fixture,
 } from '../../helpers/planning/p05-1-f007-fixture.ts';
@@ -122,6 +127,55 @@ function readPlanningAttempt(f: F007Fixture): {
 }
 
 describe('P05-1 / F-009 规划取消、超时与失败的停止/结算控制', () => {
+  it('prepares a real queued Planner baseline after explicit remount evidence is registered', async () => {
+    const actual = createRepositoryInspector();
+    let remounted = false;
+    const f = await openF007Fixture({ prefix: 'shiploop-planning-remount-', skipSeedWorkspace: true,
+      repositoryInspector: { async inspect(path) {
+        const observed = await actual.inspect(path);
+        const common = observed.gitCommonDir!;
+        const stat = lstatSync(common, { bigint: true });
+        const identity = repositoryDirectoryIdentities(common, { ...stat, dev: remounted ? stat.dev + 1n : stat.dev });
+        return { ...observed, repoIdentity: identity!.legacy };
+      } },
+    });
+    fixtures.push(f);
+    const binding = f.query('SELECT id,repo_identity,git_common_dir,binding_revision FROM repository_bindings WHERE project_id=?', f.projectId);
+    remounted = true;
+    const prepare = () => f.core.planningInputPrepare.preparePlanningInput(f.projectId, { runId: f.planningRunId });
+    await expect(prepare()).rejects.toMatchObject({ details: { reason: 'repository_binding_changed' } });
+    const stable = readStableRepositoryIdentity(String(binding.git_common_dir));
+    expect(stable).not.toBeNull();
+    const dir = join(f.box.dataRoot, 'host', 'repository-identity');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, String(binding.id) + '.json');
+    const evidence = { schemaVersion: 1, bindingId: binding.id, projectId: f.projectId,
+      bindingRevision: binding.binding_revision, gitCommonDir: binding.git_common_dir, legacyIdentity: binding.repo_identity,
+      previousDevice: String(lstatSync(String(binding.git_common_dir), { bigint: true }).dev), stableIdentity: stable };
+    writeFileSync(file, JSON.stringify(evidence), { mode: 0o600 });
+    await expect(prepare()).resolves.toBeDefined();
+    writeFileSync(file, JSON.stringify({ ...evidence, stableIdentity: 'gitdir-sha256:' + '2'.repeat(64) }));
+    remounted = false;
+    await expect(prepare()).rejects.toMatchObject({ details: { reason: 'repository_binding_changed' } });
+    expect(f.runtimeStarts()).toBe(0);
+  });
+  it('cancels a repository-blocked queued Planner without starting a Runtime and permits replan', async () => {
+    const f = await openF007ControlFixture({ prefix: 'shiploop-planning-binding-block-', steps: standardSteps });
+    fixtures.push(f);
+    f.session.database.prepare("UPDATE runs SET reason='repository_binding_changed' WHERE id=?").run(f.planningRunId);
+    const before = batchFacts(f);
+    const target = { runId: f.planningRunId, batchId: null };
+    const revision = Number(f.query('SELECT revision AS r FROM runs WHERE id=?', f.planningRunId).r);
+    expect(completedResult(await submitCancel(f, target, revision))).toMatchObject({
+      outcome: 'cancelled', targetKind: 'run', stopStatus: 'stopped',
+    });
+    expect(f.query('SELECT status FROM planning_contexts WHERE run_id=?', f.planningRunId)).toMatchObject({ status: 'cancelled' });
+    expect(f.query('SELECT status FROM execution_batches')).toMatchObject({ status: 'cancelled' });
+    expect(batchFacts(f)).toEqual(before);
+    expect(f.runtimeStarts()).toBe(0);
+    expect((await submitPlanningStartAgain(f)).status).toBe('accepted');
+  });
+
   it('[case:planning-cancel-queued-batch-blocks-startup] 启动前以 Batch 控制命令取消：阻止认领启动且计数不变', async () => {
     const f = await openF007ControlFixture({ prefix: 'shiploop-p051-f009-queue-', steps: standardSteps });
     fixtures.push(f);

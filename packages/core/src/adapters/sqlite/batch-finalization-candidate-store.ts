@@ -105,6 +105,46 @@ export function createSqliteBatchFinalizationCandidateStore(
   const now = options.nowUtcMs ?? Date.now;
 
   return {
+    readInterruptedIntegration(projectId, batchId) {
+      const rows = session.database.prepare<[string, string], CandidateRow>(`SELECT * FROM phase_delivery_candidates
+        WHERE project_id=? AND batch_id=? AND status IN ('pending_integration','reconciliation_required') LIMIT 2`).all(projectId, batchId);
+      if (rows.length > 1) throw new StorageError('conflict', OPERATION, '存在多个待核对的 Batch 集成候选', {
+        details: { reason: 'batch_integration_reconciliation_required' },
+      });
+      return rows[0] ? candidateFromRow(rows[0]) : null;
+    },
+    recordReconciledIntegration(candidate, result) {
+      return session.transactWrite(`${OPERATION}.reconcile`, () => {
+        if (!['pending_integration','reconciliation_required'].includes(candidate.status)
+          || result.status !== 'succeeded' || !result.workspacePreserved || !result.commitSha || !result.treeSha
+          || !result.evidenceId || !result.evidenceDigest) {
+          throw new StorageError('conflict', OPERATION, '集成对账证据不足', { details: { reason: 'integration_evidence_incomplete' } });
+        }
+        const changed = session.database.prepare(`UPDATE phase_delivery_candidates
+          SET revision=revision+1, updated_at=?, status='awaiting_verification', integration=?, workspace_preserved=1
+          WHERE project_id=? AND batch_id=? AND id=? AND revision=? AND status=?`)
+          .run(now(), json(result), candidate.projectId, candidate.batchId, candidate.candidateId, candidate.revision, candidate.status);
+        if (changed.changes !== 1) throw new StorageError('conflict', OPERATION, '交付候选 revision CAS 失败', { details: { reason: 'stale_revision' } });
+        return candidateFromRow(readById(session, candidate.projectId, candidate.candidateId)!);
+      });
+    },
+    readAwaitingVerification(projectId, batchId) {
+      const rows = session.database.prepare<[string, string], CandidateRow>(`SELECT * FROM phase_delivery_candidates
+        WHERE project_id=? AND batch_id=? AND status='awaiting_verification' LIMIT 2`).all(projectId, batchId);
+      if (rows.length > 1) {
+        throw new StorageError('conflict', OPERATION, '存在多个待核对的 Batch 集成候选', {
+          details: { reason: 'batch_integration_reconciliation_required' },
+        });
+      }
+      return rows.length ? candidateFromRow(rows[0]!) : null;
+    },
+    readVerifiedCandidate(candidate) {
+      const row = session.database.prepare(`SELECT * FROM phase_delivery_candidates
+        WHERE project_id=? AND batch_id=? AND batch_revision=? AND input_digest=? AND scope_digest=?
+          AND status='ready_for_phase_approval' ORDER BY updated_at DESC,id DESC LIMIT 1`)
+        .get(candidate.projectId, candidate.batchId, candidate.batchRevision, candidate.inputDigest, candidate.scopeDigest) as CandidateRow | undefined;
+      return row ? candidateFromRow(row) : null;
+    },
     read(projectId, batchId, commandId) {
       const row = readByCommand(session, projectId, batchId, commandId);
       return row === undefined ? null : candidateFromRow(row);
@@ -120,6 +160,14 @@ export function createSqliteBatchFinalizationCandidateStore(
             });
           }
           return candidateFromRow(existing);
+        }
+        const unresolved = session.database.prepare(`SELECT id FROM phase_delivery_candidates
+          WHERE project_id=? AND batch_id=? AND status IN ('pending_integration', 'reconciliation_required', 'awaiting_verification') LIMIT 1`)
+          .get(candidate.projectId, candidate.batchId) as { id: string } | undefined;
+        if (unresolved) {
+          throw new StorageError('conflict', OPERATION, '旧 Batch 集成需要先对账', {
+            details: { reason: 'batch_integration_reconciliation_required', candidateId: unresolved.id },
+          });
         }
         const timestamp = now();
         session.database.prepare(

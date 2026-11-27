@@ -3,6 +3,8 @@ import { createFeatureCloseoutCoordinator } from '../application/feature-closeou
 import { createFeatureCloseoutVerifier } from '../application/feature-closeout-verifier.js';
 import { createFeatureCloseoutDelivery } from '../application/feature-closeout-delivery.js';
 import { createFinalizationGitDelivery } from '../application/finalization-git-delivery.js';
+import { gitCommitSourceDigest } from '../application/controlled-git-commit.js';
+import { readGitCommitInspection } from '../application/git-commit-evidence.js';
 import { evaluateFeatureFinalApproval } from '../application/feature-final-approval.js';
 import { createArtifactVerifier } from '../application/artifact-verify.js';
 import { createFeatureNodeVerificationExecutor } from '../application/node-task-verification.js';
@@ -18,6 +20,8 @@ import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { computeFinalizationOperationId } from '../ports/finalization-completion.js';
 import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
 import { StorageError } from '../ports/errors.js';
+import { FeatureCloseoutDeliveryError } from '../ports/feature-closeout.js';
+import type { GitOperationRecord } from '../ports/git-operations.js';
 import type { ArtifactStore } from '../ports/artifact-store.js';
 import type { CommandProcessPort, CommandProcessIdentity } from '../ports/command-process.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
@@ -28,6 +32,7 @@ import type { WorkRuntimeFactory } from './work-execution.js';
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
 import type { ProjectResourceService } from '../application/project-resource-service.js';
 import { mergeEffectiveSettings } from '../application/effective-settings.js';
+import { debugEvent } from '../application/execution-debug.js';
 
 type DeliveryDeps = Parameters<typeof createSqliteTaskCommitter>[0];
 
@@ -64,6 +69,7 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
     return typeof reason === 'string' && /^[a-z][a-z0-9_.-]{0,127}$/.test(reason) ? reason : 'closeout_preparation_blocked';
   }
   function pause(projectId: string, runId: string, reason: string) {
+    debugEvent('feature.paused', { projectId, runId, reason });
     atomic.transact('FeatureCloseout.pause', tx => {
       const run = tx.getExecutionRun(projectId, runId);
       if (!['queued', 'running'].includes(run.status)) return;
@@ -81,7 +87,7 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
     if (prior && ['completed', 'failed', 'blocked', 'reconcile_required'].includes(prior.stage)) return { recordHandoff: false as const };
     let context;
     try { context = contexts.read(projectId, runId); }
-    catch (error) { pause(projectId, runId, reasonOf(error)); return { recordHandoff: false as const }; }
+    catch (error) { debugEvent('feature.context.failure', { projectId, runId }, 'error', error); pause(projectId, runId, reasonOf(error)); return { recordHandoff: false as const }; }
     if (context.autoFix.status === 'blocked' || (context.autoFix.status === 'ready' && !options.repair)) {
       pause(projectId, runId, context.autoFix.status === 'blocked' ? context.autoFix.reason : 'feature_auto_fix_runtime_not_assembled');
       return { recordHandoff: false as const };
@@ -140,24 +146,62 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
             readExecutionIdentity: async () => { assertCurrent(); return { policyDigest: read().approval.checkPolicyDigest }; },
           },
         });
-        const operationId = computeFinalizationOperationId(`normal-closeout:${projectId}:${runId}`);
+        const firstOperationId = computeFinalizationOperationId(`normal-closeout:${projectId}:${runId}`);
+        const readOperation = (operationId: string) => {
+          try { return operations.getGitOperation(projectId, operationId); }
+          catch (error) {
+            if (error instanceof StorageError && error.kind === 'not_found') return null;
+            throw error;
+          }
+        };
+        const canRetryCommit = (operation: GitOperationRecord | null): boolean =>
+          operation?.status === 'failed' && operation.reasonCode === 'git_commit_failed'
+          && operation.actualCommit === operation.intent.expectedHead && operation.exitCode !== null && operation.exitCode !== 0;
+        const readDeliveryOperation = () => {
+          let id = firstOperationId;
+          let operation = readOperation(id);
+          let failed: GitOperationRecord | null = null;
+          while (operation && canRetryCommit(operation)) {
+            failed = operation;
+            id = computeFinalizationOperationId(`normal-closeout-retry:${operation.intent.operationId}`);
+            operation = readOperation(id);
+          }
+          return { id, operation, sourceOperation: operation ?? failed };
+        };
+        const inspectDelivery = async (evidenceRef: string) => {
+          const inspection = await inspector.inspect(baseline);
+          const delivery = readDeliveryOperation();
+          const operation = delivery.sourceOperation;
+          if (!operation || (operation.status !== 'succeeded' && operation.status !== 'no_change' && !canRetryCommit(operation))) {
+            return { ...delivery, inspection, codeDigest: verificationCodeIdentity(inspection).codeDigest };
+          }
+          const original = await readGitCommitInspection(operation.intent, artifacts);
+          if (!original || operation.actualCommit !== inspection.repository.headCommit
+            || operation.intent.runId !== runId || operation.intent.featureId !== key.featureId
+            || operation.intent.deliveryPolicyDigest !== context.deliveryPolicyDigest
+            || !operation.intent.verificationRefs.some(ref => ref.kind === 'verification_batch' && ref.id === evidenceRef)
+            || gitCommitSourceDigest(original) !== gitCommitSourceDigest(inspection)) {
+            throw new Error('closeout_delivery_invalidated');
+          }
+          return { ...delivery, inspection, codeDigest: verificationCodeIdentity(original).codeDigest };
+        };
         const delivery = createFeatureCloseoutDelivery({ atomic, verification, verifyEvidence,
           prepare: async (_key, evidenceRef) => {
             assertCurrent();
-            const inspection = await inspector.inspect(baseline);
+            const { codeDigest, id } = await inspectDelivery(evidenceRef);
             assertCurrent();
-            return { inputDigest: key.inputDigest, codeDigest: verificationCodeIdentity(inspection).codeDigest,
+            return { inputDigest: key.inputDigest, codeDigest,
               policyDigest: context.approval.checkPolicyDigest,
-              input: { projectId, runId, featureId: key.featureId, batchId: context.batch.id, operationId } };
+              input: { projectId, runId, featureId: key.featureId, batchId: context.batch.id, operationId: id } };
           },
           readApproval: async (_input, codeDigest) => { assertCurrent(); const gate = approval(codeDigest);
             return { valid: gate.valid, reason: gate.reason ?? 'approval_current' }; },
-          commit: { async commit() {
+          commit: { async commit(input) {
             assertCurrent();
             const row = ledger.read(projectId, runId);
             if (!row?.evidenceRef) throw new Error('closeout_verification_missing');
-            const inspection = await inspector.inspect(baseline);
-            const code = verificationCodeIdentity(inspection).codeDigest;
+            const { inspection, codeDigest: code, id: operationId } = await inspectDelivery(row.evidenceRef);
+            if (operationId !== input.operationId) throw new Error('closeout_delivery_identity_changed');
             const evidence = verification.getVerificationBatch(projectId, row.evidenceRef);
             if (evidence.status !== 'passed' || evidence.codeDigest !== code || !approval(code).valid) throw new Error('closeout_delivery_invalidated');
             await verifyEvidence(projectId, row.evidenceRef);
@@ -178,18 +222,38 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
                 owner: identity.owner, hostInstanceId: identity.hostInstanceId }, message: `Feature ${key.featureId}: verified delivery`,
               gitIdentity: context.deliveryPolicy.gitIdentity, deliveryPolicyDigest: context.deliveryPolicyDigest, assertCurrent };
             const previous = git.readOperation(projectId, operationId);
-            if (previous) {
-              if (!['succeeded', 'no_change'].includes(previous.status)
-                || !(await git.verifyOperation(request, operationId)).matched) throw new Error('closeout_git_reconcile_required');
-            } else { await git.commit(request); }
+            if (previous?.status === 'pending') {
+              const stopped = await stopVerifier.verify(options.resources.read(identity));
+              if (!stopped) throw new Error('closeout_verifier_stop_unconfirmed');
+              assertCurrent();
+              const reconciled = await git.reconcile(request, operationId);
+              if (reconciled.outcome !== 'matched') throw new Error('closeout_git_reconcile_required');
+            } else if (previous) {
+              if (!(await git.verifyOperation(request, operationId)).matched) throw new Error('closeout_git_reconcile_required');
+            } else {
+              await git.commit(request);
+            }
             const committed = operations.getGitOperation(projectId, operationId);
-            await autoPushVerifiedCommit({ session, projectId, runId, operationId,
-              boundary: 'feature', branch: baseline.branch, commit: committed.actualCommit!, policy: context.deliveryPolicy,
-              driver: options.driverFor(projectId, signal).open(baseline, assertCurrent), assertCurrent });
+            if (canRetryCommit(committed)) throw new FeatureCloseoutDeliveryError('feature_commit_retry_required');
+            if ((committed.status !== 'succeeded' && committed.status !== 'no_change') || committed.actualCommit === null) {
+              throw new Error(committed.reasonCode ?? 'closeout_git_reconcile_required');
+            }
+            try {
+              await autoPushVerifiedCommit({ session, projectId, runId, operationId,
+                boundary: 'feature', branch: baseline.branch, commit: committed.actualCommit, policy: context.deliveryPolicy,
+                driver: options.driverFor(projectId, signal).open(baseline, assertCurrent), assertCurrent });
+            } catch (error) {
+              if (error instanceof StorageError && error.details?.reason === 'auto_push_failed_or_unknown') {
+                throw new FeatureCloseoutDeliveryError(error.details.stopConfirmed === true
+                  ? 'auto_push_retry_required' : 'auto_push_stop_unconfirmed');
+              }
+              throw error;
+            }
             return committed;
           } },
         });
-        const coordinator = createFeatureCloseoutCoordinator({ store: ledger, owner: options.ownerId,
+        // The ledger identity survives restart; the separately acquired lease owns live writes.
+        const coordinator = createFeatureCloseoutCoordinator({ store: ledger, owner: prior?.owner ?? options.ownerId,
           maxRepairs: context.autoFix.status === 'ready' ? context.autoFix.maxRepairs : 0,
           consumers: {
             authorize: async () => { try { assertCurrent(); return { allowed: true, reason: 'authorized' }; }

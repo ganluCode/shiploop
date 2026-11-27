@@ -12,4 +12,6 @@ export const currentHostDependencies = {
 export const piSdkRuntimeFiles = new Set([
   'pi-adapter.ts', 'pi-authentication.ts', 'pi-inference-preflight.ts',
   'pi-native-session.ts', 'pi-request-retry.ts', 'mcp-stdio.ts', 'mcp-tool-catalog.ts',
+  'production-pi-auth.ts', 'production-pi-runner.ts',
+  'production-pi-config.ts', 'production-pi-thinking.ts', 'production-pi.ts',
 ]);

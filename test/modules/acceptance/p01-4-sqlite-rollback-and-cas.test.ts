@@ -434,7 +434,7 @@ describe('F-004 P01-FR1-ROLLBACK 组合创建回滚（真实 TEMP TRIGGER 故障
           kind: 'global',
         });
         expect(globalAfter.revision).toBe(1);
-        expect(globalAfter.payload).toEqual(globalV1);
+        expect(globalAfter.payload).toEqual({ ...globalV1, locale: 'en-US' });
         const projectSettingsAfter = await reopenedApp.configurationService.getCurrentSettings({
           kind: 'project',
           projectId: baselineProjectId,
@@ -638,7 +638,7 @@ describe('F-004 P01-FR2-ROLLBACK 当前配置更新与脱敏变更记录回滚',
           kind: 'global',
         });
         expect(globalAfter.revision).toBe(1);
-        expect(globalAfter.payload).toEqual(globalV1);
+        expect(globalAfter.payload).toEqual({ ...globalV1, locale: 'en-US' });
       } finally {
         reopenedApp.close();
       }

@@ -1,5 +1,10 @@
 /** Durable orchestration state; business completion still belongs to finalization. */
 export type FeatureCloseoutStage = 'pending' | 'verifying' | 'verified' | 'repairing' | 'committing' | 'completed' | 'failed' | 'blocked' | 'reconcile_required';
+export class FeatureCloseoutDeliveryError extends Error {
+  constructor(readonly reason: 'auto_push_retry_required' | 'auto_push_stop_unconfirmed' | 'feature_commit_retry_required') {
+    super(reason);
+  }
+}
 /** Raised only before a Verifier process is started. */
 export class FeatureCloseoutPreparationError extends Error {
   constructor(readonly reason: 'feature_check_scope_missing' | 'feature_check_policy_invalid' | 'closeout_verification_identity_changed'

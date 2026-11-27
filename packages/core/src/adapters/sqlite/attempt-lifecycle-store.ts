@@ -20,6 +20,7 @@ import { createSqliteExecutionAccess } from './execution-store.js';
 import { createSqliteAttemptAccess } from './attempt-store.js';
 import { createSqliteTaskDagStore } from './task-dag-store.js';
 import { createSqliteWorkResourceAccess } from './work-resources.js';
+import { createSqliteDispatchRecovery } from './dispatch-recovery.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
 import type { SqliteStorageSession } from './session.js';
 
@@ -277,6 +278,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
             // Preserve synthetic observations with their basis in the result Artifact; never book them as real usage.
             runtime?.result?.usage?.basis === 'reported' ? JSON.stringify({ schemaVersion: 1,
               inputTokens: runtime.result.usage.inputTokens, outputTokens: runtime.result.usage.outputTokens,
+              cacheReadTokens: runtime.result.usage.cacheReadTokens, cacheWriteTokens: runtime.result.usage.cacheWriteTokens,
+              cacheReadIncludedInInput: runtime.result.usage.cacheReadIncludedInInput,
+              cacheWriteIncludedInInput: runtime.result.usage.cacheWriteIncludedInInput,
               costMicros: runtime.result.usage.costUsdMicros,
               currency: runtime.result.usage.costUsdMicros === null ? null : 'USD' }) : null,
             now, attempt.id, valid.owner, valid.hostInstanceId, valid.executionVersion, settlementRevision, valid.executionVersion);
@@ -305,6 +309,15 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
           db.prepare(`UPDATE runs SET status = 'paused', reason = ?, revision = revision + 1, updated_at = ?
             WHERE id = ? AND project_id = ? AND status IN ('queued', 'running', 'pausing')`)
             .run(waitingFor ?? runtime.control?.reason ?? runtime.failure?.reason ?? runtime.result?.reason ?? 'runtime_failed', now, valid.runId, valid.projectId);
+        } else if (valid.kind === 'preparation_failed') {
+          const paused = db.prepare(`UPDATE runs SET status='paused',reason='preparation_failed',revision=revision+1,updated_at=?
+            WHERE id=? AND project_id=? AND status IN ('queued','running','pausing')`)
+            .run(now, valid.runId, valid.projectId);
+          if (paused.changes === 1) {
+            const run = transaction.getExecutionRun(valid.projectId, valid.runId);
+            executions.appendExecutionEventInTransaction({ projectId: valid.projectId, eventType: 'execution.run.paused',
+              aggregateType: 'run', aggregateId: valid.runId, aggregateRevision: run.revision, payload: { paused: true } });
+          }
         }
         finalizePauseIntentInTransaction(valid.projectId, valid.runId, now);
         const receipt: AttemptApplicationResult = { disposition: 'applied', attemptId: attempt.id, status, reason: null,
@@ -389,7 +402,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
       if (changed.changes !== 1) throw new StorageError('conflict', operation, 'Planning preparation failure CAS failed');
       const taskChanged = db.prepare(`UPDATE tasks SET status = 'failed', revision = revision + 1, updated_at = ?\n        WHERE id = ? AND execution_version = ? AND status = 'running'`).run(now, valid.taskId, valid.executionVersion);
       if (taskChanged.changes !== 1) throw new StorageError('conflict', operation, 'Planning preparation Task CAS failed');
-      settlePlanningRunOutcome(transaction, valid, 'failed', `planning_preparation_failed:${valid.errorKind}`, null);
+      if (transaction.getExecutionRun(valid.projectId, valid.runId).status !== 'cancelling') {
+        settlePlanningRunOutcome(transaction, valid, 'failed', `planning_preparation_failed:${valid.errorKind}`, null);
+      }
       transaction.settleTaskAttemptBudget({ projectId: valid.projectId, batchId: batchIdOf(valid), runId: valid.runId,
         taskId: valid.taskId, attemptKey: valid.attemptId, outcome: 'non_code_failure', observationDigest: digest });
       finalizePauseIntentInTransaction(valid.projectId, valid.runId, now);
@@ -451,6 +466,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
         // 保留合成观察的用量事实；绝不把未知记为 0。
         runtime.result?.usage?.basis === 'reported' ? JSON.stringify({ schemaVersion: 1,
           inputTokens: runtime.result.usage.inputTokens, outputTokens: runtime.result.usage.outputTokens,
+          cacheReadTokens: runtime.result.usage.cacheReadTokens, cacheWriteTokens: runtime.result.usage.cacheWriteTokens,
+          cacheReadIncludedInInput: runtime.result.usage.cacheReadIncludedInInput,
+          cacheWriteIncludedInInput: runtime.result.usage.cacheWriteIncludedInInput,
           costMicros: runtime.result.usage.costUsdMicros,
           currency: runtime.result.usage.costUsdMicros === null ? null : 'USD' }) : null,
         now, valid.attemptId, valid.owner, valid.hostInstanceId, valid.executionVersion, settlementRevision, valid.executionVersion);
@@ -543,9 +561,37 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
     // F-012：Runtime 正常结束后 Run 处于 verification_not_assembled 暂停是常态
     //（apply 的 runtime_settled 分支写入）；验证汇总提交必须被接受。其余暂停
     // 原因仍拒绝，不额外放行。
-    if (attempt.status !== 'verifying' || attempt.execution_stage !== 'verification' || task.status !== 'running'
+    const settledRecovery = attempt.status === 'failed' && attempt.execution_stage === 'verification'
+      && task.status === 'pending' && run.status === 'paused' && run.reason === 'infrastructure_error'
+      && valid.outcome === 'passed' && db.prepare(`SELECT b.id FROM verification_batches b
+        JOIN attempts a ON a.id=b.attempt_id AND a.project_id=b.project_id
+        JOIN runs r ON r.id=b.run_id AND r.project_id=b.project_id
+        JOIN execution_batches p ON p.id=r.batch_id AND p.project_id=r.project_id
+        WHERE b.id=? AND b.project_id=? AND b.attempt_id=? AND b.run_id=?
+          AND b.operation='TaskVerification.settledRecovery' AND a.error_kind='non_code_failure'
+          AND r.pause_requested_at IS NULL AND p.pause_requested_at IS NULL AND p.status IN ('queued','running')`)
+        .get(valid.verificationBatchId, valid.projectId, valid.attemptId, valid.runId) !== undefined;
+    if (!settledRecovery && (attempt.status !== 'verifying' || attempt.execution_stage !== 'verification' || task.status !== 'running'
       || !['queued', 'running', 'pausing', 'paused'].includes(run.status)
-      || (run.status === 'paused' && !['approval', 'verification_not_assembled', 'user_pause'].includes(run.reason ?? ''))) return ignored('invalid_transition');
+      || (run.status === 'paused' && !['approval', 'verification_not_assembled', 'user_pause'].includes(run.reason ?? '')
+        && !(run.reason === 'task_verification_failed' && db.prepare(`SELECT b.id FROM verification_batches b
+          JOIN execution_batches p ON p.id=? AND p.project_id=b.project_id
+          JOIN runs r ON r.id=b.run_id AND r.project_id=b.project_id
+          WHERE b.project_id=? AND b.id=? AND b.attempt_id=? AND b.run_id=?
+            AND b.operation='TaskVerification.recovery' AND p.status IN ('queued','running')
+            AND p.pause_requested_at IS NULL AND r.pause_requested_at IS NULL`)
+          .get(run.batch_id, valid.projectId, valid.verificationBatchId, valid.attemptId, valid.runId))
+        && !((run.reason?.startsWith('task_commit_') || run.reason === 'task_verification_failed') && valid.outcome === 'passed'
+          && db.prepare(`SELECT id FROM git_operations WHERE project_id=? AND attempt_id=? AND run_id=?
+            AND operation_type='task_commit' AND status IN ('succeeded','no_change')
+            AND execution_version=? AND code_digest=? AND actual_commit IS NOT NULL AND actual_tree=candidate_tree LIMIT 1`)
+            .get(valid.projectId, valid.attemptId, valid.runId, valid.executionVersion, valid.codeDigest))
+        && !(run.reason?.startsWith('auto_push_') && db.prepare(`SELECT p.operation_id FROM git_pushes p
+          JOIN git_operations g ON p.operation_id=g.id||':push' AND p.project_id=g.project_id
+          WHERE g.project_id=? AND g.attempt_id=? AND g.run_id=? AND g.execution_version=?
+            AND g.operation_type='task_commit' AND g.status IN ('succeeded','no_change')
+            AND p.run_id=g.run_id AND p.commit_sha=g.actual_commit AND p.status='succeeded' LIMIT 1`)
+          .get(valid.projectId, valid.attemptId, valid.runId, valid.executionVersion))))) return ignored('invalid_transition');
     let snapshot: { approval?: { planDigest?: string; checkPolicyDigest?: string; decisionId?: string } };
     try { snapshot = JSON.parse(attempt.input_snapshot) as typeof snapshot; } catch { return ignored('stale_execution_identity'); }
     const batch = db.prepare<[string], {
@@ -582,6 +628,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
       || approval.planDigest !== snapshot.approval?.planDigest
       || approval.checkPolicyDigest !== snapshot.approval?.checkPolicyDigest
       || approval.currentDecision?.id !== snapshot.approval?.decisionId;
+    if (settledRecovery && (approvalWaiting || verifierStopEvidence === undefined || resources.read(identity).leases.length !== 3)) {
+      return ignored('verification_not_ready');
+    }
     // A green verifier is not local delivery. Require an immutable, matching Git
     // receipt before releasing the workspace or making dependencies runnable.
     if (valid.outcome === 'passed' && !approvalWaiting) {
@@ -610,6 +659,20 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
         quarantineIfOccupied(identity);
         return ignored('verification_not_ready');
       }
+    }
+    if (settledRecovery) {
+      const updated = db.prepare(`UPDATE tasks SET status='passed',revision=revision+1,updated_at=?
+        WHERE project_id=? AND id=? AND execution_version=? AND status='pending' AND manual_block=0`)
+        .run(now, valid.projectId, valid.taskId, valid.executionVersion);
+      if (updated.changes !== 1) throw new StorageError('conflict', operation, 'Verification recovery Task CAS failed');
+      const counters = transaction.getTaskExecutionCounters(valid.projectId, valid.taskId);
+      appendTaskTerminalEventInTransaction({ projectId: valid.projectId, taskId: valid.taskId, attemptId: valid.attemptId,
+        runId: valid.runId, revision: counters.revision, status: 'passed', resultCategory: 'passed', resultRef: valid.verificationBatchId });
+      createSqliteDispatchRecovery(session).releaseForAttempt({ id: valid.attemptId, project_id: valid.projectId,
+        feature_id: attempt.feature_id, run_id: valid.runId, owner_id: valid.owner,
+        host_instance_id: valid.hostInstanceId, execution_version: valid.executionVersion }, now);
+      return { disposition: 'applied', attemptId: valid.attemptId, status: 'failed', reason: null, waitingFor: null,
+        runtimeCompleted: true, resultSaved: true, stopConfirmed: true, eventId: null };
     }
     const budgetReservation = transaction.getTaskAttemptReservation(valid.projectId, valid.taskId, valid.attemptId);
     const alreadyObserved = budgetReservation?.reason?.includes(valid.observationDigest) === true;

@@ -261,8 +261,10 @@ export function createSqliteProjectDeleteInventory(options: {
       const presentTables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as Array<{ name: string }>;
       for (const { name } of presentTables) {
         if (Object.hasOwn(KNOWN_PROJECT_TABLES, name)) continue;
-        const columns = db.prepare(`PRAGMA table_info(${name})`).all() as Array<{ name: string }>;
-        if (columns.some(column => column.name === 'project_id')) {
+        const identifier = `"${name.replaceAll('"', '""')}"`;
+        const columns = db.prepare(`PRAGMA table_info(${identifier})`).all() as Array<{ name: string }>;
+        if (columns.some(column => column.name === 'project_id')
+          && db.prepare(`SELECT 1 FROM ${identifier} WHERE project_id=? LIMIT 1`).get(projectId)) {
           reasons.push(`unknown_project_table:${name}`);
         }
       }

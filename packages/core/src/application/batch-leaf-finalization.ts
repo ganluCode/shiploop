@@ -113,6 +113,10 @@ export interface BatchFinalizationVerificationResult {
 }
 
 export interface BatchFinalizationCandidateStore {
+  readAwaitingVerification?(projectId: string, batchId: string): BatchFinalizationCandidate | null;
+  readInterruptedIntegration?(projectId: string, batchId: string): BatchFinalizationCandidate | null;
+  recordReconciledIntegration?(candidate: BatchFinalizationCandidate, result: BatchFinalizationIntegrationResult): BatchFinalizationCandidate;
+  readVerifiedCandidate?(candidate: BatchFinalizationCandidate): BatchFinalizationCandidate | null;
   read(projectId: string, batchId: string, commandId: string): BatchFinalizationCandidate | null;
   createCandidate(candidate: BatchFinalizationCandidate): BatchFinalizationCandidate;
   recordIntegrationResult(candidateId: string, result: BatchFinalizationIntegrationResult): BatchFinalizationCandidate;
@@ -140,7 +144,10 @@ export interface BatchFinalizationPrepareRequest {
   readonly commandId: string;
 }
 
-export interface BatchFinalizationRunRequest extends BatchFinalizationPrepareRequest { readonly repairAuthorizationId?: string }
+export interface BatchFinalizationRunRequest extends BatchFinalizationPrepareRequest {
+  readonly repairAuthorizationId?: string;
+  readonly reverification?: import('../ports/batch-delivery-commands.js').BatchReverification;
+}
 
 export type BatchFinalizationPrepareResult =
   | { readonly status: 'blocked'; readonly blockReasons: readonly string[]; readonly candidate: null }
@@ -217,8 +224,8 @@ function inputDigest(
   });
 }
 
-function candidateId(projectId: string, batchId: string, frozenInputDigest: string): string {
-  return digest('shiploop:batch-finalization-candidate:v1', { projectId, batchId, inputDigest: frozenInputDigest });
+function candidateId(projectId: string, batchId: string, commandId: string, frozenInputDigest: string): string {
+  return digest('shiploop:batch-finalization-candidate:v2', { projectId, batchId, commandId, inputDigest: frozenInputDigest });
 }
 
 function validateSnapshot(snapshot: BatchFinalizationBatchSnapshot, request: BatchFinalizationPrepareRequest): void {
@@ -310,7 +317,7 @@ function buildCandidate(
   return {
     schemaVersion: 1,
     revision: 1,
-    candidateId: candidateId(request.projectId, request.batchId, request.repairAuthorizationId === undefined ? frozenInputDigest
+    candidateId: candidateId(request.projectId, request.batchId, request.commandId, request.repairAuthorizationId === undefined ? frozenInputDigest
       : digest('shiploop:batch-repair-candidate:v1', { inputDigest: frozenInputDigest, authorizationId: request.repairAuthorizationId })),
     commandId: request.commandId,
     projectId: request.projectId,
@@ -378,6 +385,8 @@ export function createBatchLeafFinalizationService(deps: {
   readonly candidates: BatchFinalizationCandidateStore;
   readonly integrate?: (candidate: BatchFinalizationCandidate) => Promise<BatchFinalizationIntegrationResult>;
   readonly verify?: (candidate: BatchFinalizationCandidate, integration: BatchFinalizationIntegrationResult) => Promise<BatchFinalizationVerificationResult>;
+  readonly recoverVerification?: (candidate: BatchFinalizationCandidate) => Promise<BatchFinalizationVerificationResult | null>;
+  readonly recoverIntegration?: (candidate: BatchFinalizationCandidate) => Promise<BatchFinalizationIntegrationResult | null>;
 }): BatchLeafFinalizationService {
   if (!deps || !deps.batches || !deps.leaves || !deps.candidates) throw new TypeError(`${OPERATION}.create: dependencies missing`);
   const prepare = async (raw: BatchFinalizationPrepareRequest): Promise<BatchFinalizationPrepareResult> => {
@@ -402,33 +411,77 @@ export function createBatchLeafFinalizationService(deps: {
     const reasons = blockedReasons(snapshot, leaves, evidenceByFeature);
     if (reasons.length > 0) return { status: 'blocked', blockReasons: reasons, candidate: null };
     const candidate = buildCandidate(request, snapshot, leaves, evidenceByFeature);
-    return { status: 'candidate_created', blockReasons: [], candidate: deps.candidates.createCandidate(candidate) };
+    const awaiting = deps.candidates.readAwaitingVerification?.(request.projectId, request.batchId)
+      ?? deps.candidates.readInterruptedIntegration?.(request.projectId, request.batchId);
+    if (awaiting && request.repairAuthorizationId === undefined) {
+      if (awaiting.batchRevision !== candidate.batchRevision || awaiting.inputDigest !== candidate.inputDigest
+        || awaiting.scopeDigest !== candidate.scopeDigest
+        || (awaiting.status === 'awaiting_verification' ? !deps.recoverVerification : !deps.recoverIntegration)) {
+        return { status: 'blocked', blockReasons: ['batch_integration_reconciliation_required'], candidate: null };
+      }
+      return { status: 'candidate_replayed', blockReasons: [], candidate: awaiting };
+    }
+    if (request.repairAuthorizationId === undefined) {
+      const verified = deps.candidates.readVerifiedCandidate?.(candidate);
+      if (verified) return { status: 'candidate_replayed', blockReasons: [], candidate: verified };
+    }
+    try {
+      return { status: 'candidate_created', blockReasons: [], candidate: deps.candidates.createCandidate(candidate) };
+    } catch (error) {
+      if (error instanceof StorageError && error.details?.reason === 'batch_integration_reconciliation_required') {
+        return { status: 'blocked', blockReasons: [error.details.reason], candidate: null };
+      }
+      throw error;
+    }
   };
 
   const run = async (request: BatchFinalizationRunRequest): Promise<BatchFinalizationRunResult> => {
     const prepared = await prepare(request);
     if (prepared.status === 'blocked' || prepared.candidate === null) return prepared;
     let candidate = prepared.candidate;
-    if (prepared.status === 'candidate_replayed') return { status: candidate.status, blockReasons: [], candidate };
-    if (deps.integrate === undefined || deps.verify === undefined) {
-      return { status: candidate.status, blockReasons: ['integration_executor_unavailable'], candidate };
-    }
     let integration: BatchFinalizationIntegrationResult;
-    try {
-      integration = validateIntegrationResult(await deps.integrate(candidate));
-    } catch (error) {
-      integration = {
-        status: 'unknown', commitSha: null, treeSha: null, evidenceId: null, evidenceDigest: null,
-        reason: error instanceof StorageError && typeof error.details?.reason === 'string'
-          ? error.details.reason : 'integration_interrupted', workspacePreserved: true,
-      };
+    if (prepared.status === 'candidate_replayed') {
+      if (candidate.status === 'awaiting_verification' && deps.recoverVerification) {
+        const recovered = await deps.recoverVerification(candidate);
+        if (recovered !== null) {
+          candidate = deps.candidates.recordVerificationResult(candidate.candidateId, validateVerificationResult(recovered));
+        }
+      }
+      const recoverable = ['awaiting_verification', 'pending_integration', 'reconciliation_required'].includes(candidate.status);
+      const recover = recoverable && request.commandId !== candidate.commandId && deps.verify
+        && deps.candidates.recordReconciledIntegration && deps.recoverIntegration;
+      const recovered = recover ? await recover(candidate) : null;
+      if (!recovered) return { status: candidate.status, blockReasons: recoverable
+        ? ['batch_integration_reconciliation_required'] : [], candidate };
+      integration = validateIntegrationResult(recovered);
+      if (integration.status !== 'succeeded') return { status: candidate.status,
+        blockReasons: ['batch_integration_reconciliation_required', ...(integration.reason ? [integration.reason] : [])], candidate };
+      if (candidate.status !== 'awaiting_verification') {
+        candidate = deps.candidates.recordReconciledIntegration!(candidate, integration);
+      }
+    } else {
+      if (deps.integrate === undefined || deps.verify === undefined) {
+        return { status: candidate.status, blockReasons: ['integration_executor_unavailable'], candidate };
+      }
+      try {
+        integration = validateIntegrationResult(await deps.integrate(candidate));
+      } catch (error) {
+        integration = {
+          status: 'unknown', commitSha: null, treeSha: null, evidenceId: null, evidenceDigest: null,
+          reason: error instanceof StorageError && typeof error.details?.reason === 'string'
+            ? error.details.reason : 'integration_interrupted', workspacePreserved: true,
+        };
+      }
+      candidate = deps.candidates.recordIntegrationResult(candidate.candidateId, integration);
+      if (integration.status !== 'succeeded') return { status: resultStatus(integration), blockReasons: [integration.reason ?? resultStatus(integration)], candidate };
     }
-    candidate = deps.candidates.recordIntegrationResult(candidate.candidateId, integration);
-    if (integration.status !== 'succeeded') return { status: resultStatus(integration), blockReasons: [integration.reason ?? resultStatus(integration)], candidate };
     let verification: BatchFinalizationVerificationResult;
     try {
-      verification = validateVerificationResult(await deps.verify(candidate, integration));
+      verification = validateVerificationResult(await deps.verify!(candidate, integration));
     } catch (error) {
+      // Production records check intent separately. Leave the candidate recoverable
+      // so the next command can distinguish a lost receipt from work never started.
+      if (deps.recoverIntegration) throw error;
       verification = {
         status: 'inconclusive', evidenceId: null, evidenceDigest: null,
         reason: error instanceof StorageError && typeof error.details?.reason === 'string'

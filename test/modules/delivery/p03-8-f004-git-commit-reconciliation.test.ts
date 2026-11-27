@@ -28,6 +28,20 @@ function commit(f: Fixture, message = gitOperationCommitMessage(f.authorization.
 const claimed = (f: Fixture) => existsSync(join(f.baseline.gitCommonDir, 'shiploop-baseline.claim'));
 
 describe('F-004 Git commit reconciliation', () => {
+  it('keeps the intent pending when Git facts are unavailable and reconciles on retry', async () => {
+    const f = await gitCommitFixture();
+    const { verified } = await pending(f);
+    commit(f);
+    const service = createGitCommitReconciliationService({ ...f.deps,
+      driver: { open: (...args) => ({ ...f.deps.driver.open(...args), async facts() { throw new Error('Git unavailable'); } }) },
+      readVerificationInspection: () => verified });
+    expect(await service.reconcile(request(f))).toMatchObject({ outcome: 'unknown', reasonCode: 'git_facts_unavailable',
+      operation: { status: 'pending' } });
+    expect(claimed(f)).toBe(true);
+    expect(await reconciler(f, verified).reconcile(request(f))).toMatchObject({ outcome: 'matched', operation: { status: 'succeeded' } });
+    expect(git(['rev-list', '--count', 'HEAD'], f.root).trim()).toBe('2');
+  });
+
   it('repairs a lost receipt after SQLite reopen without another commit or duplicate settlement', async () => {
     const f = await gitCommitFixture();
     const verified = await f.inspector.inspect(f.baseline);

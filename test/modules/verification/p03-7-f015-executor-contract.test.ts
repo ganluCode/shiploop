@@ -33,6 +33,8 @@ import { buildVerificationPlan } from '../../../packages/core/src/application/ve
 import { createTestTargetResolver } from '../../../packages/core/src/adapters/fs/verification-target-resolver.ts';
 import { validateConfirmedTaskVerificationPolicy } from '../../../packages/core/src/ports/task-verification-policy.ts';
 import { isStorageError } from '../../../packages/core/src/ports/errors.ts';
+import { runWithDebug } from '../../../packages/core/src/application/execution-debug.ts';
+import type { DebugRecord } from '../../../packages/core/src/ports/execution-debug.ts';
 
 const STYLE_IDS = CONTRACT_STYLES.map((style) => style.styleId);
 
@@ -48,6 +50,21 @@ async function openFixture(
   openFixtures.push(fixture);
   return fixture;
 }
+
+it('retains the exact failed check diagnosis and evidence reference in debug without copying command output', async () => {
+  const fixture = await openFixture('node', { scenario: 'invalid-protocol' });
+  const records: Partial<DebugRecord>[] = [];
+  const result = await runWithDebug({ enabled: () => true, emit: (_scope, record) => { records.push(record); } },
+    { runId: 'diagnostic-run' }, () => fixture.start());
+  for (const outcome of outcomeOf(result)) {
+    expect(records).toEqual(expect.arrayContaining([expect.objectContaining({
+      event: 'verification.check.result',
+      facts: expect.objectContaining({ checkKey: outcome.checkKey, status: 'inconclusive',
+        reason: 'invalid_result_protocol', evidenceRef: outcome.outputArtifactId, stopConfirmed: true }),
+    })]));
+  }
+  expect(JSON.stringify(records)).not.toContain('contract check output');
+});
 
 describe.each(STYLE_IDS)('P03-7 F-015 跨执行器契约（%s）', (styleId) => {
   const style = contractStyle(styleId);

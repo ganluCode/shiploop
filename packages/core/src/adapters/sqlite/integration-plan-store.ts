@@ -113,7 +113,11 @@ function recordFromRow(db: Database.Database, row: PlanRow, operation = `${OPERA
   try {
     derived = createIntegrationPlan(input);
   } catch (cause) {
-    throw new StorageError('corrupt', operation, '集成计划持久快照未通过端口校验', { entity: entity(row.project_id, row.id), cause });
+    throw new StorageError('corrupt', operation, '集成计划持久快照未通过端口校验', {
+      entity: entity(row.project_id, row.id),
+      details: { reason: 'invalid_persisted_integration_plan' },
+      cause,
+    });
   }
   const blockReasons = parseJson<IntegrationPlan['blockReasons']>(row.block_reasons, 'block_reasons', row.project_id, row.id);
   const staleReasons = parseJson<IntegrationPlan['staleReasons']>(row.stale_reasons, 'stale_reasons', row.project_id, row.id);

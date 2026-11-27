@@ -86,6 +86,7 @@ interface FinalizationVerificationInputBase {
 }
 
 export interface FinalizationTaskRevalidationInput extends FinalizationVerificationInputBase {
+  readonly attemptId?: string;
   readonly taskId: string;
   readonly reasons: readonly string[];
 }

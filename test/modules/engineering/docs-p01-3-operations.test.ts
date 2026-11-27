@@ -210,7 +210,7 @@ describe('F-014 P01-3 操作说明文档', () => {
     expect(DATA_NAMESPACE).toBe('shiploop');
     expect(DATABASE_FILE_NAME).toBe('core.sqlite');
     expect(SETTINGS_SCHEMA_VERSION).toBe(2);
-    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(1);
+    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(2);
     expect(GLOBAL_SETTINGS_ID).toBe('global');
     expect(PROJECT_LIST_DEFAULT_LIMIT).toBe(50);
     expect(PROJECT_LIST_MAX_LIMIT).toBe(200);
@@ -224,6 +224,7 @@ describe('F-014 P01-3 操作说明文档', () => {
       'staging_directory',
       'artifact_content',
       'feature_worktree_directory',
+      'planning_workspace_directory',
     ]);
 
     for (const token of [

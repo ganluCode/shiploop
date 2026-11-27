@@ -101,15 +101,18 @@ export function createBatchDeliveryCommandHandler(options: {
       } else if (envelope.operation === 'execution.batch.finalize') {
         const finalized = await deps.finalization.run({ projectId: envelope.scope.projectId, batchId: envelope.payload.batchId,
           commandId: envelope.commandId, expectedBatchRevision: envelope.expectedRevision, phaseId: envelope.payload.phaseId,
+          ...(envelope.payload.reverification === undefined ? {} : { reverification: envelope.payload.reverification }),
           ...(envelope.payload.repairAuthorizationId===undefined?{}:{repairAuthorizationId:envelope.payload.repairAuthorizationId}) });
         if (finalized.status !== 'ready_for_phase_approval' || !finalized.candidate) {
           const reasons = finalized.blockReasons;
           const reason = reasons.some(r => r.includes('conflict')) ? 'integration_conflict'
             : reasons.includes('manual_block') ? 'manual_block'
             : reasons.includes('budget_exhausted') ? 'budget_exhausted'
+            : reasons.includes('batch_integration_reconciliation_required') ? 'batch_integration_reconciliation_required'
             : finalized.status === 'reconciliation_required' ? 'reconciliation_required'
             : reasons.includes('stale_revision') ? 'stale_revision' : 'batch_finalization_blocked';
-          conflict(envelope, reason);
+          const recoveryReason = reasons[0] === 'batch_integration_reconciliation_required' ? reasons[1] : undefined;
+          conflict(envelope, recoveryReason && /^[a-z][a-z0-9_]{0,63}$/.test(recoveryReason) ? recoveryReason : reason);
         }
         result = candidateResult(envelope, finalized.candidate);
       } else {

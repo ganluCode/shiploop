@@ -34,7 +34,7 @@ function options() {
     if (cmd === 'git' && args[0] === 'status' && args.includes('--porcelain')) return '';
     if (cmd === 'git' && args[0] === 'rev-parse') return 'b'.repeat(40);
     if (cmd === 'git' && args[0] === 'branch') return 'feat/p04/p04-acceptance';
-    if (cmd === 'node') return process.version;
+    if (cmd === 'node') return 'v22.19.0';
     if (cmd === 'npm') return '10.9.3';
     return 'tool-version';
   } };
@@ -85,7 +85,7 @@ it('[case:fixed-plan-isolated-env] uses fixed argv/cwd, bounded sequential execu
     expect(result.reportWritten, result.problems.join('\n')).toBe(true);
     const report = JSON.parse(readFileSync(join(result.runDir!, 'report.json'), 'utf8'));
     expect(report.git.commit).toBe(COMMIT);
-    expect(report.tools.node).toBe(process.version);
+    expect(report.tools.node).toBe('v22.19.0');
     expect(report.tools.npm).toBe('10.9.3');
     expect(report.commands.map((cmd: { exitCode: number }) => cmd.exitCode)).toEqual([0, 0]);
     expect(result.phaseAccepted).toBe(false);
@@ -263,7 +263,7 @@ it('[case:owned-report-output-is-not-source-drift] ignores only this invocation\
       if (command === 'git' && args.join(' ') === 'rev-parse HEAD') return COMMIT;
       if (command === 'git' && args[0] === 'rev-parse') return 'b'.repeat(40);
       if (command === 'git' && args[0] === 'branch') return 'feat/p04/p04-acceptance';
-      if (command === 'node') return process.version;
+      if (command === 'node') return 'v22.19.0';
       if (command === 'npm') return '10.9.3';
       return 'tool-version';
     } });

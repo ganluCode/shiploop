@@ -219,6 +219,8 @@ export interface CommandTransaction {
    * 不影响其他 Task。
    */
   updateTaskStrategy(input: unknown): TaskRecord;
+  /** Explicit execution.start authorization only; preserve passed Tasks and all historical Attempts. */
+  requeueCancelledExecutionTasks(projectId: string, featureId: string, taskIds: readonly string[]): void;
   /**
    * P03-2 / F-002：按主体身份查既设计划决策（只读；同一事务内重核「重复竞争
    * 决策」用）。subjectType 冻结 feature_plan（subjectId 即 Feature 稳定 ID）；
@@ -273,6 +275,8 @@ export interface CommandTransaction {
    * 单条件 UPDATE 更新当前预算并追加不可变修订行；任一步失败整组回滚。
    */
   reviseBatchBudget(input: unknown): BatchBudgetRevisionResult;
+  reviseRunBudget?(input: { projectId: string; batchId: string; runId: string; expectedRevision: number;
+    maxAttemptsPerRun: number; runTimeLimitMs: number }): RunRecord;
   /** Budget-only eligibility; never reopens a failed Batch or releases resources. */
   canReviseFailedFinalizationBudget?(projectId: string, batchId: string): boolean;
   /** 读取目标 Batch（同项目；缺失 not_found、跨项目 ownership 抛出，零写入）。 */

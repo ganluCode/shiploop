@@ -435,6 +435,45 @@ async function bodyPath(box: CommandsTestFixture, projectId: string, artifactId:
  * ------------------------------------------------------------------ */
 
 describe('F-006 正常制品组（视图捕获 → 组装发布 → 最终重核）', () => {
+  it('binds each rework failure artifact into the frozen required inputs with a distinct purpose', async () => {
+    const s = await setup();
+    const store = createSqliteArtifactStore(s.session);
+    const publisher = createArtifactPublisher({ artifacts: store, files: createArtifactFileStore({ dataRoot: s.box.dataRoot }),
+      limits: { maxSizeBytes: 1_000_000, timeoutMs: 60_000 } });
+    const failureEvidenceRefs = await Promise.all(['failure report', 'command output'].map(async text => {
+      const content = Buffer.from(text);
+      const { artifact: record } = await publisher.publishArtifact({ projectId: s.projectId, kind: 'failure',
+        mediaType: 'text/plain', expectedHash: sha256(content), locator: `failures/${randomUUID()}`, content: [content] });
+      return { projectId: s.projectId, artifactId: record.id, kind: record.kind, purpose: 'failure-evidence',
+        version: record.version, contentHash: record.contentHash!, sizeBytes: record.sizeBytes!,
+        locator: record.locator, mediaType: record.mediaType, origin: { kind: 'artifact' as const } };
+    }));
+    const group = await s.preparePort!.prepareExecutionInput(s.projectId, {
+      featureId: s.featureId, taskId: 't-2', items: [],
+      rework: { attemptId: 'rework-attempt', previousAttemptId: 'previous-attempt', previousTaskId: 't-2',
+        scene: { worktreeId: 'wt-1', headCommit: 'b'.repeat(40), codeDigest: 'a'.repeat(64) }, failureEvidenceRefs,
+        recovery: { selection: { mode: 'new' }, decision: { mode: 'new', reasons: ['explicit_new'] } } },
+    });
+    expect(group.requiredInputs.map(ref => ref.purpose)).toEqual(failureEvidenceRefs.map(ref => `failure-evidence:${ref.artifactId}`));
+    const body = JSON.parse(await readFile(await bodyPath(s.box, s.projectId, group.group.snapshot.artifactId), 'utf8'));
+    expect(body.rework.failureEvidenceRefs).toEqual(group.requiredInputs);
+    expect(failureEvidenceRefs.map(ref => ref.purpose)).toEqual(['failure-evidence', 'failure-evidence']);
+    await expect(s.preparePort!.prepareExecutionInput(s.projectId, {
+      featureId: s.featureId, taskId: 't-2', items: [],
+      rework: { ...body.rework, failureEvidenceRefs: [{ ...failureEvidenceRefs[0], contentHash: '0'.repeat(64) }] },
+    })).rejects.toMatchObject({ details: { reason: 'rework_evidence_mismatch' } });
+    const { captureRequiredInputs, createRequiredInputTools } = await import('../../../packages/host/src/runtime/production-required-inputs.ts');
+    const reader = { list: () => group.requiredInputs, read: async (purpose: string) => {
+      const ref = group.requiredInputs.find(ref => ref.purpose === purpose)!;
+      return { ...ref, content: await readFile(await bodyPath(s.box, s.projectId, ref.artifactId)) };
+    } };
+    const bodies = await captureRequiredInputs(reader, body.requiredInputs, s.projectId);
+    const tools = createRequiredInputTools({ refs: bodies.map(body => body.ref), locale: 'en-US',
+      read: async ref => Buffer.from(bodies.find(body => body.ref.purpose === ref.purpose)!.base64, 'base64').toString('utf8') });
+    for (const ref of group.requiredInputs) {
+      expect(await tools.tools[0]!.execute(ref.artifactId, { purpose: ref.purpose })).toMatchObject({ details: { artifactId: ref.artifactId, verified: true } });
+    }
+  });
   it('large project policies freeze only applicable Task checks while retaining the approved policy digest', async () => {
     const s = await setup();
     const checkDefinitions = Array.from({ length: 64 }, (_, index) => ({
@@ -797,7 +836,7 @@ describe('F-006 并发身份变更（最终重核 fail-closed）', () => {
     expect(s.eventCount('execution.input.prepared')).toBe(1);
   });
 
-  it('不影响 Task 副本的默认 modelMap 更新：最终重核照常通过（策略按副本使用）', async () => {
+  it('修改其他复杂度的默认模型不影响当前准备输入', async () => {
     const s = await setup();
     const { prepared, submitContext } = await prepareOnly(s, s.prepareEnvelope());
     const settingsRow = s.probe.settingsRow('project', s.projectId);
@@ -815,6 +854,19 @@ describe('F-006 并发身份变更（最终重核 fail-closed）', () => {
     const receipt = finalSubmit(s, submitContext, prepared);
     expect(receipt.status).toBe('completed');
     expect(groupResultOf(receipt).bindable).toBe(true);
+  });
+
+  it('认领前修改当前复杂度模型会拒绝旧输入，新准备使用新模型', async () => {
+    const s = await setup();
+    const { prepared, submitContext } = await prepareOnly(s, s.prepareEnvelope());
+    const settingsRow = s.probe.settingsRow('project', s.projectId) as { revision: number };
+    expect((await s.submit({ schemaVersion: 2, strategies: { modelMap: {
+      medium: { runtime: 'pi', provider: 'anthropic', model: 'claude-sonnet-2' },
+    } } }, 'settings.project.update', { scope: { kind: 'project', projectId: s.projectId }, expectedRevision: settingsRow.revision })).status).toBe('completed');
+    expect(rejectedErrorOf(finalSubmit(s, submitContext, prepared))).toMatchObject({ code: 'conflict', details: { reason: 'task_strategy_changed' } });
+    const fresh = await s.service.submit(s.owner, s.prepareEnvelope());
+    expect(fresh).toMatchObject({ status: 'completed', result: { strategyBinding: 'task_start', selectedStrategy: { model: 'claude-sonnet-2' } } });
+    expect(groupResultOf(fresh).digests.strategyCopyDigest).not.toBe(prepared.digests.strategyCopyDigest);
   });
 });
 

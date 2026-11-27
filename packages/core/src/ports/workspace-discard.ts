@@ -40,7 +40,7 @@ export const WORKSPACE_DISCARD_PREVIEW_MAX_ENTRIES = 256;
 
 /** 预览展示的当前确认阻碍（信息性；确认时由存储层重新强制）。 */
 export const WORKSPACE_DISCARD_BLOCKERS = ['workspace_status_not_discardable', 'occupancy_active',
-  'stop_evidence_missing', 'unfinished_workspace_operation', 'dependency_content_protected'] as const;
+  'stop_evidence_missing', 'unfinished_workspace_operation', 'dependency_content_protected', 'generated_content_protected'] as const;
 export type WorkspaceDiscardBlocker = typeof WORKSPACE_DISCARD_BLOCKERS[number];
 
 /** 登记后、删除前重核的门禁拒绝原因（记录为 failed operation，零删除）。 */
@@ -78,6 +78,7 @@ export interface WorkspaceDiscardPreview extends WorkspaceDiscardPreviewBinding 
     readonly ignored: readonly WorkspaceDiscardPreviewEntry[];
     /** These trees were not scanned and therefore cannot be discarded by this preview. */
     readonly excludedDependencyPaths?: readonly string[];
+    readonly excludedGeneratedPaths?: readonly string[];
     readonly counts: { readonly tracked: number; readonly untracked: number; readonly ignored: number; readonly bytes: number };
     readonly truncated: boolean;
   };

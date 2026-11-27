@@ -53,8 +53,8 @@ const triggerAssessment = objectWithOptional({
 });
 
 const cleanableComponent = objectWithOptional({
-  kind: oneOf(['backup_rotation', 'evidence_retention']),
-  status: oneOf(['not_configured', 'assessed', 'unknown']),
+  kind: oneOf(['backup_rotation', 'evidence_retention', 'progress_logs']),
+  status: oneOf(['not_configured', 'assessed', 'partial', 'unknown']),
   reason: v => v === undefined || text(v),
   bytes: v => v === undefined || natural(v),
   items: v => v === undefined || natural(v),
@@ -76,7 +76,7 @@ const diskObservation = objectWithOptional({
 });
 
 const areaUsage = objectWithOptional({
-  area: oneOf(['projects', 'staging', 'backups', 'database']),
+  area: oneOf(['projects', 'staging', 'backups', 'database', 'logs', 'cache']),
   status: oneOf(['observed', 'partial', 'unknown']),
   reason: v => v === undefined || text(v),
   bytes: v => v === undefined || natural(v),
@@ -85,6 +85,9 @@ const areaUsage = objectWithOptional({
 
 const retentionPolicy = objectWithOptional({
   evidenceRetentionDays: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 36_500),
+  progressLogRetentionDays: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 36_500),
+  progressLogCompressionDays: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 36_500),
+  orphanArtifactRetentionDays: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 36_500),
   backupRetentionDays: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 36_500),
   maxBackupCount: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1 && Number(v) <= 1_000),
   diskMinFreeBytes: v => v === undefined || (typeof v === 'number' && Number.isInteger(v) && Number(v) >= 1_048_576 && Number(v) <= 1_099_511_627_776),
@@ -118,7 +121,7 @@ const evaluationReport = objectWithOptional({
     components: array(cleanableComponent, 16),
   }),
   referencedRetained: objectWithOptional({
-    status: oneOf(['not_configured', 'assessed', 'unknown']),
+    status: oneOf(['not_configured', 'assessed', 'partial', 'unknown']),
     reason: v => v === undefined || text(v),
     bytes: v => v === undefined || natural(v),
     components: array(retainedComponent, 16),
@@ -128,6 +131,10 @@ const evaluationReport = objectWithOptional({
     entriesExamined: natural,
     budgetExhausted: v => typeof v === 'boolean',
   }),
+  cleanupPreview: v => v === undefined || object({
+    digest: input => typeof input === 'string' && /^[a-f0-9]{64}$/.test(input),
+    items: natural, bytes: natural,
+  })(v),
 });
 
 function malformed(operation: HostOperation, reason: string): never {

@@ -27,8 +27,14 @@ import type { AttemptStore } from '../ports/attempt-store.js';
 import type { VerificationStore } from '../ports/verification-store.js';
 import type { WorkResourceIdentity, WorkResourceStopVerifier, WorkResourceAccess } from '../ports/work-resources.js';
 import { StorageError } from '../ports/errors.js';
+import type { CommandTransaction } from '../ports/atomic-commands.js';
 
 export interface TaskVerificationCompletionInput {
+  /** Trusted explicit recovery only; never enables another coding execution. */
+  readonly deliveryRecovery?: boolean;
+  readonly commitRecovery?: boolean;
+  readonly verificationRecovery?: boolean;
+  readonly assertDeliveryCurrent?: (transaction?: CommandTransaction) => void;
   readonly identity: WorkResourceIdentity;
   readonly taskId: string;
   readonly runId: string;
@@ -115,7 +121,8 @@ export function createTaskVerificationCompletionService(deps: {
     //    当前占用快照复核；未确认（null）即不携带释放证据提交。
     let stopToken: object | null = null;
     try {
-      stopToken = await deps.stopVerifier.verify(deps.resources.read(identity));
+      const recovering = input.verificationRecovery || input.commitRecovery || input.deliveryRecovery;
+      stopToken = await deps.stopVerifier.verify(deps.resources.read(identity), recovering ? 'observe' : undefined);
     } catch {
       stopToken = null;
     }

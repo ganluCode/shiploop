@@ -247,6 +247,17 @@ export function createSqliteWorkSessionStore(
           : JSON.stringify(input.recordingGaps),
         input.sessionId, input.projectId, record.revision);
     if (changed.changes !== 1) fail('conflict', operation, 'Work session revision conflict', input.sessionId, input.projectId);
+    if (input.kind === 'started') {
+      // Queue time is not Run execution time; retries retain the first real start.
+      db.prepare(`UPDATE runs SET started_at=COALESCE(started_at,
+        (SELECT MIN(s.started_at) FROM sessions s JOIN attempts a ON a.project_id=s.project_id AND a.id=s.attempt_id
+          WHERE s.project_id=? AND a.run_id=?)),
+        status=CASE WHEN status='queued' AND pause_requested_at IS NULL THEN 'running' ELSE status END,
+        reason=CASE WHEN status='queued' AND pause_requested_at IS NULL THEN NULL ELSE reason END,
+        revision=revision+1,updated_at=? WHERE project_id=? AND id=?
+        AND (started_at IS NULL OR (status='queued' AND pause_requested_at IS NULL))`)
+        .run(input.projectId,attempt.run_id,timestamp,input.projectId,attempt.run_id);
+    }
     // Attempt executionStage 在同一事务内一致推进（身份 + revision CAS，旧 owner/version 拒绝）。
     if (input.executionStage != null && input.executionStage !== attempt.execution_stage) {
       const stageChanged = db.prepare(`UPDATE attempts SET execution_stage = ?, revision = revision + 1, updated_at = ?

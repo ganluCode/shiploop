@@ -61,6 +61,10 @@ shiploop execution recovery --project "$PROJECT_ID" --run "$RUN_ID" --data-root 
 ```
 
 不要使用 PID、锁文件或删除 Session 文件来停止或恢复执行。
+
+已停止的 Task 因非代码验收故障暂停并隔离时，正式 `execution resume --run` 会只核对该 Run 的进程缺席、资源/工作区归属、录制和验收证据；无需为创建恢复观察而重启 Host。代码变化要求重新验收，旧失败与累计预算保留。活动进程、停止未知或所有权漂移仍拒绝；不会扫描或中断其他并发 Feature。多 Feature 的暂停 Batch 按 Run 分别恢复，不重复 execution start。
+
+Host graceful 关闭导致的历史 cancelled Attempt，仅在已验证结算明确为 `service_close`、Run 为 user_pause、停止已确认、Task 与资源归属仍一致时允许新 Session 重试；录制中断保留为历史缺口，不续接不完整记录。人工 user_cancelled 不适用。启动恢复较慢时可显式使用 `host start --start-timeout-ms 300000`，默认仍为15000毫秒。
 # Phase 连续执行与验收范围
 
 一次 preview/start 可以选择整个 Phase；maxConcurrentWorks=1 时按 DAG 串行推进。
@@ -72,6 +76,11 @@ Phase 最终验收和放行仍单独进行。预算和截止时间会实际阻�
 多 Feature 项目使用 policies.verification.featureChecksByFeature：键为 Feature ID，
 值为已定义的局部检查 checkKey 数组；配置此映射后缺失 Feature 不回退全局检查。
 Task 检查用 requirementRefs 绑定正式 Task ID；module 级 Feature 专用检查不在 Task 执行。
+Planner 候选批准后，从回执的 `taskIdMapping` 取正式 Task ID。使用
+`policies.verification.taskChecksByFeature.<Feature ID>.<Task ID>` 登记已确认检查 ID 数组。
+配置该 Feature 后，未绑定的 Task 会在预览阶段被阻塞。Feature 验收包含本 Feature
+绑定的 Task 检查及显式 Feature 检查。新增测试文件可以在编码时创建。
+先通过 `config get` 读取当前配置和 revision，保留其他字段，再用 `config update --revision <n>` 更新。
 配置变更后，对未执行且检查政策已过期的计划重新批准，再预览整个 Phase。
 预览报告 verification_policy 时先补齐检查，不要启动模型碰运气。
 
@@ -99,6 +108,26 @@ Host 在 Feature 收尾后唤醒扫描，并保留后台补扫，自动合并并
 检查定义须 required=true 且 scope 非 project；组合范围是叶子 Feature 局部检查与该清单的并集，绝不回退全仓。
 应核对实际 Main/Client/IPC 装配、迁移注册和跨模块契约，避免“模块已实现、应用未接入”。
 真实代码冲突、未知进程停止或中断候选保留现场；`reconciliation_required` 不等于允许重新 merge。
+
+## Batch 合并后组合检查失败
+
+先执行 `execution batch-delivery <batchId> --project <id> --json`。
+`finalization.reverifyAvailable=true` 表示已合并且检查失败，可使用查询给出的
+`candidateId`、`candidateRevision`、`integrationCommitSha`、`verificationScope` 请求复验：
+
+```bash
+shiploop execution finalize "$BATCH_ID" --project "$PROJECT_ID" --phase "$PHASE_ID" \
+  --revision "$BATCH_REVISION" --reverify-candidate "$CANDIDATE_ID" \
+  --candidate-revision "$CANDIDATE_REVISION" --candidate-commit "$TESTED_COMMIT_SHA" \
+  --confirm --command-id "$COMMAND_ID" --data-root "$DATA_ROOT" --json
+```
+
+SHA 必须完整；可测试原合并提交，或干净工作区中直接继承它的单一修复提交。
+Core 重核候选/Batch CAS、Git 操作、来源、固定叶子、检查范围和停止证据，重新获取资源后只运行组合检查。
+保留原失败候选与操作，以新候选记录复验；同 commandId 重放不会再次检查。
+不重新 merge、不重跑已交付 Feature、不调用模型。通过后仍需 `phase delivery-approve`。
+此入口不处理 merge_conflict、未知停止或任意来源提交，不能和 `--repair-authorization` 同用。
+缺依赖时只复用与 manifest、锁文件及安装记录匹配的完整 npm/pnpm 依赖树；未找到可信来源时返回具体包名和检查键，不自动联网安装。
 
 ## Batch 冲突修复授权
 

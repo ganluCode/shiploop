@@ -239,7 +239,7 @@ describe('F-001 P02-4 验收契约文档', () => {
 
   it('声明的 schema/迁移版本与实现的真实常量一致', () => {
     expect(SETTINGS_SCHEMA_VERSION).toBe(2);
-    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(1);
+    expect(SETTINGS_EXPORT_FORMAT_VERSION).toBe(2);
     const migrationVersions = SQLITE_MIGRATIONS.map((migration) => migration.version);
     // P03-1 / F-002 起新增 v6 计划结构四表、P03-2 / F-002 起新增 v7 approvals 决策
     // 记录表、P03-2 / F-003 起新增 v8 approvals.check_policy_digest 检查政策身份绑定、

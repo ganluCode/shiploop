@@ -1,4 +1,5 @@
 import { StorageError } from '../ports/errors.js';
+import { debugEvent, debugSpan, withDebugScope } from './execution-debug.js';
 import { PublicError } from '../ports/commands.js';
 import type {
   SchedulerCandidate,
@@ -130,11 +131,29 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
   }
 
   async function processRun(projectId: string, runId: string): Promise<SchedulerRunResult> {
+    return withDebugScope({ projectId, runId, commandId: undefined, taskId: undefined, attemptId: undefined }, async () => {
+      const result = await processScopedRun(projectId, runId);
+      debugEvent('scheduling.result', result);
+      return result;
+    });
+  }
+  async function processScopedRun(projectId: string, runId: string): Promise<SchedulerRunResult> {
     const initialRun = options.store.readRun(projectId, runId);
+    debugEvent('scheduling.facts', { projectId, runId, run: initialRun });
     if (options.integrationRepair !== undefined && ['queued', 'running'].includes(initialRun.status)) {
+      try {
       const consumed = await options.integrationRepair.consume({ projectId, runId });
       if (consumed) {
         const result: SchedulerRunResult = { projectId, runId, reason: 'repair_consumer_handed_off', capabilityGaps: [], claimed: false, handoff: null };
+        diagnostics.set(key(projectId, runId), result);
+        return result;
+      }
+      } catch (error) {
+        const observed = claimErrorReason(error);
+        const diagnostic = observed === 'claim_rejected' ? 'integration_repair_failed' : observed;
+        const result: SchedulerRunResult = { projectId, runId, reason: 'scheduler_exception', diagnostic,
+          capabilityGaps: [], claimed: false, handoff: null };
+        options.store.recordRunReason(projectId, runId, diagnostic);
         diagnostics.set(key(projectId, runId), result);
         return result;
       }
@@ -142,7 +161,8 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     // F-006：先结算已无活动执行的派发归属/槽位（暂停/取消/终态），再评估 DAG。
     // 结算失败不影响补扫：保留当前占槽，原因由调用方记录并可查询。
     if (options.beforeRun !== undefined) {
-      try { await options.beforeRun({ projectId, runId }); } catch (error) {
+      try { await debugSpan('integration.prepare', () => options.beforeRun!({ projectId, runId })); } catch (error) {
+        debugEvent('integration.prepare.failure', { projectId, runId }, 'error', error);
         const observed = claimErrorReason(error);
         const diagnostic = observed === 'claim_rejected' ? 'run_preparation_failed' : observed;
         const result: SchedulerRunResult = { projectId, runId, reason: 'scheduler_exception', diagnostic,
@@ -238,17 +258,21 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
           capabilityGaps: [], claimed: false, handoff: recorded ? handoff : null };
         diagnostics.set(key(projectId, runId), result);
         return result;
-      } catch {
-        options.store.recordRunReason(projectId, runId, 'handoff_delivery_failed');
+      } catch (error) {
+        const observed = claimErrorReason(error);
+        const diagnostic = observed !== 'claim_rejected' ? observed
+          : error instanceof Error && /^(finalization|closeout)_[a-z0-9_]{1,100}$/.test(error.message)
+            ? error.message : 'handoff_delivery_failed';
+        options.store.recordRunReason(projectId, runId, diagnostic);
         const result: SchedulerRunResult = { projectId, runId, reason: 'handoff_delivery_failed',
-          capabilityGaps: [], claimed: false, handoff: null };
+          diagnostic, capabilityGaps: [], claimed: false, handoff: null };
         diagnostics.set(key(projectId, runId), result);
         return result;
       }
     }
     const featureBlocked = featureAdmission({ projectId, runId, batchId: run.batchId, featureId: run.featureId });
     if (featureBlocked !== null) return featureBlocked;
-    const dag = options.dag.evaluate(projectId, runId);
+    const dag = debugSpan('task.dag', () => options.dag.evaluate(projectId, runId));
     const candidate: SchedulerCandidate = { run, dag };
     if (dag.reason === 'all_passed') {
       const handoffKey = `${runId}:feature_final_verification`;
@@ -306,7 +330,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
     const taskId = dag.readyTaskIds[0]!;
     const context: SchedulerClaimContext = { candidate, taskId };
     try {
-      const input = await options.prepareClaim!(context);
+      const input = await debugSpan('task.prepare', () => options.prepareClaim!(context), { taskId });
       if (closed) {
         return { projectId, runId, reason: 'run_control_blocked', capabilityGaps: [], claimed: false, handoff: null };
       }
@@ -314,7 +338,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
       if (prepared.projectId !== projectId || prepared.runId !== runId || prepared.taskId !== taskId) {
         throw new StorageError('validation', 'WorkScheduler.claim', 'Prepared claim identity does not match DAG candidate');
       }
-      const claimed: TaskClaimResult = options.claims!.claimTask(input);
+      const claimed: TaskClaimResult = debugSpan('task.claim', () => options.claims!.claimTask(input), { taskId });
       // claimTask owns and commits its transaction before this callback is reachable.
       if (claimed.replayed) {
         const result: SchedulerRunResult = { projectId, runId, reason: 'ready',
@@ -322,7 +346,8 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
         diagnostics.set(key(projectId, runId), result);
         return result;
       }
-      await options.consumeClaim!(claimed.receipt, context);
+      await debugSpan('task.consume', () => options.consumeClaim!(claimed.receipt, context), { taskId,
+        attemptId: claimed.receipt.attempt.id, featureId: claimed.receipt.attempt.featureId });
       const result: SchedulerRunResult = { projectId, runId, reason: 'ready',
         capabilityGaps: [], claimed: !claimed.replayed, handoff: null };
       diagnostics.set(key(projectId, runId), result);

@@ -26,14 +26,14 @@ import type { AttemptStore } from '../ports/attempt-store.js';
 import { evaluateTaskDag } from './task-dag.js';
 import { computeExecutionPermissionsDigest, TRUSTED_PROJECT_PERMISSIONS_READER, type ExecutionPermissionsReader } from '../ports/execution-input-prepare.js';
 import { computePlanningPermissionsDigest } from '../ports/planning-input-prepare.js';
-import type { WorkEvidenceRecorder, WorkEvidenceRecordingOutcome } from './work-evidence-recorder.js';
+import { WorkEvidenceRecordingError, type WorkEvidenceRecorder, type WorkEvidenceRecordingOutcome } from './work-evidence-recorder.js';
 import type { RuntimeSettlementService } from './runtime-settlement.js';
 import type { RuntimeRecoverySelection } from '../ports/runtime-recovery.js';
 import type { RuntimeStrategyV1 } from '../ports/settings-schema.js';
 import { runtimeStartReservationKey } from './runtime-start-reservation.js';
 import { isDeepStrictEqual } from 'node:util';
 import { superviseExecution, observeWithin, type ExecutionCompletion, type ExecutionSupervisionOptions, type ExecutionStopReason } from './execution-supervision.js';
-import { resolveExecutionDeadlines } from '../ports/execution-time-limits.js';
+import { resolveExecutionDeadlines, runElapsedMs } from '../ports/execution-time-limits.js';
 import type { WorkResourceStopVerifier, WorkResourceSnapshot } from '../ports/work-resources.js';
 export type { ExecutionCompletion, ExecutionSupervisionOptions, ExecutionRetentionInput } from './execution-supervision.js';
 
@@ -83,6 +83,8 @@ export interface ExecutionServiceDeps {
   readonly settlement?: RuntimeSettlementService;
   /** F-010 trusted lifecycle policy; mandatory when assembling a managed Work runner. */
   readonly supervision?: ExecutionSupervisionOptions;
+  /** Re-observe an ended Attempt's external resources during Host shutdown. */
+  readonly shutdownSafeProbe?: (identity: WorkResourceIdentity) => Promise<boolean>;
   /** Trusted event identity rule supplied by the adapter assembly. */
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;
   /** Trusted Host access assembly runs after Core input binding and before runtime admission. */
@@ -98,6 +100,8 @@ export interface ExecutionService {
   forget(projectId: string, attemptId: string): boolean;
   cancel(identity: WorkResourceIdentity): Promise<ExecutionCompletion | null>;
   close(): Promise<{ readonly closed: boolean; readonly pendingAttemptIds: readonly string[] }>;
+  /** Shutdown-only observation; never authorizes resource release or forgetting. */
+  isShutdownSafe(projectId: string, attemptId: string): boolean;
   /** In-memory evidence authority: never accepts serialized confirmed booleans. */
   readonly stopVerifier: WorkResourceStopVerifier;
 }
@@ -199,12 +203,32 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
         for (const entry of contexts.values()) entry.stop?.('service_close');
         await Promise.all([...contexts.values()].map(entry => entry.context.completion ?? Promise.all([entry.context.result, entry.context.stopped, entry.context.recording])));
       }), waitMs);
+      if (deps.shutdownSafeProbe !== undefined) {
+        for (const entry of contexts.values()) {
+          if (entry.safe || entry.shutdownSafe) continue;
+          const request = entry.context.request, work = request.identity;
+          if (work.purpose !== 'work') continue;
+          try {
+            const complete = await observeWithin(entry.context.completion ?? Promise.resolve(undefined), 1);
+            const drained = await observeWithin(Promise.all([entry.context.result, entry.context.recording]), 1);
+            if (complete?.persisted !== true || drained === undefined) continue;
+            const recording = drained[1];
+            if (recording.status !== 'fulfilled' && !(recording.reason instanceof WorkEvidenceRecordingError
+              && recording.reason.cleanupStatus === 'confirmed')) continue;
+            const identity = { projectId: request.projectId, attemptId: work.attemptId,
+              owner: request.owner.principalId, hostInstanceId: request.owner.hostInstanceId,
+              executionVersion: request.executionVersion };
+            if (await observeWithin(deps.shutdownSafeProbe(identity), waitMs) === true) entry.shutdownSafe = true;
+          } catch { /* retain occupancy when the fresh observation is inconclusive */ }
+        }
+      }
       const pendingAttemptIds = [...contexts.values()].filter(entry => !entry.safe && !entry.shutdownSafe).map(entry => entry.context.request.identity.purpose === 'work' ? entry.context.request.identity.attemptId : 'unknown');
       pendingAttemptIds.push(...[...unstarted.values()].filter(entry => !entry.safe).map(entry => entry.identity.attemptId));
       pendingAttemptIds.push(...uncertainStarts);
       return { closed: launching.size === 0 && pendingAttemptIds.length === 0, pendingAttemptIds };
     },
     get(projectId, attemptId) { return contexts.get(key(projectId, attemptId))?.context; },
+    isShutdownSafe(projectId, attemptId) { return contexts.get(key(projectId, attemptId))?.shutdownSafe === true; },
     forget(projectId, attemptId) {
       const id = key(projectId, attemptId);
       if (!(deps.supervision ? contexts.get(id)?.safe : contexts.get(id)?.settled)) return false;
@@ -293,6 +317,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
       sessionTimeLimitMs: bound.request.limits.timeoutMs,
       toolTimeLimitMs: bound.request.limits.toolTimeoutMs ?? null,
       runStartedAtUtcMs: view.run.startedAtUtcMs,
+      runElapsedMs: runElapsedMs(view.run, launchedAt),
       runTimeLimitMs: view.run.runTimeLimitMs,
       batchDeadlineUtcMs: batchDeadline,
     });
@@ -484,7 +509,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
       ? computePlanningPermissionsDigest(face.grants)
       : computeExecutionPermissionsDigest(face.grants);
     if (permissionsDigest !== attempt.inputSnapshot.digests.permissionsDigest) deny('permissions_changed');
-    if (view.run.startedAtUtcMs !== null && now - view.run.startedAtUtcMs >= view.run.runTimeLimitMs) deny('run_time_exhausted');
+    if ((runElapsedMs(view.run, now) ?? 0) >= view.run.runTimeLimitMs) deny('run_time_exhausted');
     const limits = view.batch.budgetSnapshot.batch;
     if (now >= view.batch.deadlineAtUtcMs || now >= limits.deadlineUtcMs) deny('deadline_exhausted');
     if (input.limits.toolTimeoutMs !== undefined && input.limits.toolTimeoutMs > input.limits.timeoutMs) {

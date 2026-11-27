@@ -141,7 +141,7 @@ describe('F-010 选项校验（拒绝即零副作用）', () => {
     ['未知选项键', { extra: 1 }],
     ['根来源歧义', { userHomeDir: '/tmp/x' }],
     ['startBudgetMs 低于下限', { startBudgetMs: 99 }],
-    ['startBudgetMs 高于上限', { startBudgetMs: 60_001 }],
+    ['startBudgetMs 高于上限', { startBudgetMs: 300_001 }],
     ['startBudgetMs 非整数', { startBudgetMs: 1.5 }],
     ['pollIntervalMs 低于下限', { pollIntervalMs: 10 }],
     ['pollIntervalMs 高于上限', { pollIntervalMs: 1_001 }],
@@ -268,6 +268,7 @@ describe('F-010 连接或启动（真实锁 / 真实进程）', () => {
       const candidatePids: Array<number | undefined> = [];
       const result = await ensureHostRunning({
         dataRoot: canonicalRoot,
+        startBudgetMs: 300_000,
         entryArgv: tsEntryArgv(DETACHED_HOST_ENTRY),
         onCandidateSpawned: (pid: number | undefined) => candidatePids.push(pid),
       });

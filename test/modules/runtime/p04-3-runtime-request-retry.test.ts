@@ -59,7 +59,7 @@ describe('F-003 live request retry integration', () => {
     }
   });
 
-  it('[case:F003-PI-STREAM] wraps the actual Pi stream contract without repeating tools or multiplying SDK retries', async () => {
+  it.each(['ECONNRESET', 'Request timed out.'])('[case:F003-PI-STREAM] retries the same request without repeating tools: %s', async errorMessage => {
     let calls = 0;
     const contexts: unknown[] = [];
     const usage: AssistantMessage[] = [];
@@ -68,7 +68,7 @@ describe('F-003 live request retry integration', () => {
       calls++; contexts.push(input);
       expect(options?.maxRetries).toBe(0);
       const out = createAssistantMessageEventStream();
-      const message = failed();
+      const message = { ...failed(), errorMessage };
       if (calls === 1) out.push({ type: 'error', reason: 'error', error: message });
       else out.push({ type: 'done', reason: 'stop', message: { ...message, stopReason: 'stop', errorMessage: undefined } });
       return out;
@@ -84,12 +84,12 @@ describe('F-003 live request retry integration', () => {
     expect(usage).toHaveLength(1);
   });
 
-  it('[case:F003-PI-PARTIAL] preserves a broken stream and usage as failure, including 200 followed by content', async () => {
+  it.each(['ECONNRESET', 'Request timed out.'])('[case:F003-PI-PARTIAL] preserves partial output without replay: %s', async errorMessage => {
     let calls = 0;
     const stream = wrapPiRequestStream(() => {
       calls++;
       const out = createAssistantMessageEventStream();
-      const message = failed(true);
+      const message = { ...failed(true), errorMessage };
       out.push({ type: 'start', partial: message });
       out.push({ type: 'text_delta', contentIndex: 0, delta: 'partial response', partial: message });
       out.push({ type: 'error', reason: 'error', error: message });

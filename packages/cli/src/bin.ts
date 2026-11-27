@@ -21,6 +21,7 @@ import { runAppCli } from './app-execute.js';
 import { runHostCli } from './host/execute.js';
 import { CLI_EXIT_OBSERVATION_INTERRUPTED } from './host/output.js';
 import { runProviderCli } from './provider-auth.js';
+import { runDebugCli } from './debug.js';
 import { isManagedWorkflow, runManagedWorkflow } from './managed-workflow.js';
 
 const io = {
@@ -43,7 +44,8 @@ const observesBaseline =
   (args.includes('--wait') || args.includes('--follow'));
 const watchesConfig = args[0] === 'config' && args[1] === 'watch';
 const providerCommand = args[0] === 'provider';
-if (providerCommand || (isAppCommand && (args[0] === 'events' || observesBaseline || watchesConfig))) {
+const debugCommand = args[0] === 'debug';
+if (providerCommand || debugCommand || (isAppCommand && (args[0] === 'events' || observesBaseline || watchesConfig))) {
   const controller = new AbortController();
   let forced = false;
   process.on('SIGINT', () => {
@@ -53,11 +55,12 @@ if (providerCommand || (isAppCommand && (args[0] === 'events' || observesBaselin
     forced = true;
     controller.abort();
   });
-  if (watchesConfig || providerCommand) process.on('SIGTERM', () => controller.abort());
+  if (watchesConfig || providerCommand || debugCommand) process.on('SIGTERM', () => controller.abort());
   observationSignal = controller.signal;
 }
 
-const run = isManagedWorkflow(args) ? runManagedWorkflow({ args, io, userHomeDir: homedir() })
+const run = debugCommand ? runDebugCli({ args, io, userHomeDir: homedir(), signal: observationSignal })
+  : isManagedWorkflow(args) ? runManagedWorkflow({ args, io, userHomeDir: homedir() })
   : providerCommand ? runProviderCli({ args, io, userHomeDir: homedir(), input: process.stdin, signal: observationSignal }) : isAppCommand
   ? runAppCli({
       args,

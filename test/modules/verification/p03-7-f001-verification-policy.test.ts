@@ -63,6 +63,17 @@ function validationField(error: unknown): string | undefined {
 }
 
 describe('F-001 confirmed verification policy in current settings', () => {
+  it('保留跨阶段超过128项的项目检查注册表，仍逐项拒绝后部非法定义', () => {
+    const definitions = [...checkPolicy.checkDefinitions, ...Array.from({ length: 170 }, (_, index) => ({
+      ...checkPolicy.checkDefinitions[0], checkKey: `phase-check-${index}`, requirementRefs: [],
+    }))];
+    const payload = { ...validPayload(), policies: { verification: { ...checkPolicy, checkDefinitions: definitions } } };
+    expect(validateSettingsPayload(payload, context).policies?.verification?.checkDefinitions).toHaveLength(172);
+    const invalid = structuredClone(payload);
+    invalid.policies.verification.checkDefinitions[171]!.checkKey = definitions[170]!.checkKey;
+    try { validateSettingsPayload(invalid, context); throw new Error('Expected duplicate rejection'); }
+    catch (error) { expect(validationField(error)).toBe('payload.policies.verification.checkDefinitions[171].checkKey'); }
+  });
   it('保存并读回完整 CheckDefinition、显式模块规则和全量回退引用', () => {
     const result = validateSettingsPayload(validPayload(), context);
     expect(result.policies?.verification).toEqual(checkPolicy);

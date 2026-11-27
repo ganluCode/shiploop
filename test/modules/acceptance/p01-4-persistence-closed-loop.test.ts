@@ -232,7 +232,7 @@ async function runPersistenceClosedLoop(fixture: P01AcceptanceFixture): Promise<
     expect(globalAfter).toEqual(before.globalSettings);
     expect(projectSettingsAfter).toEqual(before.projectSettings);
     expect(globalAfter.schemaVersion).toBe(2);
-    expect(globalAfter.payload).toEqual(input.globalSettings);
+    expect(globalAfter.payload).toEqual({ ...input.globalSettings, locale: 'en-US' });
     expect(projectSettingsAfter.payload).toEqual(input.projectSettings);
     expect(JSON.stringify(effectiveAfter)).toBe(JSON.stringify(before.effectiveSettings));
     expect(effectiveAfter.strategies.defaultStrategy?.source.kind).toBe('project_default');

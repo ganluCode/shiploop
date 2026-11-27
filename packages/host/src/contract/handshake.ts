@@ -13,6 +13,7 @@
 import {
   CURRENT_PROTOCOL_VERSION,
   CURRENT_SCHEMA_VERSION,
+  CURRENT_HANDSHAKE_SCHEMA_VERSION,
   EVENTS_ROUTE,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from './constants.js';
@@ -108,19 +109,19 @@ export function validateHandshakeRequestShape(input: unknown): HandshakeRequest 
 }
 
 /** 与当前 wire schema 并存、仍被接受的旧握手 schema 版本（P06-5 之前的 v5 客户端）。 */
-export const LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED: readonly number[] = Object.freeze([5]);
+export const LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED: readonly number[] = Object.freeze([5,6]);
 
 /** §8 顺序第 4/5 步：schema 未知 → 400；协议不兼容 → 426（details 给支持版本）。 */
 export function ensureHandshakeVersionCompatibility(request: HandshakeRequest): void {
   // v5 is the immediately previous lifecycle schema. It remains accepted for
   // already deployed clients; the response echoes that request version so the
   // client and Host keep the same capability shape during the handshake.
-  if (request.schemaVersion !== CURRENT_SCHEMA_VERSION && !(LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED as readonly number[]).includes(request.schemaVersion)) {
+  if (request.schemaVersion !== CURRENT_HANDSHAKE_SCHEMA_VERSION && !(LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED as readonly number[]).includes(request.schemaVersion)) {
     throw new HostProtocolError(
       'unsupported_schema_version',
       'host.handshake',
       '不支持的消息 schema 版本',
-      { details: { supportedSchemaVersions: [CURRENT_SCHEMA_VERSION, ...LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED] } },
+      { details: { supportedSchemaVersions: [CURRENT_HANDSHAKE_SCHEMA_VERSION, ...LEGACY_HANDSHAKE_SCHEMA_VERSIONS_ACCEPTED] } },
     );
   }
   if (!(SUPPORTED_PROTOCOL_VERSIONS as readonly number[]).includes(request.protocolVersion)) {
@@ -152,6 +153,7 @@ export interface HandshakeResponse {
 }
 
 export interface HandshakeResponseExpectation {
+  readonly expectedSchemaVersion?: number;
   readonly expectedHostInstanceId: string;
   readonly expectedDataRootIdentity: string;
 }
@@ -263,7 +265,7 @@ function validateCapabilities(input: unknown): HostCapabilities {
       Array.isArray(application.commands) && application.commands.includes('documents.write')).application.commands
       // Additive retirement capability: an older Host must remain queryable during a guarded upgrade.
       // Keep its advertised set unchanged; calling retirement there still returns unsupported.
-      .filter(command => command !== 'planning.retire' || Array.isArray(application.commands) && application.commands.includes(command)),
+      .filter(command => !['planning.retire','workspace.cleanup'].includes(command) || Array.isArray(application.commands) && application.commands.includes(command)),
   );
   requireStringSetEqual(
     surface,
@@ -321,9 +323,10 @@ export function validateHandshakeResponse(
     requireFieldPresent(surface, value, 'schemaVersion'),
     { min: 1, max: 2 ** 31 - 1 },
   );
-  if (schemaVersion !== CURRENT_SCHEMA_VERSION) {
+  if (![CURRENT_SCHEMA_VERSION,CURRENT_HANDSHAKE_SCHEMA_VERSION].includes(schemaVersion as typeof CURRENT_SCHEMA_VERSION)
+    || expectation.expectedSchemaVersion!==undefined&&schemaVersion!==expectation.expectedSchemaVersion) {
     throw new HostProtocolError('unsupported_schema_version', 'host.handshake', '对端返回了不支持的 schema 版本', {
-      details: { supportedSchemaVersions: [CURRENT_SCHEMA_VERSION] },
+      details: { supportedSchemaVersions: [CURRENT_HANDSHAKE_SCHEMA_VERSION,CURRENT_SCHEMA_VERSION] },
     });
   }
   const protocolVersion = requireInteger(
@@ -391,7 +394,7 @@ export function validateHandshakeResponse(
   const capabilities = validateCapabilities(requireFieldPresent(surface, value, 'capabilities'));
 
   return {
-    schemaVersion: CURRENT_SCHEMA_VERSION,
+    schemaVersion,
     protocolVersion: CURRENT_PROTOCOL_VERSION,
     hostInstanceId,
     dataRootIdentity,

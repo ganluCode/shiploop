@@ -63,9 +63,12 @@ export function createSqliteFeatureExecutionReportStore(
             .map(row => validateAttemptNotificationDiagnosticRecord({ id: row.id, projectId: row.project_id,
               attemptId: row.attempt_id, notificationDigest: row.notification_digest, reason: row.reason, occurredAtUtcMs: row.occurred_at }));
           const prefixes = [`attempts/${id}/`, ...(detail.session === null ? [] : [`sessions/${detail.session.id}/`])];
-          const evidence = db.prepare<unknown[], ArtifactRow>(`SELECT * FROM artifacts WHERE project_id = ? AND (
-            ${prefixes.map(() => 'substr(storage_locator, 1, length(?)) = ?').join(' OR ')}) ORDER BY id`)
-            .all(projectId, ...prefixes.flatMap(p => [p, p])).map(row => artifactFromRow(row, { operation: OPERATION }));
+          // Disjoint ASCII directory prefixes: '/' increments to '0' for an exact BINARY range.
+          const evidence = db.prepare<unknown[], ArtifactRow>(prefixes.map(() =>
+            'SELECT * FROM artifacts WHERE project_id = ? AND storage_locator >= ? AND storage_locator < ?')
+            .join(' UNION ALL ') + ' ORDER BY id')
+            .all(...prefixes.flatMap(p => [projectId, p, p.slice(0, -1) + '0']))
+            .map(row => artifactFromRow(row, { operation: OPERATION }));
           return { ...detail, evidence, evidenceTruncated: false, diagnostics, diagnosticsTruncated: false };
         });
         const runs = pages<{ id: string; batch_id: string; labels: string; status: FeatureDeliveryRunRow['status']; reason: string | null;
@@ -107,8 +110,8 @@ export function createSqliteFeatureExecutionReportStore(
           if (s.parentSessionId !== null) {
             const prefix = `sessions/${s.id}/`;
             for (const row of db.prepare<[string, string, string], { id: string }>(
-              'SELECT id FROM artifacts WHERE project_id = ? AND substr(storage_locator, 1, length(?)) = ? ORDER BY id')
-              .all(projectId, prefix, prefix)) refs.add(row.id);
+              'SELECT id FROM artifacts WHERE project_id = ? AND storage_locator >= ? AND storage_locator < ? ORDER BY id')
+              .all(projectId, prefix, prefix.slice(0, -1) + '0')) refs.add(row.id);
           }
         }
         for (const item of approvalItems) for (const ref of [...item.artifactRefs, ...item.decisionArtifactRefs]) refs.add(ref.artifactId);

@@ -43,6 +43,7 @@ import { validateSettingsPayload } from './settings-schema.js';
 import { validateManagedDocumentSources, type ManagedDocumentSource } from './managed-documents.js';
 import type { SettingsPayload } from './settings-schema.js';
 import type { BatchDeliveryCommandPayload, PhaseDeliveryApprovePayload } from './batch-delivery-commands.js';
+import { validateBatchReverification } from './batch-delivery-commands.js';
 import { BATCH_REPAIR_AUTHORIZE, validateBatchRepairAuthorizationPayload, type BatchRepairAuthorizationPayload } from './batch-repair-authorization.js';
 import { validatePlanningRequest } from './planning-candidates.js';
 import type { ValidatedPlanningRequest } from './planning-candidates.js';
@@ -129,6 +130,7 @@ export const APP_CAPABILITIES = [
   // P03-5 / F-010：人工丢弃受管工作区能力位（独立预览+确认操作；预览与确认
   // 共用该能力位，授权与 F-008/F-009 自动清理授权互不通用）。
   'workspace.discard',
+  'workspace.cleanup',
   // P07-3：数据备份、恢复及项目生命周期管理能力；Work 使用独立白名单。
   'data.backup',
   'data.restore',
@@ -278,6 +280,7 @@ export const COMMAND_OPERATIONS = [
   // completed 回执携带预览；复用 workspace.discard 能力位，信封层只要求
   // JSON 对象 payload，{featureId} 深校验在应用层）。
   'workspace.discard.preview',
+  'workspace.cleanup',
   // P06-3 / F-005：项目资源只允许经专用命令边界进行 CAS 变更；不复用 settings 写入。
   ...PROJECT_RESOURCE_COMMAND_OPERATIONS,
   // P07-3：备份/恢复与项目生命周期命令；整库操作仅限 local-owner。
@@ -484,6 +487,7 @@ export const COMMAND_OPERATION_SPECS: Readonly<Record<AppOperation, CommandOpera
       mutation: 'create',
       capability: 'workspace.discard',
     },
+    'workspace.cleanup': {scopeKind:'project',mutation:'create',capability:'workspace.cleanup'},
     'project.resource.import': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
     'project.resource.enable': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
     'project.resource.disable': { scopeKind: 'project', mutation: 'update', capability: 'settings.project.write' },
@@ -889,8 +893,8 @@ export interface ValidatedFeatureDeliveryPayload {
 }
 
 export interface ValidatedIntegrationStartPayload extends ValidatedFeatureDeliveryPayload {
-  readonly inputDigest: string;
-  readonly resolution?: { readonly expectedHead: string; readonly files: readonly { readonly path: string; readonly contentHash: string }[]; readonly retryVerification?: true };
+  readonly inputDigest?: string;
+  readonly resolution?: { readonly expectedHead: string; readonly files: readonly { readonly path: string; readonly contentHash: string }[]; readonly retryVerification?: true; readonly gitAgent?: true; readonly candidateCommit?: string };
 }
 
 
@@ -999,6 +1003,7 @@ export interface ValidatedPlanningCandidateDecisionPayload {
  */
 export interface ValidatedExecutionBudgetRevisePayload {
   readonly batchId: string;
+  readonly runId?: string;
   /** 修订后的完整预算快照（深校验在应用层；此处只保证 JSON 对象形态）。 */
   readonly budget: Record<string, unknown>;
   readonly reason: string;
@@ -1019,7 +1024,7 @@ export type ValidatedExecutionPausePayload = {
 export type ValidatedExecutionCancelPayload = ValidatedExecutionPausePayload;
 
 /** P03-9 / F-008 显式 resume payload：与暂停/取消相同的单目标身份形态。 */
-export type ValidatedExecutionResumePayload = ValidatedExecutionPausePayload;
+export type ValidatedExecutionResumePayload = ValidatedExecutionPausePayload & { readonly recoveryOnly?: true };
 
 /**
  * P03-9 / F-010 显式 retryFinal payload：只含历史终态 Run 身份、同 Feature 与
@@ -1353,7 +1358,7 @@ export type ValidatedCommandEnvelope =
   // P03-5 / F-011：人工丢弃预览命令信封（同一纪律：JSON 对象 payload，
   // {featureId} 深校验在应用层）。
   | (EnvelopeCommon & {
-      readonly operation: 'workspace.discard.preview';
+      readonly operation: 'workspace.discard.preview' | 'workspace.cleanup';
       readonly scope: { readonly kind: 'project'; readonly projectId: string };
       readonly expectedRevision: null;
       readonly payload: Readonly<Record<string, unknown>>;
@@ -1366,8 +1371,7 @@ export type ValidatedCommandEnvelope =
       readonly expectedRevision: number | null;
       readonly payload: Readonly<Record<string, unknown>>;
     })
-  // P07-3 / F-015：保留清理显式执行命令信封（global scope；payload 恒为空
-  // 对象——政策唯一来源是全局当前配置，不接客户端自带政策/限额/强制标志）。
+  // Cleanup policy comes from global settings; clients may bind a preview.
   | (EnvelopeCommon & {
       readonly operation: 'retention.cleanup.execute';
       readonly scope: { readonly kind: 'global' };
@@ -1877,7 +1881,7 @@ function validateFeaturePlanDecidePayload(
 function validateExecutionPausePayload(
   operation: AppOperation,
   raw: unknown,
-): ValidatedExecutionPausePayload {
+): ValidatedExecutionResumePayload {
   const object = requireObject(operation, raw, 'payload');
   const selected = ['featureId', 'runId', 'batchId'].filter(key =>
     Object.prototype.hasOwnProperty.call(object, key) && object[key] !== undefined && object[key] !== null,
@@ -1885,7 +1889,11 @@ function validateExecutionPausePayload(
   if (selected.length !== 1) {
     fail(operation, 'invalid_input', 'payload', '必须恰好提供 featureId、runId 或 batchId 之一', undefined);
   }
-  exactKeys(operation, object, ['featureId', 'runId', 'batchId'], 'payload.');
+  exactKeys(operation, object, operation === 'execution.resume'
+    ? ['featureId', 'runId', 'batchId', 'recoveryOnly'] : ['featureId', 'runId', 'batchId'], 'payload.');
+  if (object.recoveryOnly !== undefined && (object.recoveryOnly !== true || selected[0] !== 'runId')) {
+    fail(operation, 'invalid_input', 'payload.recoveryOnly', '仅 Run 目标支持 recoveryOnly=true', undefined);
+  }
   const featureId = object.featureId === null || object.featureId === undefined ? null : object.featureId;
   const runId = object.runId === null || object.runId === undefined ? null : object.runId;
   const batchId = object.batchId === null || object.batchId === undefined ? null : object.batchId;
@@ -1898,7 +1906,8 @@ function validateExecutionPausePayload(
       fail(operation, 'invalid_input', `payload.${field}`, `必须是 UUID v4（${description}）`, value);
     }
   }
-  return { featureId, runId, batchId } as ValidatedExecutionPausePayload;
+  return { featureId: featureId as string | null, runId: runId as string | null, batchId: batchId as string | null,
+    ...(object.recoveryOnly === true ? { recoveryOnly: true as const } : {}) };
 }
 
 /** P03-9 / F-010：显式 retryFinal 的严格 payload（只接受历史身份，不接受预算/状态）。 */
@@ -2052,7 +2061,7 @@ function validateExecutionPreviewPayload(
 }
 
 const EXECUTION_START_PAYLOAD_KEYS = ['featureIds', 'budget', 'previewDigest', 'labels', 'retryBatchId'] as const;
-const EXECUTION_BUDGET_REVISE_PAYLOAD_KEYS = ['batchId', 'budget', 'reason'] as const;
+const EXECUTION_BUDGET_REVISE_PAYLOAD_KEYS = ['batchId', 'runId', 'budget', 'reason'] as const;
 
 /** previewDigest 形态：64 位小写十六进制 SHA-256（与预览结果同一摘要形态）。 */
 function validateExecutionStartPreviewDigest(
@@ -2179,6 +2188,9 @@ function validateExecutionBudgetRevisePayload(
   if (!isPlainObjectPayload(object.budget)) {
     fail(operation, 'invalid_input', 'payload.budget', '必须是 JSON 对象（修订后的完整预算快照）', object.budget);
   }
+  if (object.runId !== undefined && (typeof object.runId !== 'string' || !isUuidV4(object.runId))) {
+    fail(operation, 'invalid_input', 'payload.runId', '必须是 UUID v4（目标 Run）', object.runId);
+  }
   if (
     typeof object.reason !== 'string' ||
     object.reason.trim().length === 0 ||
@@ -2190,6 +2202,7 @@ function validateExecutionBudgetRevisePayload(
     batchId: object.batchId,
     budget: object.budget as Record<string, unknown>,
     reason: object.reason,
+    ...(typeof object.runId === 'string' ? { runId: object.runId } : {}),
   };
 }
 
@@ -2375,12 +2388,14 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
     if (scope.kind !== 'project') fail(operation, 'invalid_input', 'scope.kind', 'scope 种类与操作不匹配');
     if (!isPlainObject(object.payload)) fail(operation, 'invalid_input', 'payload', '必须是对象');
     const payload = object.payload as Record<string, unknown>;
-    exactKeys(operation, payload, operation === 'execution.batch.finalize' ? ['phaseId', 'batchId', 'repairAuthorizationId'] : ['phaseId', 'batchId', 'candidateId', 'expectedCandidateRevision'], 'payload.');
+    exactKeys(operation, payload, operation === 'execution.batch.finalize' ? ['phaseId', 'batchId', 'repairAuthorizationId', 'reverification'] : ['phaseId', 'batchId', 'candidateId', 'expectedCandidateRevision'], 'payload.');
     const target = {
       phaseId: validateStableId(payload.phaseId, { operation }, 'payload.phaseId'),
       batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'),
     };
+    if (operation === 'execution.batch.finalize' && payload.reverification !== undefined && payload.repairAuthorizationId !== undefined) fail(operation, 'invalid_input', 'payload', '修复和复验不能同时请求');
     if (operation === 'execution.batch.finalize') return { ...base, operation, scope, expectedRevision: expectedRevision as number, payload: {...target,
+      ...(payload.reverification === undefined ? {} : { reverification: validateBatchReverification(payload.reverification) }),
       ...(payload.repairAuthorizationId===undefined?{}:{repairAuthorizationId:validateStableId(payload.repairAuthorizationId,{operation},'payload.repairAuthorizationId')})} };
     if (!Number.isSafeInteger(payload.expectedCandidateRevision) || (payload.expectedCandidateRevision as number) < 1) fail(operation, 'invalid_input', 'payload.expectedCandidateRevision', '必须是正整数');
     return { ...base, operation, scope, expectedRevision: expectedRevision as number, payload: { ...target,
@@ -2514,17 +2529,25 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
     const payload = requireObject(operation, object.payload, 'payload');
     exactKeys(operation, payload, INTEGRATION_START_PAYLOAD_KEYS, 'payload.');
     if (!isUuidV4(payload.operationId) && !(typeof payload.operationId === 'string' && /^[a-f0-9]{64}$/.test(payload.operationId))) fail(operation, 'invalid_input', 'payload.operationId', '必须是 UUID v4 或集成摘要');
-    if (typeof payload.inputDigest !== 'string' || !/^[0-9a-f]{64}$/.test(payload.inputDigest)) {
+    if (!(payload.inputDigest === undefined && typeof payload.resolution === 'object' && payload.resolution !== null
+      && (payload.resolution as Record<string, unknown>).retryVerification === true)
+      && (typeof payload.inputDigest !== 'string' || !/^[0-9a-f]{64}$/.test(payload.inputDigest))) {
       fail(operation, 'invalid_input', 'payload.inputDigest', '必须是 64 位小写 SHA-256 摘要');
     }
     if (scope.kind !== 'project') fail(operation, 'invalid_input', 'scope.kind', 'scope mismatch');
     let resolution: ValidatedIntegrationStartPayload['resolution'];
     if (payload.resolution !== undefined) {
       const value = requireObject(operation, payload.resolution, 'payload.resolution');
-      exactKeys(operation, value, ['expectedHead', 'files', 'retryVerification'], 'payload.resolution.');
+      exactKeys(operation, value, ['expectedHead', 'files', 'retryVerification', 'gitAgent', 'candidateCommit'], 'payload.resolution.');
       if (typeof value.expectedHead !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.expectedHead)
-        || !Array.isArray(value.files) || (!value.files.length && value.retryVerification !== true) || value.files.length > 128
-        || value.retryVerification !== undefined && (value.retryVerification !== true || value.files.length !== 0)) fail(operation, 'invalid_input', 'payload.resolution', '非法修复身份');
+        || !Array.isArray(value.files) || (!value.files.length && value.retryVerification !== true && value.gitAgent !== true) || value.files.length > 128
+        || value.retryVerification !== undefined && (value.retryVerification !== true || value.files.length !== 0)
+        || value.gitAgent !== undefined && (value.gitAgent !== true || value.files.length !== 0 || value.retryVerification !== undefined)) fail(operation, 'invalid_input', 'payload.resolution', '非法修复身份');
+      const candidateCommit = value.candidateCommit;
+      if (candidateCommit !== undefined && (value.retryVerification !== true || typeof candidateCommit !== 'string'
+        || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(candidateCommit) || candidateCommit === value.expectedHead)) {
+        fail(operation, 'invalid_input', 'payload.resolution.candidateCommit', '非法重验候选提交');
+      }
       const paths = new Set<string>();
       const files = (value.files as unknown[]).map(raw => {
         const file = requireObject(operation, raw, 'payload.resolution.files');
@@ -2535,11 +2558,13 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
         paths.add(file.path as string);
         return { path: file.path as string, contentHash: file.contentHash as string };
       });
-      resolution = { expectedHead: value.expectedHead as string, files, ...(value.retryVerification === true ? { retryVerification: true } : {}) };
+      resolution = { expectedHead: value.expectedHead as string, files, ...(value.retryVerification === true ? { retryVerification: true } : {}),
+        ...(value.gitAgent === true ? { gitAgent: true } : {}), ...(candidateCommit === undefined ? {} : { candidateCommit }) };
     }
     return { ...base, operation, scope: scope as { kind: 'project'; projectId: string }, expectedRevision: expectedRevision as number,
       payload: { featureId: validateStableId(payload.featureId, { operation }, 'payload.featureId'), runId: validateStableId(payload.runId, { operation }, 'payload.runId'),
-        batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'), operationId: payload.operationId, inputDigest: payload.inputDigest,
+        batchId: validateStableId(payload.batchId, { operation }, 'payload.batchId'), operationId: payload.operationId,
+        ...(typeof payload.inputDigest === 'string' ? { inputDigest: payload.inputDigest } : {}),
         ...(resolution === undefined ? {} : { resolution }) } };
   }
   if (operation === 'feature.verification.continue' || operation === 'git.operation.reconcile') {
@@ -2727,7 +2752,7 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
     }
     return { ...base, operation, scope, expectedRevision: null, payload: { attemptId: payload.attemptId } };
   }
-  if (operation === 'workspace.discard' || operation === 'workspace.discard.preview') {
+  if (operation === 'workspace.discard' || operation === 'workspace.discard.preview' || operation === 'workspace.cleanup') {
     // P03-5 / F-010+F-011：与 baseline.cancel 同一纪律——信封层只要求 project
     // scope 与 JSON 对象 payload；预览绑定/占用/停止证据深校验在应用层完成。
     if (scope.kind !== 'project') {
@@ -2735,6 +2760,15 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
     }
     if (!isPlainObjectPayload(object.payload)) {
       fail(operation, 'invalid_input', 'payload', '必须是 JSON 对象');
+    }
+    if(operation==='workspace.cleanup'){
+      const payload=object.payload as Record<string,unknown>;
+      if(Object.keys(payload).length!==3||Object.keys(payload).some(key=>!['featureId','workspaceId','expectedWorkspaceRevision'].includes(key))
+        ||!Number.isSafeInteger(payload.expectedWorkspaceRevision)||Number(payload.expectedWorkspaceRevision)<1){
+        fail(operation,'invalid_input','payload','必须提供工作区身份与正整数版本');
+      }
+      validateStableId(payload.featureId,{operation},'payload.featureId');
+      validateStableId(payload.workspaceId,{operation},'payload.workspaceId');
     }
     return {
       ...base,
@@ -2767,17 +2801,19 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
     } as ValidatedCommandEnvelope;
   }
   if (operation === 'retention.cleanup.execute') {
-    // P07-3 / F-015：清理政策唯一来源是全局当前配置；payload 恒为空对象
-    //（不接客户端自带政策/限额/强制标志）。
     if (scope.kind !== 'global') fail(operation, 'invalid_input', 'scope.kind', '保留清理命令必须使用 global scope');
     if (!isPlainObject(object.payload)) fail(operation, 'invalid_input', 'payload', '必须是对象');
-    exactKeys(operation, object.payload, [], 'payload.');
+    exactKeys(operation, object.payload, ['previewDigest'], 'payload.');
+    const previewDigest = object.payload.previewDigest;
+    if (previewDigest !== undefined && (typeof previewDigest !== 'string' || !/^[a-f0-9]{64}$/.test(previewDigest))) {
+      fail(operation, 'invalid_input', 'payload.previewDigest', 'Invalid cleanup preview digest');
+    }
     return {
       ...base,
       operation,
       scope,
       expectedRevision: null,
-      payload: {},
+      payload: previewDigest === undefined ? {} : { previewDigest },
     } as ValidatedCommandEnvelope;
   }
   if (operation === 'project.resource.import' || operation === 'project.resource.enable'
@@ -2870,7 +2906,7 @@ export type ReceiptStatus = (typeof RECEIPT_STATUSES)[number];
 /** completed 回执内嵌结果的序列化字节上限（§13）。 */
 export const RECEIPT_RESULT_MAX_BYTES = 16_384;
 /** Phase previews contain the frozen DAG and every member's input identity. */
-export const EXECUTION_PREVIEW_RESULT_MAX_BYTES = 65_536;
+export const EXECUTION_PREVIEW_RESULT_MAX_BYTES = 1_048_576;
 export function receiptResultMaxBytes(operation: string): number {
   return operation === 'execution.preview' ? EXECUTION_PREVIEW_RESULT_MAX_BYTES : RECEIPT_RESULT_MAX_BYTES;
 }

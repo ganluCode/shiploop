@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { openBudgetFixture } from '../../../helpers/p03-3/budget-fixture.ts';
-import { createSqliteFeatureCloseoutStore } from '../../../../packages/core/src/adapters/sqlite/feature-closeout-store.ts';
+import { createSqliteFeatureCloseoutStore, resumeBlockedFeatureCloseout } from '../../../../packages/core/src/adapters/sqlite/feature-closeout-store.ts';
 import { openSqliteStorageSession } from '../../../../packages/core/src/adapters/sqlite/session.ts';
 import { createSqliteRunDispatchSettlement } from '../../../../packages/core/src/adapters/sqlite/dispatch-settlement.ts';
 import { gitCommitFixture } from '../../../helpers/controlled-git-commit.ts';
@@ -54,6 +54,31 @@ it('uses the same durable claim across independent connections and rejects unaut
       (project_id,run_id,feature_id,input_digest,stage,revision,repair_count,max_repairs,owner)
       VALUES (?,?,?,?,'pending',1,0,0,'other')`).run(f.projectId, 'foreign-run', f.featureId, key.inputDigest)).toThrow(/ownership/);
   } finally { peer?.close(); f.close(); }
+});
+
+it.each(['stopped', 'unknown', 'running', 'missing', 'digest-changed'] as const)('resumes repair reconciliation only with matching settled history: %s', async mode => {
+  const f = await openBudgetFixture();
+  try {
+    const { runId } = await f.start();
+    const key = { projectId: f.projectId, featureId: f.featureId, runId, inputDigest: 'a'.repeat(64) };
+    const store = createSqliteFeatureCloseoutStore(f.session);
+    const verifying = store.transition(store.admit(key, 'host-a', 3), { stage: 'verifying' });
+    const repairing = store.transition(verifying, { stage: 'repairing' });
+    const uncertain = store.transition(repairing, { stage: 'reconcile_required', reason: 'repair_outcome_unknown' });
+    if (mode !== 'missing') f.session.database.prepare(`INSERT INTO feature_repair_attempts
+      (id,project_id,run_id,ordinal,strategy,input_digest,status,token_limit,deadline,stop_confirmed)
+      VALUES (?,?,?,1,'{}',?,?,1000,?,?)`).run(`${runId}:1`, f.projectId, runId,
+        mode === 'digest-changed' ? 'b'.repeat(64) : key.inputDigest,
+        mode === 'running' ? 'running' : 'interrupted', Date.now() + 60000, mode === 'unknown' ? 0 : 1);
+    const resume = () => f.session.transactWrite('test.closeoutResume', () => resumeBlockedFeatureCloseout(f.session, f.projectId, runId));
+    if (mode === 'stopped') {
+      resume();
+      expect(store.read(f.projectId, runId)).toMatchObject({ stage: 'pending', repairCount: 1, maxRepairs: 3, owner: uncertain.owner });
+    } else {
+      expect(resume).toThrow(expect.objectContaining({ details: { reason: 'repair_reconciliation_required' } }));
+      expect(store.read(f.projectId, runId)).toEqual(uncertain);
+    }
+  } finally { f.close(); }
 });
 
 it('retains dispatch resources when a closeout side effect needs reconciliation', async () => {

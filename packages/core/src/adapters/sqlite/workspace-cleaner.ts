@@ -26,7 +26,7 @@ import { validateWorkspaceCleanerInput, validateWorkspaceCleanerVerified } from 
 import type { WorkspaceCleanerInput, WorkspaceCleanerIntent, WorkspaceCleanerJournal,
   WorkspaceCleanerOutcome, WorkspaceCleanerStore } from '../../ports/workspace-cleaner.js';
 import { validateSha256Digest } from '../../ports/validation.js';
-import { verifyFeaturePlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
+import { verifyFeaturePlanApprovalInTransaction, verifyDeliveredPlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
 import type { CommandProcessIdentity } from '../../ports/command-process.js';
 import type { CommandTransaction } from '../../ports/atomic-commands.js';
 import { createSqliteWorkspaceAccess } from './workspace.js';
@@ -99,7 +99,23 @@ export function createSqliteWorkspaceCleanerStore(session: SqliteStorageSession,
       AND resource_key IN (?,?) LIMIT 1`).get(input.identity.projectId,
         `project:${input.identity.projectId}:worktree:${value.attempt.featureId}`,
         `project:${input.identity.projectId}:feature:${value.attempt.featureId}`)) return 'occupancy_active';
-    const approval = verifyFeaturePlanApprovalInTransaction(transaction, input.identity.projectId, value.attempt.featureId);
+    let approval = verifyFeaturePlanApprovalInTransaction(transaction, input.identity.projectId, value.attempt.featureId);
+    if (!approval.validity.valid && approval.validity.reason === 'check_policy_changed') {
+      const plan = transaction.getFeaturePlan(input.identity.projectId, value.attempt.featureId);
+      const run = transaction.getExecutionRun(input.identity.projectId, input.runId);
+      const batch = transaction.getExecutionBatch(input.identity.projectId, run.batchId);
+      const members = batch.configSnapshot.members as Array<{featureId?:unknown;approval?:{planDigest?:unknown;checkPolicyDigest?:unknown}}> | undefined;
+      const frozen = Array.isArray(members) ? members.find(member=>member.featureId===value.attempt.featureId)?.approval
+        : batch.featureId===value.attempt.featureId ? batch.configSnapshot.approval as {planDigest?:unknown;checkPolicyDigest?:unknown}|undefined : undefined;
+      // Delivery cleanup verifies the approval that authorized these bytes, never a new execution policy.
+      if (plan.feature.status==='completed' && plan.feature.deliveryStatus==='succeeded'
+        && plan.tasks.length>0 && plan.tasks.every(task=>task.status==='passed')
+        && run.featureId===value.attempt.featureId && run.inputSnapshot.planDigest===plan.feature.planDigest
+        && frozen?.planDigest===plan.feature.planDigest && typeof frozen.checkPolicyDigest==='string'
+        && /^[a-f0-9]{64}$/.test(frozen.checkPolicyDigest)) {
+        approval=verifyDeliveredPlanApprovalInTransaction(transaction,input.identity.projectId,value.attempt.featureId,frozen.checkPolicyDigest);
+      }
+    }
     if (!approval.validity.valid) return 'approval_changed';
     const task = db.prepare<[string], { manual_block: number }>('SELECT manual_block FROM tasks WHERE id = ?').get(input.taskId);
     if (!task || task.manual_block !== 0) return 'approval_changed';

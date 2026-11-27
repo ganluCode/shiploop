@@ -58,6 +58,9 @@ execution recordings|recording-body|result-diagnostics
 execution pause|cancel|resume|retry-final|control|batch-control|recovery
 receipt get <command-id>
 events observe
+debug on [--project <id>]
+debug off|status
+debug logs [--batch <id> | --run <id>] [--after <cursor>] [--limit <n>] [--follow]
 ```
 
 执行启动通常要求：固定范围、预算输入、previewDigest、`--confirm` 和 commandId。`accepted` 不等于完成；先查回执，再查 Run、Attempt 和结果诊断。

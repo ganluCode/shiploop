@@ -51,6 +51,17 @@ describe('execution baseline authority', () => {
     expect(result.treeSha).toBeNull();
   });
 
+  it('uses the Feature dependency baseline despite a newer Batch finalization with the same anchor', () => {
+    const featurePlan = plan();
+    const batchPlan = { ...plan({ targetBaseline: B,
+      strategySummary: { finalizationCandidateId: DIGEST } }), updatedAtUtcMs: 100 };
+    expect(resolveExecutionBaseline(request({
+      dependencyFeatureIds: ['feature-a'], integrationPlans: [featurePlan, batchPlan],
+    }))).toMatchObject({ integrationId: featurePlan.integrationId, baseCommit: B });
+    expect(() => resolveExecutionBaseline(request({ dependencyFeatureIds: ['feature-a'], integrationPlans: [batchPlan] })))
+      .toThrowError(expect.objectContaining({ details: expect.objectContaining({ reason: 'dependency_pending' }) }));
+  });
+
   it('[case:baseline-missing-predecessor] blocks a successor when the direct predecessor is absent', () => {
     expect(() => resolveExecutionBaseline(request({ dependencyFeatureIds: ['feature-a'] })))
       .toThrowError(expect.objectContaining({ details: expect.objectContaining({ reason: 'dependency_pending' }) }));
