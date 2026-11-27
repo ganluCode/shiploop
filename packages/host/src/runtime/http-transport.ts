@@ -119,6 +119,23 @@ const ROUTES: Readonly<Record<string, ResolvedRoute>> = Object.freeze({
   [STOP_ROUTE]: Object.freeze({ operation: 'host.stop' as const, method: 'POST' as const }),
 });
 
+export function parseDebugLogQuery(rawQuery: string): Record<string, unknown> {
+  const params = new URLSearchParams(rawQuery), input: Record<string, unknown> = {};
+  if (rawQuery.length > 1024) throw new Error('debug_input_invalid');
+  for (const [key, value] of params) {
+    if (!['batchId', 'runId', 'taskId', 'after', 'limit'].includes(key) || key in input) throw new Error('debug_input_invalid');
+    if (key === 'after' || key === 'limit') {
+      if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))
+        || (key === 'limit' && (Number(value) < 1 || Number(value) > 200))) throw new Error('debug_input_invalid');
+      input[key] = Number(value);
+    } else {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) throw new Error('debug_input_invalid');
+      input[key] = value;
+    }
+  }
+  return input;
+}
+
 function unauthorized(operation: HostOperation): HostProtocolError {
   // §4.2/§14：缺失/错误/陈旧 token 与 Origin/Host 不符共用不可区分的 401。
   return new HostProtocolError('unauthorized', operation, '认证失败', {
@@ -304,16 +321,7 @@ async function handleRequest(
           if (rawQuery) throw new Error('debug_input_invalid');
           sendJson(response, 200, await context.debug.configure(parsedBody as Parameters<ExecutionDebug['configure']>[0]));
         } else if (operation === 'host.debug.logs') {
-          const params = new URLSearchParams(rawQuery), input: Record<string, unknown> = {};
-          if (rawQuery.length > 1024) throw new Error('debug_input_invalid');
-          for (const [key, value] of params) {
-            if (!['batchId', 'runId', 'after', 'limit'].includes(key) || key in input) throw new Error('debug_input_invalid');
-            if (key === 'after' || key === 'limit') {
-              if (!/^\d+$/.test(value)) throw new Error('debug_input_invalid');
-              input[key] = Number(value);
-            } else input[key] = value;
-          }
-          sendJson(response, 200, await context.debug.read(input));
+          sendJson(response, 200, await context.debug.read(parseDebugLogQuery(rawQuery)));
         } else {
           if (rawQuery) throw new Error('debug_input_invalid');
           sendJson(response, 200, { ...context.debug.status(),

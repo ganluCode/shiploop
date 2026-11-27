@@ -20,7 +20,7 @@ export interface DebugRecord extends LogContext {
   readonly error?: Readonly<Record<string, unknown>>;
 }
 export interface DebugReadRequest {
-  readonly batchId?: string; readonly runId?: string; readonly after?: number; readonly limit?: number;
+  readonly batchId?: string; readonly runId?: string; readonly taskId?: string; readonly after?: number; readonly limit?: number;
 }
 export interface DebugPage {
   readonly records: readonly DebugRecord[]; readonly cursor: number;

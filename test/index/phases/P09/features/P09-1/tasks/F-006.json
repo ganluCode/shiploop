@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_id": "F-006",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/diagnostics/execution-debug-task.test.ts", "all": true},
+    {"file": "test/modules/cli/debug-task.test.ts", "all": true},
+    {"file": "test/modules/host/debug-task-query.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/execution-debug.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/execution-debug-bridge.test.ts", "all": true}
+  ]}]
+}

@@ -837,6 +837,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const executionDebug = createExecutionDebug({ dataRoot: basePathService.dataRoot(),
       hostInstanceId: object.debugHostInstanceId as string | undefined,
       sourceRevision: object.debugSourceRevision as string | undefined,
+      taskBatches(taskId) {
+        const rows = session.database.prepare(`SELECT r.batch_id FROM tasks t
+          JOIN attempts a ON a.project_id=t.project_id AND a.task_id=t.id
+          JOIN runs r ON r.project_id=a.project_id AND r.id=a.run_id
+          WHERE t.id=? AND r.batch_id IS NOT NULL LIMIT 4097`).all(taskId) as { batch_id: string }[];
+        if (rows.length > 4096) throw new Error('debug_identity_limit');
+        return [...new Set(rows.map(row => row.batch_id))];
+      },
       enrich(scope) {
         let resolved = scope;
         if (scope.runId) {

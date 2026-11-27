@@ -28,7 +28,7 @@ const defaultLimits = { maxFileBytes: 20 * 1024 * 1024, maxFiles: 5, maxTotalByt
 /** No filesystem work while disabled; bounded asynchronous writes outside SQLite transactions. */
 export function createExecutionDebug(options: { dataRoot: string; hostInstanceId?: string; sourceRevision?: string;
   maxFileBytes?: number; maxFiles?: number; maxTotalBytes?: number; retentionDays?: number;
-  enrich?: (scope: DebugScope) => DebugScope }): ExecutionDebug {
+  enrich?: (scope: DebugScope) => DebugScope; taskBatches?: (taskId: string) => readonly string[] }): ExecutionDebug {
   const limits = { ...defaultLimits, ...Object.fromEntries(Object.entries(options).filter(([key, value]) => key in defaultLimits && value !== undefined)) } as typeof defaultLimits;
   for (const value of Object.values(limits)) if (!Number.isSafeInteger(value) || value < 1) throw new Error('debug_limits_invalid');
   const logsRoot = join(options.dataRoot, 'logs'), logRoot = join(logsRoot, 'debug');
@@ -183,18 +183,24 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
         active: [...active.values()].slice(0, 64).map(({ started, ...scope }) => ({ ...scope, elapsedMs: Date.now() - started })) };
     },
     async read(request): Promise<DebugPage> {
-      if (Object.keys(request).some(key => !['batchId', 'runId', 'after', 'limit'].includes(key))
+      if (Object.keys(request).some(key => !['batchId', 'runId', 'taskId', 'after', 'limit'].includes(key))
         || request.batchId !== undefined && !validId(request.batchId) || request.runId !== undefined && !validId(request.runId)
+        || request.taskId !== undefined && !validId(request.taskId)
         || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)
         || request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 200)) throw new Error('debug_read_invalid');
       await service.flush();
       if (!existsSync(logRoot)) return { records: [], cursor: request.after ?? 0, truncated: false, oldestSequence: null };
       if (lstatSync(logsRoot).isSymbolicLink() || lstatSync(logRoot).isSymbolicLink()) throw new Error('debug_directory_invalid');
-      const selected = request.batchId ?? (request.runId ? options.enrich?.({ runId: request.runId }).batchId : 'host');
+      const taskBatches = request.taskId ? options.taskBatches?.(request.taskId) ?? [] : undefined;
+      if (taskBatches && (taskBatches.length > 1024 || taskBatches.some(id => !validId(id)))) throw new Error('debug_identity_limit');
+      const selected = request.batchId ?? (request.runId ? options.enrich?.({ runId: request.runId }).batchId : request.taskId ? undefined : 'host');
       if (request.runId && !selected) return { records: [], cursor: request.after ?? 0, truncated: false, oldestSequence: null };
-      const names = (await readdir(logRoot)).filter(name => /^(?:host|[A-Za-z0-9][A-Za-z0-9_-]{0,127})\.jsonl(?:\.\d+)?$/.test(name)
-        && (!selected || name === selected + '.jsonl' || name.startsWith(selected + '.jsonl.')))
-        .sort((a, b) => Number(b.split('.')[2] ?? 0) - Number(a.split('.')[2] ?? 0));
+      const allowed = taskBatches ? new Set(taskBatches) : undefined;
+      if (allowed && selected && !allowed.has(selected)) return { records: [], cursor: request.after ?? 0, truncated: false, oldestSequence: null };
+      const bases = selected ? [selected] : [...(allowed ?? [])];
+      // Retain files created under the previous default even if the current rotation limit was reduced.
+      const names = bases.flatMap(base => Array.from({ length: Math.max(limits.maxFiles, defaultLimits.maxFiles) }, (_, index) =>
+        `${base}.jsonl${index ? `.${index}` : ''}`)).filter(name => existsSync(join(logRoot, name)));
       const records: DebugRecord[] = []; let oldest: number | null = null;
       // Read retained files line by line; no Session/body scans and bounded page memory.
       const { createInterface } = await import('node:readline');
@@ -212,14 +218,13 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
             let value: DebugRecord; try { value = JSON.parse(line); } catch { continue; }
             if (value?.schemaVersion !== 1 || !Number.isSafeInteger(value.sequence)) continue;
             oldest = oldest === null ? value.sequence : Math.min(oldest, value.sequence);
-            if (request.runId && value.runId !== request.runId) continue;
+            if (request.runId && value.runId !== request.runId || request.taskId && value.taskId !== request.taskId) continue;
             if (value.sequence <= (request.after ?? 0)) continue;
             records.push(value); records.sort((a, b) => a.sequence - b.sequence);
-            if (records.length >= (request.limit ?? 100) + 1) break;
+            if (records.length > (request.limit ?? 100) + 1) records.pop();
           }
           } finally { reader.close(); stream.destroy(); }
         } finally { await file.close(); }
-        if (records.length >= (request.limit ?? 100) + 1) break;
       }
       const truncated = records.length > (request.limit ?? 100);
       if (truncated) records.pop();

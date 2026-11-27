@@ -2,7 +2,7 @@ import { connectToHost, resolveConnectDataRoot } from 'shiploop-host';
 
 const HELP = `shiploop debug on [--project <projectId>] [--data-root <path>] [--json]
 shiploop debug off|status [--data-root <path>] [--json]
-shiploop debug logs [--batch <batchId> | --run <runId>] [--after <cursor>] [--limit 1..200] [--follow] [--json]
+shiploop debug logs [--batch <batchId> | --run <runId>] [--task <taskId>] [--after <cursor>] [--limit 1..200] [--follow] [--json]
 Operational diagnostics only. Default logs target: Host. --follow only observes; Ctrl+C does not stop execution.
 Configuration is Host-local and takes effect immediately; it does not alter plans, authorization or budgets.
 `;
@@ -11,13 +11,13 @@ export function parseDebugArgs(args: readonly string[]) {
   const action = args[1] as 'on' | 'off' | 'status' | 'logs', flags = new Map<string, string | boolean>();
   for (let i = 2; i < args.length; i++) {
     const key = args[i]!;
-    if (!['--project', '--batch', '--run', '--after', '--limit', '--data-root', '--json', '--follow'].includes(key) || flags.has(key)) throw new Error('debug_input_invalid');
+    if (!['--project', '--batch', '--run', '--task', '--after', '--limit', '--data-root', '--json', '--follow'].includes(key) || flags.has(key)) throw new Error('debug_input_invalid');
     if (['--json', '--follow'].includes(key)) flags.set(key, true);
     else { const value = args[++i]; if (!value || value.startsWith('--')) throw new Error('debug_input_invalid'); flags.set(key, value); }
   }
-  for (const key of ['--project', '--batch', '--run']) if (flags.has(key) && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(String(flags.get(key)))) throw new Error('debug_input_invalid');
+  for (const key of ['--project', '--batch', '--run', '--task']) if (flags.has(key) && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(String(flags.get(key)))) throw new Error('debug_input_invalid');
   if (flags.has('--project') && action !== 'on' || flags.has('--batch') && flags.has('--run')) throw new Error('debug_input_invalid');
-  if (action !== 'logs' && ['--batch', '--run', '--after', '--limit', '--follow'].some(key => flags.has(key))) throw new Error('debug_input_invalid');
+  if (action !== 'logs' && ['--batch', '--run', '--task', '--after', '--limit', '--follow'].some(key => flags.has(key))) throw new Error('debug_input_invalid');
   const integer = (key: string, fallback: number) => {
     if (!flags.has(key)) return fallback;
     const value = String(flags.get(key)); if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('debug_input_invalid'); return Number(value);
@@ -28,7 +28,7 @@ export function parseDebugArgs(args: readonly string[]) {
   if (dataRoot && (!dataRoot.startsWith('/') || dataRoot === '/')) throw new Error('debug_input_invalid');
   return { action, dataRoot, json: flags.has('--json'), follow: flags.has('--follow'),
     projectId: flags.get('--project') as string | undefined, batchId: flags.get('--batch') as string | undefined,
-    runId: flags.get('--run') as string | undefined, after, limit };
+    runId: flags.get('--run') as string | undefined, taskId: flags.get('--task') as string | undefined, after, limit };
 }
 
 export async function runDebugCli(options: { args: readonly string[]; userHomeDir?: string;
@@ -48,7 +48,7 @@ export async function runDebugCli(options: { args: readonly string[]; userHomeDi
       let after = parsed.after;
       do {
         const page = await client.debugLogs({ ...(parsed.batchId ? { batchId: parsed.batchId } : {}),
-          ...(parsed.runId ? { runId: parsed.runId } : {}), after, limit: parsed.limit });
+          ...(parsed.runId ? { runId: parsed.runId } : {}), ...(parsed.taskId ? { taskId: parsed.taskId } : {}), after, limit: parsed.limit });
         if (parsed.json) emit(page);
         else {
           for (const row of page.records) options.io.stdout(`${row.time} ${row.taskCode ?? row.featureCode ?? row.runId ?? 'host'} | ${row.event} ${row.phase}`
