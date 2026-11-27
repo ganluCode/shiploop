@@ -1,3 +1,5 @@
+import { verifyEvidenceArtifacts, type EvidenceArtifact } from './evidence-artifacts.ts';
+
 /** Scenario declarations and evidence completeness checks; this does not run Phase scenarios. */
 export const loggingScenarios = [
   { id: 'normal-query', observations: ['host', 'cli', 'sqlite', 'git', 'work', 'json', 'batch', 'debug', 'query', 'usage', 'toggle'] },
@@ -27,4 +29,13 @@ export function assessLoggingScenario(evidence: LoggingEvidence | null, expected
     || !Array.isArray(evidence.observations) || !definition.observations.every(item => evidence.observations.includes(item))
     || evidence.cleanup?.processesStopped !== true || evidence.cleanup?.resourcesRemoved !== true || evidence.cleanup?.exitObserved !== true) return 'inconclusive';
   return 'complete';
+}
+
+/** Completeness includes artifact integrity; actual business effects still require scenario assertions. */
+export function assessStoredLoggingScenario(evidence: LoggingEvidence | null, expected: LoggingEvidence['identity'],
+  scenario: LoggingScenarioId, root: string, artifacts: readonly EvidenceArtifact[], sentinels: readonly string[]): LoggingEvidenceResult {
+  const assessment = assessLoggingScenario(evidence, expected, scenario);
+  if (assessment !== 'complete') return assessment;
+  const definition = loggingScenarios.find(item => item.id === scenario)!;
+  return verifyEvidenceArtifacts(root, definition.observations, artifacts, sentinels).length ? 'inconclusive' : 'complete';
 }
