@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "task_id": "F-002",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/diagnostics/pino-structured-log.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/structured-log.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/execution-debug.test.ts", "all": true},
+    {"file": "test/modules/engineering/boundary-check.test.ts", "all": true}
+  ]}]
+}

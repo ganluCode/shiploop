@@ -26,6 +26,8 @@
 import { assembleWorkExecution, type WorkRuntimeFactory, type WorkExecution } from './work-execution.js';
 import { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
 import { preparePlanningPreReleaseRecovery } from './planning-pre-release-recovery.js';
+export { createPinoStructuredLogger } from './logging/pino-structured-log.js';
+export type { PinoLogStatus } from './logging/pino-structured-log.js';
 export { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
 import { createWorkStartupRecovery } from '../application/work-startup-recovery.js';
 import { createPlanningStartupRecovery } from '../application/planning-recovery.js';
