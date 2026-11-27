@@ -5,6 +5,8 @@ import { expect, it } from 'vitest';
 import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
 import { createExecutionProgressLog } from '../../../packages/core/src/adapters/sqlite/execution-progress.ts';
 import { createProgressLogWriter } from '../../../packages/core/src/adapters/fs/execution-progress-log.ts';
+import { createStructuredLogger } from '../../../packages/core/src/application/structured-log.ts';
+import type { StructuredLogRecord } from '../../../packages/core/src/ports/structured-log.ts';
 
 it('logs committed nodes and active heartbeats without reading message bodies, and replays from a checkpoint', () => {
   const box = createTempSandbox('execution-progress-');
@@ -27,9 +29,14 @@ it('logs committed nodes and active heartbeats without reading message bodies, a
     INSERT INTO attempts VALUES ('a','p','run-1','t','executing','runtime','s',1000);
     INSERT INTO sessions VALUES ('s','started',1000,7); INSERT INTO session_messages VALUES ('s',7,'tool_started',2000);
     INSERT INTO workspace_leases VALUES ('a','held');`);
+  db.exec(`ALTER TABLE attempts ADD COLUMN error_kind TEXT; ALTER TABLE attempts ADD COLUMN duration_ms INTEGER;
+    ALTER TABLE attempts ADD COLUMN usage_summary TEXT;
+    UPDATE attempts SET error_kind='runtime_error',duration_ms=1500,usage_summary='{"schemaVersion":1,"inputTokens":12,"outputTokens":3,"costMicros":null,"currency":null}' WHERE id='a'`);
   let now = 3000;
+  const records: StructuredLogRecord[] = [];
+  const logger = createStructuredLogger({ sink: { write: record => { records.push(record); } } });
   const session = { database: db } as any;
-  const make = () => createExecutionProgressLog({ session, dataRoot: box.path, nowUtcMs: () => now });
+  const make = () => createExecutionProgressLog({ session, dataRoot: box.path, nowUtcMs: () => now, logger });
   let log = make();
   try {
     log.tick();
@@ -40,6 +47,9 @@ it('logs committed nodes and active heartbeats without reading message bodies, a
     const text = readFileSync(file,'utf8');
     expect(text).toContain('P01-F02-T004');
     expect(text).toContain('Session started');
+    expect(records).toContainEqual(expect.objectContaining({ event: 'execution.progress.session_started', phaseId: 'ph',
+      runId: 'run-1', taskId: 't', attemptId: 'a', sessionId: 's', errorCode: 'runtime_error', durationMs: 1500,
+      tokens: expect.objectContaining({ input: expect.objectContaining({ value: 12 }), output: expect.objectContaining({ value: 3 }) }) }));
     expect(text).not.toContain('NEVER_PRINT_BODY');
     const batchFile = file;
     expect(readFileSync(batchFile,'utf8')).toContain('Session started');
@@ -65,6 +75,12 @@ it('logs committed nodes and active heartbeats without reading message bodies, a
     expect(readFileSync(batchFile,'utf8')).not.toContain('runId=run-3');
     expect(readFileSync(join(box.path,'logs','batches','batch-2.log'),'utf8')).toContain('runId=run-3');
     expect(existsSync(join(box.path,'logs','runs'))).toBe(false);
+    const diskLog = createExecutionProgressLog({ session, dataRoot: box.path, nowUtcMs: () => now });
+    try {
+      diskLog.tick();
+      const json = JSON.parse(readFileSync(join(box.path,'logs','batches','batch-1.jsonl'),'utf8').split('\n')[0]!);
+      expect(json).toMatchObject({ event: 'execution.progress.run_state', batchId: 'batch-1', runId: 'run-2' });
+    } finally { diskLog.close(); }
   } finally { log.close(); db.close(); box.cleanup(); }
 });
 

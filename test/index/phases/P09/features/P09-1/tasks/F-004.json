@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "task_id": "F-004",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/notifications/execution-progress-summary.test.ts", "all": true, "level": "unit"},
+    {"file": "test/modules/notifications/execution-progress-log.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/structured-log.test.ts", "all": true, "level": "unit"},
+    {"file": "test/modules/diagnostics/pino-structured-log.test.ts", "all": true, "level": "unit"}
+  ]}]
+}

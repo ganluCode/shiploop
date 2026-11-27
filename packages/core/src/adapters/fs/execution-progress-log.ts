@@ -26,11 +26,12 @@ export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: 
       while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset);
     } finally { closeSync(fd); }
   }
-  function appendBatch(id: string, line: string) {
+  function append(id: string, line: string, extension: 'log' | 'jsonl') {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) throw new Error('progress_batch_invalid');
     ensureDirectory();
-    const path = join(directory, `${id}.log`);
+    const path = join(directory, `${id}.${extension}`);
     regular(path);
+    if (extension === 'jsonl' && (line.length > 1999 || /[\r\n\u0000-\u001f\u007f]/.test(line))) throw new Error('progress_json_invalid');
     const text = line.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').slice(0, 2000) + '\n';
     if (existsSync(path) && lstatSync(path).size + Buffer.byteLength(text) > maxBytes) {
       for (const file of [path + '.1', path + '.2']) regular(file);
@@ -41,7 +42,8 @@ export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: 
     write(path, text, true);
   }
   return {
-    appendBatch,
+    appendBatch: (id: string, line: string) => append(id, line, 'log'),
+    appendStructured: (id: string, line: string) => append(id, line, 'jsonl'),
     readCursor(): number | null {
       ensureDirectory();
       let path = join(directory, '.cursor');

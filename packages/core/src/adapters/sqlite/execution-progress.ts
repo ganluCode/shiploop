@@ -1,6 +1,12 @@
 import type { SqliteStorageSession } from './session.js';
 import { notificationIdentity } from './notification-identity.js';
 import { createProgressLogWriter } from '../fs/execution-progress-log.js';
+import { createProgressEmitter } from '../../application/execution-progress-emitter.js';
+import { summarizeLogTokens } from '../../application/structured-log.js';
+import { validateAttemptUsageSummary } from '../../ports/attempt-store.js';
+import { createPinoStructuredLogger } from '../logging/pino-structured-log.js';
+import { Writable } from 'node:stream';
+import type { LogFields, StructuredLogger } from '../../ports/structured-log.js';
 
 type EventRow = { sequence: number; project_id: string | null; event_type: string; aggregate_type: string;
   aggregate_id: string; run_id: string | null; attempt_id: string | null; execution_stage: string | null;
@@ -28,9 +34,23 @@ const NODE_LABELS: Readonly<Record<string, string>> = {
 /** Reads committed metadata only. Never opens transcripts, refreshes leases or dispatches work. */
 export function createExecutionProgressLog(options: {
   session: SqliteStorageSession; dataRoot: string; nowUtcMs?: () => number; onError?: () => void;
+  logger?: StructuredLogger; structuredEnabled?: boolean; textEnabled?: boolean;
 }) {
   const db = options.session.database;
   const writer = createProgressLogWriter(options.dataRoot);
+  const output = options.logger || options.structuredEnabled === false ? undefined : createPinoStructuredLogger({
+    destination: new Writable({ write(chunk: Buffer, _encoding, done) {
+      try {
+        const line = chunk.toString('utf8').trimEnd();
+        const record = JSON.parse(line) as { batchId?: unknown };
+        if (typeof record.batchId !== 'string') throw Error('progress_batch_invalid');
+        writer.appendStructured(record.batchId, line);
+      } catch { try { options.onError?.(); } catch { /* auxiliary output */ } }
+      done();
+    } }),
+  });
+  const emitSummary = createProgressEmitter({ logger: options.logger ?? output?.logger,
+    append: writer.appendBatch, structuredEnabled: options.structuredEnabled, textEnabled: options.textEnabled, onError: options.onError });
   const now = options.nowUtcMs ?? Date.now;
   let cursor: number | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -39,13 +59,37 @@ export function createExecutionProgressLog(options: {
   let nextHeartbeat = 0;
   const states = new Map<string, string>();
   const verificationStates = new Map<string, string>();
+  function attemptFields(projectId: string, attemptId: string): LogFields {
+    try {
+      const columns = new Set((db.prepare('PRAGMA table_info(attempts)').all() as { name: string }[]).map(c => c.name));
+      const wanted = ['session_id', 'status', 'execution_stage', 'error_kind', 'duration_ms', 'usage_summary'].filter(c => columns.has(c));
+      if (!wanted.length) return { attemptId };
+      const row = db.prepare(`SELECT ${wanted.join(',')} FROM attempts WHERE id=? AND project_id=?`).get(attemptId, projectId) as Record<string, unknown> | undefined;
+      if (!row) return { attemptId };
+      const usage = typeof row.usage_summary === 'string' ? validateAttemptUsageSummary(JSON.parse(row.usage_summary)) : null;
+      const measurement = (value: number | null | undefined) => ({ value: value ?? null, coverage: value == null ? 'unknown' as const : 'reported' as const,
+        accounting: 'unknown' as const, normalization: 'unknown' as const, sourceRefs: [] });
+      const tokens = usage ? summarizeLogTokens({ coverage: 'unknown', accounting: 'unknown', measurements: {
+        input: measurement(usage.inputTokens), output: measurement(usage.outputTokens), cacheRead: measurement(usage.cacheReadTokens),
+        cacheWrite: measurement(usage.cacheWriteTokens), reasoning: measurement(null), providerTotal: measurement(null),
+      } }) : null;
+      return { attemptId, ...(typeof row.session_id === 'string' ? { sessionId: row.session_id } : {}),
+        ...(typeof row.status === 'string' ? { status: row.status } : {}),
+        ...(typeof row.execution_stage === 'string' ? { stage: row.execution_stage } : {}),
+        ...(typeof row.error_kind === 'string' ? { errorCode: row.error_kind } : {}),
+        ...(typeof row.duration_ms === 'number' ? { durationMs: row.duration_ms } : {}), ...(tokens ? { tokens } : {}) };
+    } catch { return { attemptId }; }
+  }
   function identity(projectId: string, run: RunRow, taskId?: string) {
     const value = notificationIdentity(db, projectId, { featureId: run.feature_id, ...(taskId ? { taskId } : {}) });
     return safe(taskId ? value?.taskCode ?? taskId : value?.featureCode ?? run.feature_id);
   }
-  function emit(run: RunRow, at: number, node: string, detail: string, taskId?: string) {
-    const line = `${new Date(at).toISOString()} ${identity(run.project_id, run, taskId)} | ${node} | ${detail}`;
-    writer.appendBatch(run.batch_id, `${line} runId=${run.id}`);
+  function emit(run: RunRow, at: number, node: string, detail: string, taskId?: string, fields: LogFields = {}) {
+    const metadata = notificationIdentity(db, run.project_id, { featureId: run.feature_id, ...(taskId ? { taskId } : {}) });
+    emitSummary({ at, node, detail, identity: identity(run.project_id, run, taskId), batchId: run.batch_id,
+      projectId: run.project_id, featureId: run.feature_id, runId: run.id,
+      ...(typeof metadata?.phaseId === 'string' ? { phaseId: metadata.phaseId } : {}),
+      ...(taskId ? { taskId } : {}), ...fields });
   }
   function runFor(event: EventRow, payload: Record<string, unknown>): { run: RunRow; taskId?: string } | undefined {
     let runId = event.run_id ?? (event.aggregate_type === 'run' ? event.aggregate_id : typeof payload.runId === 'string' ? payload.runId : null);
@@ -89,7 +133,9 @@ export function createExecutionProgressLog(options: {
     const prior = verificationStates.get(batch.id);
     if (!prior) emit(run,batch.started_at ?? now(),'Verification started',`batch=${safe(batch.id)}`,taskId);
     if (batch.status !== 'running' && prior !== batch.status) {
-      emit(run,batch.ended_at ?? now(),'Verification result',`status=${safe(batch.status)} checksRecorded=${batch.checks}`,taskId);
+      emit(run,batch.ended_at ?? now(),'Verification result',`status=${safe(batch.status)} checksRecorded=${batch.checks}`,taskId,
+        { status: batch.status, facts: { count: batch.checks }, ...(batch.started_at !== null && batch.ended_at !== null && batch.ended_at >= batch.started_at
+          ? { durationMs: batch.ended_at - batch.started_at } : {}) });
     }
     verificationStates.set(batch.id,batch.status);
     if (verificationStates.size>256) verificationStates.delete(verificationStates.keys().next().value!);
@@ -98,8 +144,9 @@ export function createExecutionProgressLog(options: {
     if (closed) return;
     try {
       if (cursor === null) {
-        cursor = writer.readCursor() ?? (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
-        writer.saveCursor(cursor);
+        try { cursor = writer.readCursor(); } catch { try { options.onError?.(); } catch { /* auxiliary */ } }
+        cursor ??= (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
+        try { writer.saveCursor(cursor); } catch { try { options.onError?.(); } catch { /* auxiliary */ } }
       }
       const events = db.prepare(`SELECT sequence,project_id,event_type,aggregate_type,aggregate_id,run_id,attempt_id,
         execution_stage,payload,occurred_at FROM state_events WHERE sequence>? ORDER BY sequence LIMIT 256`).all(cursor) as EventRow[];
@@ -118,14 +165,22 @@ export function createExecutionProgressLog(options: {
         emit(owner.run, event.occurred_at, node!, `event=${event.sequence}`
           + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
           + ['status','reason','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
-            .map(key => ` ${key}=${safe(payload[key])}`).join(''), owner.taskId);
+            .map(key => ` ${key}=${safe(payload[key])}`).join(''), owner.taskId,
+          { sequence: event.sequence, ...(event.attempt_id ? attemptFields(event.project_id, event.attempt_id) : {}),
+            ...(event.aggregate_type === 'session' ? { sessionId: event.aggregate_id } : {}),
+            ...(event.execution_stage ? { stage: event.execution_stage } : {}),
+            ...(typeof payload.status === 'string' ? { status: payload.status } : {}),
+            ...(typeof payload.errorCode === 'string' ? { errorCode: payload.errorCode } : {}) });
         if (event.event_type === 'task.attempt.updated' && payload.fallback && typeof payload.fallback === 'object') {
           const fallback = payload.fallback as Record<string, unknown>;
           emit(owner.run,event.occurred_at,'Model fallback',`event=${event.sequence} category=${safe(fallback.category)}`
-            + ` model=${safe(fallback.provider)}/${safe(fallback.model)}`,owner.taskId);
+            + ` model=${safe(fallback.provider)}/${safe(fallback.model)}`,owner.taskId,
+            { sequence: event.sequence, ...(event.attempt_id ? { attemptId: event.attempt_id } : {}),
+              ...(typeof fallback.provider === 'string' ? { provider: fallback.provider } : {}),
+              ...(typeof fallback.model === 'string' ? { model: fallback.model } : {}) });
         }
       }
-      if (events.length) { const next = events.at(-1)!.sequence; writer.saveCursor(next); cursor = next; }
+      if (events.length) { const next = events.at(-1)!.sequence; try { writer.saveCursor(next); } catch { try { options.onError?.(); } catch { /* auxiliary */ } } cursor = next; }
       const at = now();
       const waitingRuns = db.prepare(`SELECT r.id,r.project_id,r.feature_id,r.batch_id,r.status,r.reason FROM runs r
         WHERE r.status IN ('queued','running','pausing','paused','cancelling') AND NOT EXISTS (
@@ -135,7 +190,7 @@ export function createExecutionProgressLog(options: {
         const key = `run:${run.id}`, state = `${run.status}/${run.reason}`;
         if (states.get(key) !== state || (run.status !== 'paused' && at >= nextHeartbeat)) {
           emit(run,at,states.get(key) === state ? 'heartbeat' : 'Run state',
-            `status=${safe(run.status)} reason=${safe(run.reason)} activeAttempt=none`);
+            `status=${safe(run.status)} reason=${safe(run.reason)} activeAttempt=none`, undefined, { status: run.status });
         }
         states.set(key,state);
       }
@@ -161,7 +216,9 @@ export function createExecutionProgressLog(options: {
             `stage=${safe(a.execution_stage)} session=${safe(a.session_status)} progress=${a.done}/${a.total}`
             + ` elapsedSec=${a.started_at === null ? 'unknown' : Math.max(0,Math.floor((at-a.started_at)/1000))}`
             + ` activity=${safe(a.activity_kind)} lastActivitySec=${a.activity_at === null ? 'unknown' : Math.max(0,Math.floor((at-a.activity_at)/1000))}`
-            + ` heldLeases=${a.held} liveness=unprobed watermark=${a.recording_watermark ?? 'unknown'}`, a.task_id);
+            + ` heldLeases=${a.held} liveness=unprobed watermark=${a.recording_watermark ?? 'unknown'}`, a.task_id,
+            { ...attemptFields(a.project_id, a.id), stage: a.execution_stage, ...(a.session_status ? { status: a.session_status } : {}),
+              ...(a.started_at === null ? {} : { durationMs: Math.max(0, at - a.started_at) }) });
           states.set(a.id,phase);
         }
       }
@@ -176,6 +233,6 @@ export function createExecutionProgressLog(options: {
   return {
     tick,
     start() { if (!closed && !timer) { tick(); timer=setInterval(tick,2000); timer.unref(); } },
-    close() { if (closed) return; if (cursor !== null) tick(); closed=true; if(timer) clearInterval(timer); timer=undefined; },
+    close() { if (closed) return; if (cursor !== null) tick(); closed=true; if(timer) clearInterval(timer); timer=undefined; if (output) void output.close(); },
   };
 }
