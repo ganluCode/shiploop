@@ -11,7 +11,7 @@ export interface PinoLogStatus {
 
 /** A bounded, best-effort sink. A successful flush means writes completed, not fsync. */
 export function createPinoStructuredLogger(options: { destination: Writable; level?: LogLevel; maxRecords?: number;
-  maxBytes?: number; timeoutMs?: number }): { logger: StructuredLogger; status(): PinoLogStatus; flush(): Promise<boolean>; close(): Promise<boolean> } {
+  maxBytes?: number; timeoutMs?: number; debugCompatibility?: boolean }): { logger: StructuredLogger; status(): PinoLogStatus; flush(): Promise<boolean>; close(): Promise<boolean> } {
   const maxRecords = options.maxRecords ?? 1024, maxBytes = options.maxBytes ?? 1024 * 1024, timeoutMs = options.timeoutMs ?? 5000;
   if (![maxRecords, maxBytes, timeoutMs].every(n => Number.isSafeInteger(n) && n > 0) || !LOG_LEVELS.includes(options.level ?? 'info')) throw new Error('log_options_invalid');
   const destination = options.destination, queue: string[] = [];
@@ -44,7 +44,7 @@ export function createPinoStructuredLogger(options: { destination: Writable; lev
   } };
   const serializer = pino({ level: 'trace', base: null, timestamp: false, formatters: { level: label => ({ severity: label }) } }, writer);
   const threshold = LOG_LEVELS.indexOf(options.level ?? 'info');
-  const logger = createStructuredLogger({ sink: { write(record) {
+  const logger = createStructuredLogger({ debugCompatibility: options.debugCompatibility, sink: { write(record) {
     if (LOG_LEVELS.indexOf(record.level) >= threshold) serializer[record.level](record);
   } }, onDrop(code) { if (code === 'log_write_failed') writeFailures++; else dropped++; lastError = code; } });
   function waitUntil(predicate: () => boolean): Promise<boolean> {

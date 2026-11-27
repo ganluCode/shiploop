@@ -4,7 +4,7 @@ import { LOG_LEVELS } from '../../../packages/core/src/ports/structured-log.ts';
 import type { LogFields, LogContext, StructuredLogRecord } from '../../../packages/core/src/ports/structured-log.ts';
 import type { UsageDiagnosticObservation, UsageMeasurement } from '../../../packages/core/src/ports/usage-diagnostics.ts';
 import type { DebugRecord } from '../../../packages/core/src/ports/execution-debug.ts';
-import { debugScopeFrom } from '../../../packages/core/src/application/execution-debug.ts';
+import { debugError, debugScopeFrom } from '../../../packages/core/src/application/execution-debug.ts';
 
 it('[case:context] snapshots child bindings and applies child then per-record overrides without inventing identities', () => {
   const records: StructuredLogRecord[] = [];
@@ -198,6 +198,32 @@ it('[case:async-write] contains asynchronous sink rejection and protects the tim
   clock.toISOString = () => 'PRIVATE_TIMESTAMP';
   createStructuredLogger({ sink: { write: r => { records.push(r); } }, clock: () => clock }).log('info', 'runtime.result');
   expect(records[0]?.time).toBe('2026-11-27T12:00:00.000Z');
+});
+
+it('[case:debug-compatibility] retains legacy diagnostic facts and native error names within the bounded unified projection', () => {
+  const error = Object.assign(new TypeError('PRIVATE_MESSAGE'), { code: 'SQLITE_CONSTRAINT_UNIQUE',
+    reason: 'write_failed', details: { executionVersion: 2, stopConfirmed: true },
+    cause: Object.assign(new Error('PRIVATE_CAUSE'), { code: 'ENOSPC' }) });
+  const legacy = { facts: { revision: 3, reason: 'retry_wait', counters: { attemptsCreated: 2 },
+    results: [{ allowed: false, reason: 'budget_exhausted' }], prompt: 'PRIVATE_PROMPT' }, error: debugError(error) };
+  const projected = projectLogFields(legacy, true);
+  expect(projected).toMatchObject({ ok: true, fields: { facts: { revision: 3, reason: 'retry_wait',
+    counters: { attemptsCreated: 2 }, results: [{ allowed: false, reason: 'budget_exhausted' }] },
+    error: { name: 'TypeError', code: 'SQLITE_CONSTRAINT_UNIQUE', reason: 'write_failed', executionVersion: 2,
+      stopConfirmed: true, cause: { name: 'Error', code: 'ENOSPC' } } } });
+  expect(JSON.stringify(projected)).not.toContain('PRIVATE');
+  if (projected.ok) {
+    expect(Object.isFrozen(projected.fields.error)).toBe(true);
+    expect(Object.isFrozen(projected.fields.facts?.counters)).toBe(true);
+  }
+  let calls = 0;
+  const getter = Object.defineProperty({}, 'reason', { get() { calls++; return 'PRIVATE'; } });
+  const cyclic: Record<string, unknown> = {}; cyclic.cause = cyclic;
+  const large = { results: Array.from({ length: 32 }, () => ({ runId: 'x'.repeat(256), taskId: 'y'.repeat(256), revision: 1 })) };
+  for (const input of [{ facts: getter }, { error: cyclic }, { facts: large }, { facts: { results: Array(33).fill({}) } }]) {
+    expect(projectLogFields(input, true)).toEqual({ ok: false, code: 'log_projection_failed' });
+  }
+  expect(calls).toBe(0);
 });
 
 it('[case:failures] contains sink, clock and drop callback errors without printing their messages', () => {

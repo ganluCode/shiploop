@@ -1,3 +1,4 @@
+import { DEBUG_FACT_KEYS } from './execution-debug.js';
 import { LOG_LEVELS, STRUCTURED_LOG_SCHEMA_VERSION } from '../ports/structured-log.js';
 import type { LogContext, LogDropCode, LogErrorSummary, LogFacts, LogFactValue, LogFields, LogTokenMeasurement, LogTokenSummary,
   StructuredLogger, StructuredLogRecord, StructuredLogSink } from '../ports/structured-log.js';
@@ -95,6 +96,29 @@ function facts(input: unknown, state: Budget, depth: number): LogFacts {
     return Object.freeze(result);
   });
 }
+// Only ExecutionDebug enables this compatibility projection. It retains the old
+// diagnostic allowlist while applying the same descriptor, size and cycle guards.
+function debugSummary(input: unknown, state: Budget, depth: number): LogFacts {
+  return visit(input, state, depth, raw => {
+    const result: Record<string, LogFactValue> = {};
+    for (const [key, value] of Object.entries(raw)) {
+      if (!DEBUG_FACT_KEYS.has(key)) continue;
+      if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || safeIdentifier(value)) result[key] = value;
+      else if (Array.isArray(value)) result[key] = visit(value, state, depth + 1, items => {
+        if (!count(items.length) || items.length > 32) throw new Error('log_projection_failed');
+        const values: LogFactValue[] = [];
+        for (let i = 0; i < items.length; i++) {
+          const item = items[String(i)];
+          if (item === null || typeof item === 'boolean' || typeof item === 'number' && Number.isFinite(item) || safeIdentifier(item)) values.push(item);
+          else if (item && typeof item === 'object') values.push(debugSummary(item, state, depth + 2));
+        }
+        return Object.freeze(values);
+      }, true);
+      else if (value && typeof value === 'object') result[key] = debugSummary(value, state, depth + 1);
+    }
+    return Object.freeze(result);
+  });
+}
 function member<T extends string>(input: unknown, allowed: readonly T[]): T | 'unknown' {
   if (input === undefined) return 'unknown';
   if (!allowed.includes(input as T)) throw new Error('log_projection_failed');
@@ -129,13 +153,13 @@ export type LogProjection = { readonly ok: true; readonly fields: Readonly<LogCo
   | { readonly ok: false; readonly code: 'log_projection_failed' };
 
 /** Unknown properties are never serialized or recursively copied. All traversed data is bounded. */
-export function projectLogFields(input: unknown): LogProjection {
+export function projectLogFields(input: unknown, debugCompatibility = false): LogProjection {
   const state = budget();
   try {
     const fields = visit(input, state, 0, raw => Object.freeze({ ...context(raw),
       ...(count(raw.sequence) ? { sequence: raw.sequence } : {}),
-      ...(raw.facts !== undefined ? { facts: facts(raw.facts, state, 1) } : {}),
-      ...(raw.error !== undefined ? { error: errorSummary(raw.error, state, 1) } : {}),
+      ...(raw.facts !== undefined ? { facts: debugCompatibility ? debugSummary(raw.facts, state, 1) : facts(raw.facts, state, 1) } : {}),
+      ...(raw.error !== undefined ? { error: debugCompatibility ? debugSummary(raw.error, state, 1) : errorSummary(raw.error, state, 1) } : {}),
       ...(raw.tokens !== undefined ? { tokens: visit(raw.tokens, state, 1, t => tokenSummary(t, t, state, 1)) } : {}),
     }));
     bounded(fields);
@@ -145,7 +169,7 @@ export function projectLogFields(input: unknown): LogProjection {
 
 /** Sink implementations only receive detached, immutable summaries. */
 export function createStructuredLogger(options: { sink: StructuredLogSink; clock?: () => Date;
-  onDrop?: (code: LogDropCode) => void }): StructuredLogger {
+  onDrop?: (code: LogDropCode) => void; debugCompatibility?: boolean }): StructuredLogger {
   function drop(code: LogDropCode) { try { options.onDrop?.(code); } catch { /* Auxiliary diagnostics. */ } }
   function make(bindings: LogContext, disabled = false): StructuredLogger {
     return Object.freeze({
@@ -159,7 +183,7 @@ export function createStructuredLogger(options: { sink: StructuredLogSink; clock
         let record: StructuredLogRecord;
         try {
           if (!LOG_LEVELS.includes(level) || typeof event !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_.-]{0,160}$/.test(event)) throw new Error('log_projection_failed');
-          const projected = projectLogFields(fields);
+          const projected = projectLogFields(fields, options.debugCompatibility);
           if (!projected.ok) throw new Error(projected.code);
           record = Object.freeze({ ...bindings, ...projected.fields, schemaVersion: STRUCTURED_LOG_SCHEMA_VERSION,
             time: Date.prototype.toISOString.call(options.clock?.() ?? new Date()), level, event });

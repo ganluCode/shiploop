@@ -3,8 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type { DebugScope, DebugSink } from '../ports/execution-debug.js';
 
 const contexts = new AsyncLocalStorage<{ sink: DebugSink; scope: DebugScope; spanId?: string }>();
-const identities = ['projectId', 'phaseId', 'batchId', 'runId', 'featureId', 'taskId', 'attemptId', 'sessionId', 'operationId', 'commandId', 'featureCode', 'taskCode'] as const;
-const keys = new Set<string>([...identities, 'status', 'reason', 'code', 'kind', 'name', 'operation', 'stage', 'phase',
+const identities = ['projectId', 'phaseId', 'batchId', 'runId', 'featureId', 'taskId', 'attemptId', 'sessionId', 'operationId', 'commandId', 'featureCode', 'taskCode',
+  'provider', 'model', 'stage', 'status', 'errorCode', 'invocationId', 'requestId', 'eventId'] as const;
+/** Legacy diagnostic allowlist, also enforced by the unified output projection. */
+export const DEBUG_FACT_KEYS = new Set<string>([...identities, 'status', 'reason', 'code', 'kind', 'name', 'operation', 'stage', 'phase',
   'allowed', 'confirmed', 'stopConfirmed', 'exitCode', 'signal', 'durationMs', 'executionVersion', 'owner', 'ownerId',
   'hostInstanceId', 'revision', 'expectedRevision', 'actualRevision', 'expected', 'actual', 'limit', 'dimension',
   'replayed', 'disposition', 'purpose', 'scope', 'targetKind', 'targetId', 'workKey', 'digest', 'planDigest', 'codeDigest',
@@ -29,31 +31,59 @@ const keys = new Set<string>([...identities, 'status', 'reason', 'code', 'kind',
 ]);
 const token = (value: unknown): value is string => typeof value === 'string'
   && value.length <= 256 && /^[A-Za-z0-9_][A-Za-z0-9_.:@/+-]*$/.test(value)
-  && !value.includes('://') && !value.includes('@') && !value.includes('..');
+  && !value.includes('://') && !value.includes('@') && !value.includes('..')
+  && !/(?:^|[/:])(?:sk-|ghp_|github_pat_|Bearer|AKIA)/i.test(value);
+
+/** Read data descriptors only; hostile diagnostic input cannot affect the caller. */
+function dataProperties(input: object): Record<string, unknown> {
+  try {
+    const result: Record<string, unknown> = {};
+    for (const key of Reflect.ownKeys(input).slice(0, 96)) {
+      if (typeof key !== 'string') continue;
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (descriptor && 'value' in descriptor) Object.defineProperty(result, key, { value: descriptor.value, enumerable: true });
+    }
+    return result;
+  } catch { return {}; }
+}
 
 /** Field allowlist; does not traverse arbitrary messages, environment, SQL or payload bodies. */
-export function debugFacts(input: unknown, depth = 0): Record<string, unknown> {
+export function debugFacts(input: unknown, depth = 0, budget = { nodes: 0 }): Record<string, unknown> {
   const result: Record<string, unknown> = {};
-  if (!input || typeof input !== 'object' || depth > 5) return result;
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input)).slice(0, 96)) {
-    if (!keys.has(key) || !('value' in descriptor)) continue;
-    const value: unknown = descriptor.value;
-    if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || token(value)) result[key] = value;
-    else if (Array.isArray(value)) result[key] = value.slice(0, 32).flatMap(item => {
-      if (item === null || typeof item === 'boolean' || typeof item === 'number' && Number.isFinite(item) || token(item)) return [item];
-      const nested = debugFacts(item, depth + 1); return Object.keys(nested).length ? [nested] : [];
-    });
-    else if (typeof value === 'object') { const nested = debugFacts(value, depth + 1); if (Object.keys(nested).length) result[key] = nested; }
-  }
+  if (!input || typeof input !== 'object' || depth > 5 || ++budget.nodes > 512) return result;
+  try {
+    for (const [key, value] of Object.entries(dataProperties(input))) {
+      if (!DEBUG_FACT_KEYS.has(key)) continue;
+      if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || token(value)) result[key] = value;
+      else if (Array.isArray(value)) {
+        const items = dataProperties(value), values: unknown[] = [];
+        for (let i = 0; i < Math.min(32, typeof items.length === 'number' ? items.length : 0); i++) {
+          const item = items[String(i)];
+          if (item === null || typeof item === 'boolean' || typeof item === 'number' && Number.isFinite(item) || token(item)) values.push(item);
+          else { const nested = debugFacts(item, depth + 1, budget); if (Object.keys(nested).length) values.push(nested); }
+        }
+        result[key] = values;
+      } else if (typeof value === 'object') { const nested = debugFacts(value, depth + 1, budget); if (Object.keys(nested).length) result[key] = nested; }
+    }
+  } catch { /* Revoked proxies and other malformed values are auxiliary input. */ }
   return result;
+}
+
+function errorName(input: object): unknown {
+  try {
+    for (let current: object | null = input, depth = 0; current && depth < 5; current = Object.getPrototypeOf(current), depth++) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, 'name');
+      if (descriptor) return 'value' in descriptor ? descriptor.value : undefined;
+    }
+  } catch { /* A hostile prototype is not diagnostic authority. */ }
+  return undefined;
 }
 
 export function debugError(error: unknown, depth = 0, seen = new Set<unknown>()): Record<string, unknown> {
   if (!error || typeof error !== 'object' || depth >= 4 || seen.has(error)) return {};
   seen.add(error);
-  const e = error as { name?: unknown; code?: unknown; reason?: unknown; operation?: unknown; kind?: unknown;
-    details?: unknown; cause?: unknown; exitCode?: unknown; stopConfirmed?: unknown; message?: unknown };
-  const safe = debugFacts({ name: e.name, code: e.code, reason: e.reason, operation: e.operation, kind: e.kind,
+  const e = dataProperties(error);
+  const safe = debugFacts({ name: errorName(error), code: e.code, reason: e.reason, operation: e.operation, kind: e.kind,
     exitCode: e.exitCode, stopConfirmed: e.stopConfirmed, ...debugFacts(e.details) });
   if (!safe.reason && typeof e.message === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(e.message)) safe.reason = e.message;
   if (typeof e.code === 'string' && e.code.startsWith('SQLITE_CONSTRAINT') && typeof e.message === 'string') {
@@ -72,12 +102,12 @@ export function debugScopeFrom(input: unknown): DebugScope {
 }
 export function runWithDebug<T>(sink: DebugSink, scope: DebugScope, work: () => T): T {
   const parent = contexts.getStore();
-  return contexts.run({ sink, scope: { ...(parent?.sink === sink ? parent.scope : {}), ...scope },
+  return contexts.run({ sink, scope: { ...(parent?.sink === sink ? parent.scope : {}), ...debugScopeFrom(scope) },
     ...(parent?.sink === sink && parent.spanId ? { spanId: parent.spanId } : {}) }, work);
 }
 export function withDebugScope<T>(scope: DebugScope, work: () => T): T {
   const context = contexts.getStore();
-  return context ? contexts.run({ ...context, scope: { ...context.scope, ...scope } }, work) : work();
+  return context ? contexts.run({ ...context, scope: { ...context.scope, ...debugScopeFrom(scope) } }, work) : work();
 }
 export function debugEvent(event: string, facts?: unknown, phase = 'decision', error?: unknown): void {
   try {

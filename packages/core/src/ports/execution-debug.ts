@@ -6,6 +6,8 @@ export interface DebugScope {
   readonly featureId?: string; readonly taskId?: string; readonly attemptId?: string;
   readonly sessionId?: string; readonly operationId?: string; readonly commandId?: string;
   readonly featureCode?: string; readonly taskCode?: string;
+  readonly provider?: string; readonly model?: string; readonly stage?: string; readonly status?: string;
+  readonly errorCode?: string; readonly invocationId?: string; readonly requestId?: string; readonly eventId?: string;
 }
 export interface DebugConfiguration { readonly enabled: boolean; readonly projectId?: string }
 /** Version-one records remain valid; structured summary fields are optional extensions. */

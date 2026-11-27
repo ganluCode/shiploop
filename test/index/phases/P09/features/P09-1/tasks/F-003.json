@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "task_id": "F-003",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/diagnostics/execution-debug-bridge.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/execution-debug.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/structured-log.test.ts", "all": true, "level": "unit"},
+    {"file": "test/modules/diagnostics/pino-structured-log.test.ts", "all": true, "level": "unit"},
+    {"file": "test/modules/notifications/execution-progress-log.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/engineering/boundary-check.test.ts", "all": true, "level": "unit"}
+  ]}]
+}

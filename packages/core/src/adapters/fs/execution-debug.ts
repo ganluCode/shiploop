@@ -2,6 +2,8 @@ import { constants, existsSync, lstatSync, openSync, readFileSync, closeSync } f
 import { mkdir, open, readdir, rename, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { Writable } from 'node:stream';
+import { createPinoStructuredLogger } from '../logging/pino-structured-log.js';
 import { debugEvent, debugFacts, debugScopeFrom, debugSpan, runWithDebug } from '../../application/execution-debug.js';
 import type { DebugConfiguration, DebugPage, DebugRecord, DebugScope, DebugSink, ExecutionDebug } from '../../ports/execution-debug.js';
 
@@ -32,10 +34,9 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
   const logsRoot = join(options.dataRoot, 'logs'), logRoot = join(logsRoot, 'debug');
   const hostRoot = join(options.dataRoot, 'host'), configPath = join(hostRoot, 'debug.json');
   let config: DebugConfiguration = { enabled: false }, writeFailures = 0, dropped = 0, lastError: string | null = null;
-  let sequence = Date.now() * 1000, closed = false, pending: Promise<void> | undefined;
-  const queue: { file: string; line: string }[] = [], active = new Map<string, DebugScope & { event: string; spanId: string; started: number }>();
+  let sequence = Date.now() * 1000, closed = false;
+  const active = new Map<string, DebugScope & { event: string; spanId: string; started: number }>();
   const waits = new Map<string, { signature: string; at: number; repeats: number }>();
-  const offsets = new Map<string, number>();
   if (existsSync(configPath)) {
     try {
       if (lstatSync(hostRoot).isSymbolicLink()) throw new Error('debug_directory_invalid');
@@ -62,7 +63,20 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
   async function append(item: { file: string; line: string }) {
     await directory(logsRoot); await directory(logRoot);
     const path = join(logRoot, item.file + '.jsonl'); regular(path);
-    if (existsSync(path) && (await stat(path)).size + Buffer.byteLength(item.line) > limits.maxFileBytes) {
+    let separator = '';
+    if (existsSync(path)) {
+      const previous = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const info = await previous.stat();
+        if (!info.isFile()) throw new Error('debug_file_invalid');
+        if (info.size) {
+          const tail = Buffer.alloc(1); await previous.read(tail, 0, 1, info.size - 1);
+          // A crash may have left a partial last line. Delimit it before appending.
+          if (tail[0] !== 10) separator = '\n';
+        }
+      } finally { await previous.close(); }
+    }
+    if (existsSync(path) && (await stat(path)).size + Buffer.byteLength(separator + item.line) > limits.maxFileBytes) {
       const oldest = path + '.' + (limits.maxFiles - 1);
       regular(oldest); if (existsSync(oldest) && limits.maxFiles > 1) await unlink(oldest);
       for (let i = limits.maxFiles - 2; i >= 1; i--) {
@@ -70,26 +84,24 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
         if (existsSync(path + '.' + i)) await rename(path + '.' + i, path + '.' + (i + 1));
       }
       if (limits.maxFiles === 1) await unlink(path); else { regular(path + '.1'); await rename(path, path + '.1'); }
+      separator = '';
     }
     const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
-    try { if (!(await file.stat()).isFile()) throw new Error('debug_file_invalid'); await file.writeFile(item.line); }
+    try { if (!(await file.stat()).isFile()) throw new Error('debug_file_invalid'); await file.writeFile(separator + item.line); }
     finally { await file.close(); }
     await prune();
   }
-  function drain(): Promise<void> {
-    if (pending) return pending;
-    pending = Promise.resolve().then(async () => {
-      while (queue.length) {
-        const item = queue.shift()!;
-        let size = Buffer.byteLength(item.line);
-        while (queue[0]?.file === item.file && size + Buffer.byteLength(queue[0].line) <= Math.min(32768, limits.maxFileBytes)) {
-          const next = queue.shift()!; item.line += next.line; size += Buffer.byteLength(next.line);
-        }
-        try { await append(item); } catch { failure(); }
-      }
-    }).finally(() => { pending = undefined; if (queue.length) void drain(); });
-    return pending;
-  }
+  // Pino owns the only bounded queue; the destination reuses the managed file
+  // writer and contains each filesystem failure so later records can still write.
+  const output = createPinoStructuredLogger({ level: 'debug', debugCompatibility: true,
+    maxRecords: 1024, maxBytes: 1024 * 16384,
+    destination: new Writable({ write(chunk: Buffer, _encoding, done) {
+      const line = chunk.toString('utf8');
+      if (Buffer.byteLength(line) > Math.min(limits.maxFileBytes, 16384)) { dropped++; done(); return; }
+      const record = JSON.parse(line) as DebugRecord;
+      void append({ file: validId(record.batchId) ? record.batchId : 'host', line }).then(() => done(), () => { failure(); done(); });
+    } }),
+  });
   const sink: DebugSink = {
     enabled: scope => !closed && config.enabled && (!config.projectId || !scope.projectId || scope.projectId === config.projectId),
     emit(scope, record) {
@@ -101,23 +113,20 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
           if (record.phase === 'start' && active.size < 512) active.set(record.spanId, { ...resolved, event: record.event, spanId: record.spanId, started: Date.now() });
           else if (record.phase !== 'start') active.delete(record.spanId);
         }
-        const key = `${resolved.runId ?? resolved.batchId ?? 'host'}:${record.event}`;
+        const key = JSON.stringify([resolved.projectId, resolved.batchId, resolved.runId, resolved.taskId, resolved.attemptId, record.event]);
         let repeats = 0;
         if (record.phase === 'decision') {
           const signature = JSON.stringify(record.facts), before = waits.get(key);
-          if (before?.signature === signature && Date.now() - before.at < 30000) { before.repeats++; return; }
+          if (before && before.signature === signature && Date.now() - before.at < 30000) { before.repeats++; return; }
           repeats = before?.repeats ?? 0;
           waits.set(key, { signature, at: Date.now(), repeats: 0 });
           if (waits.size > 1024) waits.delete(waits.keys().next().value!);
         }
         sequence = Math.max(sequence + 1, Date.now() * 1000);
-        const body: DebugRecord = { schemaVersion: 1, time: new Date().toISOString(), sequence,
+        output.logger.log(record.phase === 'error' ? 'error' : 'debug', record.event, {
           hostInstanceId: options.hostInstanceId ?? 'standalone', sourceRevision: options.sourceRevision ?? 'unknown',
-          ...resolved, ...record, ...(repeats ? { facts: { ...record.facts, repeatCount: repeats } } : {}) };
-        const line = JSON.stringify(body) + '\n';
-        if (queue.length >= 1024 || Buffer.byteLength(line) > Math.min(limits.maxFileBytes, 16384)) { dropped++; return; }
-        queue.push({ file: validId(resolved.batchId) ? resolved.batchId : 'host', line });
-        void drain();
+          ...resolved, ...record, sequence, ...(repeats ? { facts: { ...record.facts, repeatCount: repeats } } : {}),
+        });
       } catch { failure(); }
     },
   };
@@ -133,9 +142,13 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
         if (!cache.has(key)) cache.set(key, (...args: unknown[]) => {
           const scope = Object.assign({}, ...args.filter(value => value && typeof value === 'object').map(value => {
             const v = value as Record<string, unknown>;
-            return { ...debugScopeFrom(v), ...debugScopeFrom(v.scope), ...debugScopeFrom(v.identity), ...debugScopeFrom(v.payload) };
+            // Argument metadata is diagnostic input, never permission to execute getters.
+            const nested = (key: string) => {
+              try { return Object.getOwnPropertyDescriptor(v, key)?.value as unknown; } catch { return undefined; }
+            };
+            return { ...debugScopeFrom(v), ...debugScopeFrom(nested('scope')), ...debugScopeFrom(nested('identity')), ...debugScopeFrom(nested('payload')) };
           })) as DebugScope;
-          return service.run(scope, () => {
+          return service.run({ stage, ...scope }, () => {
             if (/^(?:read|list|get|state|blocked|is|active|pending|capabilit)/.test(key)) {
               try {
                 const value = Reflect.apply(method, target, args);
@@ -159,11 +172,14 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
       try { await file.writeFile(JSON.stringify(next) + '\n'); await file.sync(); } finally { await file.close(); }
       try { regular(configPath); await rename(temporary, configPath); } finally { if (existsSync(temporary)) await unlink(temporary); }
       config = next; active.clear(); waits.clear();
+      if (!config.enabled) await service.flush();
       service.run({ ...(config.projectId ? { projectId: config.projectId } : {}) }, () => debugEvent('host.debug.configured', { enabled: config.enabled }));
       return service.status();
     },
     status() {
-      return { ...config, queued: queue.length, dropped, writeFailures, lastError, ...limits,
+      const state = output.status();
+      return { ...config, queued: state.queued, dropped: dropped + state.dropped, writeFailures: writeFailures + state.writeFailures,
+        lastError: lastError ?? state.lastError, ...limits,
         active: [...active.values()].slice(0, 64).map(({ started, ...scope }) => ({ ...scope, elapsedMs: Date.now() - started })) };
     },
     async read(request): Promise<DebugPage> {
@@ -178,7 +194,7 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
       if (request.runId && !selected) return { records: [], cursor: request.after ?? 0, truncated: false, oldestSequence: null };
       const names = (await readdir(logRoot)).filter(name => /^(?:host|[A-Za-z0-9][A-Za-z0-9_-]{0,127})\.jsonl(?:\.\d+)?$/.test(name)
         && (!selected || name === selected + '.jsonl' || name.startsWith(selected + '.jsonl.')))
-        .sort((a, b) => Number(b.split('.').at(-1)) - Number(a.split('.').at(-1)) || b.localeCompare(a));
+        .sort((a, b) => Number(b.split('.')[2] ?? 0) - Number(a.split('.')[2] ?? 0));
       const records: DebugRecord[] = []; let oldest: number | null = null;
       // Read retained files line by line; no Session/body scans and bounded page memory.
       const { createInterface } = await import('node:readline');
@@ -188,27 +204,17 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
         try {
           const info = await file.stat();
           if (info.size > limits.maxFileBytes + 16384) throw new Error('debug_file_oversized');
-          const prefix = Buffer.alloc(Math.min(16384, info.size));
-          await file.read(prefix, 0, prefix.length, 0);
-          try {
-            const first = JSON.parse(prefix.toString('utf8').split('\n')[0]!);
-            if (Number.isSafeInteger(first.sequence)) oldest = oldest === null ? first.sequence : Math.min(oldest, first.sequence);
-          } catch { /* Interrupted or malformed first line does not hide later valid records. */ }
-          if (info.mtimeMs * 1000 + 999 < (request.after ?? 0)) continue;
-          let offset = offsets.get(`${info.ino}:${request.after ?? 0}`) ?? 0;
-          const stream = file.createReadStream({ start: offset, autoClose: false });
+          const stream = file.createReadStream({ autoClose: false });
           const reader = createInterface({ input: stream, crlfDelay: Infinity });
           try {
           for await (const line of reader) {
-            offset += Buffer.byteLength(line) + 1;
             if (line.length > 16384) continue;
             let value: DebugRecord; try { value = JSON.parse(line); } catch { continue; }
-            if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.sequence)) continue;
+            if (value?.schemaVersion !== 1 || !Number.isSafeInteger(value.sequence)) continue;
+            oldest = oldest === null ? value.sequence : Math.min(oldest, value.sequence);
             if (request.runId && value.runId !== request.runId) continue;
             if (value.sequence <= (request.after ?? 0)) continue;
             records.push(value); records.sort((a, b) => a.sequence - b.sequence);
-            offsets.set(`${info.ino}:${value.sequence}`, offset);
-            if (offsets.size > 1024) offsets.delete(offsets.keys().next().value!);
             if (records.length >= (request.limit ?? 100) + 1) break;
           }
           } finally { reader.close(); stream.destroy(); }
@@ -225,8 +231,8 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
       return { records, cursor: records.at(-1)?.sequence ?? request.after ?? 0,
         truncated: truncated || bytes > 220 * 1024, oldestSequence: oldest };
     },
-    async flush() { while (queue.length || pending) await drain(); },
-    async close() { await service.flush(); closed = true; active.clear(); },
+    async flush() { await output.flush(); },
+    async close() { closed = true; active.clear(); await output.close(); },
   };
   return service;
 }
