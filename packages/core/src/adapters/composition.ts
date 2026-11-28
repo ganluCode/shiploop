@@ -939,6 +939,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       mirrorLogger: logger.child({ stage: 'execution' }),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       onError: () => { logger.log('warn', 'execution.progress.unavailable', { errorCode: 'execution_progress_log_unavailable' }); },
+      onGap: (code, source) => { logger.log('warn', 'execution.progress.gap', { ...source, errorCode: code }); },
     });
     const documentStore = createSqliteDocumentStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     const documentService = createDocumentService({

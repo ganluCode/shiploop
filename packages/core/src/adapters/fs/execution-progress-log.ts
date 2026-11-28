@@ -44,6 +44,30 @@ export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: 
   return {
     appendBatch: (id: string, line: string) => append(id, line, 'log'),
     appendStructured: (id: string, line: string) => append(id, line, 'jsonl'),
+    readNotificationCursor(): { rowid: number; resultId: string | null } | null {
+      ensureDirectory();
+      const path = join(directory, '.notification-cursor.json');
+      regular(path);
+      if (!existsSync(path)) return null;
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        if (fstatSync(fd).size > 512) throw Error('progress_cursor_invalid');
+        const value = JSON.parse(readFileSync(fd, 'utf8')) as { schemaVersion: number; rowid: number; resultId: string | null };
+        if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.rowid) || value.rowid < 0
+          || !(value.rowid === 0 && value.resultId === null || value.rowid > 0 && typeof value.resultId === 'string'
+            && /^[A-Za-z0-9_.:-]{1,256}$/.test(value.resultId))) throw Error('progress_cursor_invalid');
+        return { rowid: value.rowid, resultId: value.resultId };
+      } finally { closeSync(fd); }
+    },
+    saveNotificationCursor(value: { rowid: number; resultId: string | null }) {
+      if (!Number.isSafeInteger(value.rowid) || value.rowid < 0
+        || !(value.rowid === 0 && value.resultId === null || value.rowid > 0 && typeof value.resultId === 'string'
+          && /^[A-Za-z0-9_.:-]{1,256}$/.test(value.resultId))) throw Error('progress_cursor_invalid');
+      ensureDirectory();
+      const path = join(directory, '.notification-cursor.json');
+      write(path + '.tmp', JSON.stringify({ schemaVersion: 1, rowid: value.rowid, resultId: value.resultId }), false);
+      regular(path); renameSync(path + '.tmp', path);
+    },
     readCursor(): number | null {
       ensureDirectory();
       let path = join(directory, '.cursor');
@@ -66,6 +90,7 @@ export function createProgressLogWriter(dataRoot: string, options: { maxBytes?: 
       } finally { closeSync(fd); }
     },
     saveCursor(sequence: number) {
+      if (!Number.isSafeInteger(sequence) || sequence < 0) throw new Error('progress_cursor_invalid');
       ensureDirectory();
       const path = join(directory, '.cursor');
       write(path + '.tmp', String(sequence), false);

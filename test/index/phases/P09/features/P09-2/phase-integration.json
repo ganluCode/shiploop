@@ -1,0 +1,7 @@
+{
+  "schema_version": 2,
+  "task_id": "F-002",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/execution-progress-persistence-phase.test.ts", "all": true, "level": "integration" }
+  ]}]
+}
