@@ -1,3 +1,4 @@
+import type { RunObservationSummary } from '../ports/execution-debug.js';
 import { compareRunObservationSources, projectRunObservation } from './run-observation.js';
 import type { RunObservationEvent } from '../ports/run-observation.js';
 
@@ -26,7 +27,7 @@ function maximal(nodes: readonly RunObservationEvent[]): RunObservationEvent[] {
 }
 
 export function summarizeRunObservations(runId: string, inputs: readonly RunObservationEvent[], snapshot: RunObservationSnapshot | undefined,
-  reportedGaps: readonly string[]) {
+  reportedGaps: readonly string[]): RunObservationSummary {
   const byId = new Map<string, RunObservationEvent>();
   const conflicts = new Set<string>();
   const gaps = new Set([...reportedGaps, ...(snapshot?.gaps ?? [])]);

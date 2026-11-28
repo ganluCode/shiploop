@@ -1,4 +1,23 @@
 /** Operational diagnostics only; never execution authority or evidence. */
+import type { RunObservationEvent } from './run-observation.js';
+export interface RunObservationSummary {
+  readonly kind: 'diagnostic_interpretation';
+  readonly runId: string;
+  readonly state: 'running' | 'completed' | 'paused' | 'failed' | 'waiting_human' | 'unknown';
+  readonly source: 'business_snapshot' | 'unknown';
+  readonly completeness: 'partial';
+  readonly gaps: readonly string[];
+  readonly lastSucceeded: readonly RunObservationEvent['node'][];
+  readonly active: readonly RunObservationEvent['node'][];
+  readonly nextActions: readonly string[];
+  readonly nodes: readonly RunObservationEvent[];
+  readonly branches: readonly {
+    readonly taskId: string; readonly status: string; readonly attemptId?: string;
+    readonly dependsOn: readonly string[];
+    readonly lastSucceeded: readonly RunObservationEvent['node'][];
+    readonly active: readonly RunObservationEvent['node'][];
+  }[];
+}
 import type { NotificationHealth } from './notification-health.js';
 import type { LogContext, LogLevel, LogTokenSummary } from './structured-log.js';
 export interface DebugScope {
@@ -27,7 +46,7 @@ export interface DebugPage {
   readonly records: readonly DebugRecord[]; readonly cursor: number;
   readonly truncated: boolean; readonly oldestSequence: number | null;
   /** Optional Run diagnostic projection; separate from the legacy debug cursor. */
-  readonly observation?: ReturnType<typeof import('../application/run-observation-summary.js').summarizeRunObservations> & {
+  readonly observation?: RunObservationSummary & {
     readonly observationCursor: string | null; readonly observationTruncated: boolean;
   };
 }
