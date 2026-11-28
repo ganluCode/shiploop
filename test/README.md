@@ -198,7 +198,9 @@ F-010 的 Task 局部契约与场景断言登记于 `index/phases/P09/features/P
 F-011 的故障计划、writer 边界、证据/清理契约及直接夹具回归登记于
 `index/phases/P09/features/P09-2/tasks/F-011.json`；18 个真实故障/重启/恢复/并发入口独立登记于
 `index/phases/P09/features/P09-2/f011-phase-integration.json`，交付时全部 `not_run`。
-同 Run Task 重叠与当前生产串行边界存在待负责人确认的契约冲突，保留必需场景失败门槛。
+同 Run 场景按负责人 2026-11-28 确认验证 Task 串行、独立节点顺序推进及后继等待全部 DAG 前置 passed；
+只有不同 Feature/Run 场景要求 ready/release 重叠、失败隔离与共享 Git 资源互斥。
+保留原场景 ID 与全部必需集成入口；F-012 汇总沿用该边界，真实场景未运行仍为 not_run。
 详见 [F-011 场景交接](../docs/phases/p09/p09-2-f011-resilience-phase-scenarios.md)。
 
 ## 分层执行

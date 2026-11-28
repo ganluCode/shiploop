@@ -38,6 +38,7 @@ let host: RunningHost;
 let closing = false;
 let rpc = Promise.resolve();
 const runtimeGates = new Map<string, () => void>();
+const runtimeTrace: { phase: 'ready' | 'released' | 'stopped'; scope: DebugScope; confirmed?: boolean }[] = [];
 const gitLocks: { operationId: string; phase: 'waiting' | 'held' | 'released' }[] = [];
 let holdGit = false, releaseGit: (() => void) | undefined;
 const stderrWrite = process.stderr.write.bind(process.stderr);
@@ -128,9 +129,11 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
         starts.push(scope);
         if (resilience) appendFileSync(join(config.dataRoot, 'resilience-starts.jsonl'), JSON.stringify(scope) + '\n');
         const released = new Promise<void>(resolve => { runtimeGates.set(scope.attemptId!, resolve); });
+        if (resilience?.boundary === 'independent-tasks') runtimeTrace.push({ phase: 'ready', scope });
         send({ kind: 'runtime_started', identity: scope });
         if (runScenario || resilience) send({ kind: `runtime_started-${scope.taskId}`, identity: scope });
         await released;
+        if (resilience?.boundary === 'independent-tasks') runtimeTrace.push({ phase: 'released', scope });
         if (config.fault === 'write') {
           rejectWrite = true;
           host.core.logger.log('warn', 'fixture.write', scope);
@@ -146,11 +149,17 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
         const adapter = runScenario || resilience ? makeFactory(request.identity.taskId).entries[0].adapter : entry.adapter;
         const handle = await adapter.start(request);
         void handle.stopped.then(stop => {
+          let confirmed = false;
           try {
             const evidence = validateRuntimeStopEvidence(stop);
-            stops.push({ scope, confirmed: evidence.confirmed, checkedAtUtc: evidence.checkedAtUtc });
+            confirmed = evidence.confirmed;
+            stops.push({ scope, confirmed, checkedAtUtc: evidence.checkedAtUtc });
           } catch { stops.push({ scope, confirmed: false, checkedAtUtc: null }); }
-        }, () => { stops.push({ scope, confirmed: false, checkedAtUtc: null }); });
+          if (resilience?.boundary === 'independent-tasks') runtimeTrace.push({ phase: 'stopped', scope, confirmed });
+        }, () => {
+          stops.push({ scope, confirmed: false, checkedAtUtc: null });
+          if (resilience?.boundary === 'independent-tasks') runtimeTrace.push({ phase: 'stopped', scope, confirmed: false });
+        });
         if ((['new-attempt', 'late-result'].includes(resilience?.boundary ?? '') && starts.length === 1)
           || resilience?.boundary === 'feature-failure' && request.identity.taskId === 'feature-left') {
           return { ...handle, result: handle.result.then(result => ({ ...validateRuntimeExecutionResult(result), terminal: 'error' as const,
@@ -240,7 +249,7 @@ async function handle(message: Record<string, unknown>) {
     case 'scan': result = await host.core.workExecution.scan(); break;
     case 'progress-flush': host.core.executionProgress.tick(); await host.core.executionDebug.flush(); result = host.core.executionProgress.diagnostics(); break;
     case 'quiesce': host.core.workExecution.enterQuiesce(); host.core.notificationRuntime.enterQuiesce(); result = { quiesced: true }; break;
-    case 'inspect': result = { starts, stops, faults, deliveries, gitLocks, boundary: boundary?.inspect(), debug: host.core.executionDebug.status() }; break;
+    case 'inspect': result = { starts, stops, faults, deliveries, gitLocks, runtimeTrace, runtimeGates: [...runtimeGates.keys()], boundary: boundary?.inspect(), debug: host.core.executionDebug.status() }; break;
     case 'file-fault': {
       const scope = message.scope as DebugScope;
       await fileFault(scope, config.fault === 'rotation');

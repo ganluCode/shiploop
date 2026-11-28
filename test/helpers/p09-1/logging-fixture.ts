@@ -22,6 +22,7 @@ export interface BusinessSnapshot {
   tasks: Record<string, unknown>[]; runs: Record<string, unknown>[]; attempts: Record<string, unknown>[];
   sessions: Record<string, unknown>[]; leases: Record<string, unknown>[]; slots: Record<string, unknown>[];
   gitOperations: Record<string, unknown>[]; workspaces: Record<string, unknown>[];
+  taskDependencies?: Record<string, unknown>[];
   remoteRefs?: { branch: string; commit: string | null }[];
   repositories: { path: string; head: string; tree: string; status: string; commits: number; resultDigest: string | null }[];
 }
@@ -140,6 +141,8 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
       const paths = [...new Set([repo, ...workspaces.map(w => String(w.canonical_path))])].filter(existsSync);
       const result: BusinessSnapshot = {
         tasks: select('SELECT id, project_id, feature_id, status, revision, manual_block, execution_version FROM tasks ORDER BY id'),
+        ...(resilience?.boundary === 'independent-tasks' ? { taskDependencies:
+          select('SELECT project_id, feature_id, task_id, depends_on_id FROM task_dependencies ORDER BY task_id, depends_on_id') } : {}),
         runs: select('SELECT id, project_id, feature_id, batch_id, status, reason, revision, dispatch_ordinal, work_key FROM runs ORDER BY created_at, id'),
         attempts: select('SELECT id, project_id, feature_id, run_id, task_id, status, session_id, execution_version, owner_id, host_instance_id, error_kind, usage_summary FROM attempts ORDER BY created_at, id'),
         sessions: select('SELECT id, status, recording_watermark FROM sessions ORDER BY id'),

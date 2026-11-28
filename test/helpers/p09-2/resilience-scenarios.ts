@@ -102,7 +102,7 @@ async function one(scenario: ResilienceScenario, directory: string, commit: stri
       const authorized = await f.authorize(taskId), first = authorized.scope;
       capture('runtime-ready');
       if (scenario.group === 'fault' || scenario.group === 'restart') await f.control('arm-boundary');
-      if (scenario.boundary === 'pause-resume' || scenario.boundary === 'independent-tasks') await f.runControl('pause');
+      if (scenario.boundary === 'pause-resume') await f.runControl('pause');
       await f.control('release-runtime');
       if (scenario.group === 'restart') {
         const boundary = await f.waitBoundary();
@@ -136,27 +136,23 @@ async function one(scenario: ResilienceScenario, directory: string, commit: stri
         assert.ok(afterNodes.length > 0, 'no persisted state-event observations after restart');
         assertions.restart = { boundary, beforeRunIds: before.snapshot.runs.map(r => r.id), afterRunIds: after.snapshot.runs.map(r => r.id),
           sameSourceReplay: sameSources, beforeNodes, afterNodes, effects, afterEffects };
-      } else if (scenario.boundary === 'pause-resume' || scenario.boundary === 'independent-tasks') {
+      } else if (scenario.boundary === 'independent-tasks') {
+        // Each real adapter.start stays at ready until this parent releases it. Capture
+        // previous passes and unclaimed successors before allowing the next side effect.
+        for (const id of [`${taskId}-independent`, `${taskId}-dependent`]) {
+          await f.nextRuntime(id);
+          capture(`ready-${id}`);
+          await f.control('release-runtime');
+        }
+        await f.waitSettled(); capture('serial-settled');
+      } else if (scenario.boundary === 'pause-resume') {
         await wait('paused', () => f.snapshot('pause-poll').runs.some(r => r.id === first.runId && r.status === 'paused'));
         const paused = capture('paused');
-        if (scenario.boundary === 'independent-tasks') {
-          assert.equal(paused.snapshot.attempts.length, 1, 'same Run preserves its supported serial claim boundary');
-          assert.ok(paused.snapshot.tasks.filter(t => t.id !== taskId).every(t => t.status === 'pending'));
-        }
         const starts = f.ledger('starts').length;
         await f.control('progress-flush'); await f.control('progress-flush');
         assert.equal(f.ledger('starts').length, starts, 'observation cannot resume a paused Run');
         await f.runControl('resume');
-        if (scenario.boundary === 'independent-tasks') {
-          for (const id of [`${taskId}-independent`, `${taskId}-dependent`]) {
-            await f.nextRuntime(id); const at = capture(`ready-${id}`);
-            if (id.endsWith('-dependent')) assert.equal(at.snapshot.tasks.filter(t => t.status === 'passed').length, 2);
-            await f.control('release-runtime');
-          }
-        }
         await f.waitSettled(); assertions.pause = { before: paused, after: capture('resumed') };
-        // This requirement is deliberately fail-closed until the owner resolves the spec/capability conflict.
-        if (scenario.boundary === 'independent-tasks') assertions.contractBlocked = 'same_run_task_overlap_not_supported';
       } else if (['new-attempt', 'late-result'].includes(scenario.boundary)) {
         await wait('failed-attempt', () => f.snapshot('failure-poll').attempts.some(a => a.id === first.attemptId && ['failed', 'interrupted'].includes(String(a.status))));
         const failed = capture('failed-attempt');
@@ -240,7 +236,6 @@ async function one(scenario: ResilienceScenario, directory: string, commit: stri
     assert.equal(git(['rev-parse', 'HEAD'], source).trim(), commit);
     assert.equal(git(['status', '--porcelain'], source).trim(), '');
     result.outcome = 'passed';
-    if (assertions.contractBlocked) throw Error(String(assertions.contractBlocked));
   } catch (e) {
     result.outcome = e instanceof Error && /timeout/.test(e.message) ? 'timeout' : 'fail'; error = e;
   } finally {

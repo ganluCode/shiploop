@@ -75,6 +75,76 @@ export function assertProcessCapture(value: ProcessCapture) {
   for (const event of ready) assert.ok(value.processes.some(e => e.type === 'child.exit' && e.fields.pid === event.fields.pid));
 }
 interface Capture { label: string; snapshot: BusinessSnapshot; durable: { events: Record<string, unknown>[]; budgets: Record<string, unknown>[] } }
+interface RuntimeBarrierCapture {
+  starts: Partial<Owner>[];
+  runtimeGates: string[];
+  runtimeTrace: { phase: 'ready' | 'released' | 'stopped'; scope: Partial<Owner>; confirmed?: boolean }[];
+}
+/** Same Run is deliberately serial: actual gates plus persisted DAG/claim facts are required. */
+function assertSerialTasks(samples: Capture[], inspected: RuntimeBarrierCapture) {
+  const ids = ['resilience-task', 'resilience-task-independent', 'resilience-task-dependent'];
+  const finalCapture = samples.findLast(s => s.label === 'before-close')!;
+  const final = finalCapture.snapshot;
+  assert.equal(finalCapture.durable.budgets.length, 1);
+  assert.equal(finalCapture.durable.budgets[0].attempts_created, ids.length);
+  assert.equal(finalCapture.durable.budgets[0].runtime_starts, ids.length);
+  assert.equal(final.runs.length, 1, 'serial Tasks must retain their original Run');
+  const run = final.runs[0];
+  assert.equal(run.status, 'succeeded');
+  assert.equal(final.tasks.length, ids.length); assert.equal(final.attempts.length, ids.length);
+  assert.equal(new Set(final.attempts.map(a => a.session_id)).size, ids.length);
+  assert.equal(inspected.starts.length, ids.length); assert.deepEqual(inspected.runtimeGates, []);
+  assert.equal(inspected.runtimeTrace.length, ids.length * 3, 'missing ready/release/stop boundary');
+  const readySamples = ['runtime-ready', ...ids.slice(1).map(id => `ready-${id}`)].map(label => {
+    const matching = samples.filter(s => s.label === label);
+    assert.equal(matching.length, 1, `missing or ambiguous serial capture:${label}`); return matching[0].snapshot;
+  });
+  const expectedEdges = ids.slice(0, 2).map(depends_on_id => ({
+    project_id: run.project_id, feature_id: run.feature_id, task_id: ids[2], depends_on_id,
+  }));
+  const seen = new Set<unknown>();
+  for (const [index, id] of ids.entries()) {
+    const attempt = final.attempts.find(a => a.task_id === id); assert.ok(attempt);
+    assert.equal(attempt.status, 'succeeded'); assert.ok(!seen.has(attempt.id)); seen.add(attempt.id);
+    assert.ok(Number.isSafeInteger(attempt.execution_version) && Number(attempt.execution_version) > 0);
+    const scope = { projectId: attempt.project_id, featureId: attempt.feature_id, runId: attempt.run_id,
+      taskId: attempt.task_id, attemptId: attempt.id, sessionId: attempt.session_id };
+    assert.equal(attempt.project_id, run.project_id); assert.equal(attempt.feature_id, run.feature_id); assert.equal(attempt.run_id, run.id);
+    for (const value of Object.values(scope)) assert.ok(typeof value === 'string' && value, 'missing persisted execution identity');
+    const session = final.sessions.find(s => s.id === attempt.session_id); assert.ok(session);
+    assert.equal(session.status, 'stopped'); assert.ok(Number(session.recording_watermark) > 0);
+    // Compare only public identity fields; trace order comes from actual barrier callbacks,
+    // never elapsed time or logger ordering.
+    for (const observed of [inspected.starts[index], ...inspected.runtimeTrace.slice(index * 3, index * 3 + 3).map(e => e.scope)]) {
+      for (const key of Object.keys(scope) as (keyof typeof scope)[]) assert.equal(observed[key], scope[key], `serial owner:${key}`);
+    }
+    assert.deepEqual(inspected.runtimeTrace.slice(index * 3, index * 3 + 3).map(e => e.phase), ['ready', 'released', 'stopped']);
+    assert.equal(inspected.runtimeTrace[index * 3 + 2].confirmed, true, 'previous Runtime stop must be confirmed');
+    const ready = readySamples[index];
+    assert.equal(ready.runs.length, 1); assert.equal(ready.runs[0].id, run.id);
+    assert.equal(ready.attempts.length, index + 1, 'successor claimed before predecessor passed');
+    assert.equal(ready.attempts.filter(a => ['preparing', 'executing'].includes(String(a.status))).length, 1);
+    for (const [i, taskId] of ids.entries()) {
+      assert.equal(ready.tasks.find(t => t.id === taskId)?.status, i < index ? 'passed' : i === index ? 'running' : 'pending');
+      const claimed = ready.attempts.filter(a => a.task_id === taskId);
+      assert.equal(claimed.length, i <= index ? 1 : 0);
+      if (claimed.length) {
+        const persisted = final.attempts.find(a => a.task_id === taskId)!;
+        for (const key of ['id', 'project_id', 'feature_id', 'run_id', 'task_id', 'session_id', 'execution_version']) {
+          assert.equal(claimed[0][key], persisted[key], `serial persisted identity:${key}`);
+        }
+        if (i < index) assert.equal(claimed[0].status, 'succeeded');
+        else assert.ok(['preparing', 'executing'].includes(String(claimed[0].status)));
+      }
+    }
+    assert.equal(final.tasks.find(t => t.id === id)?.status, 'passed');
+    assert.ok(final.gitOperations.some(g => g.attempt_id === attempt.id && g.run_id === run.id
+      && g.operation_type === 'task_commit' && g.status === 'succeeded' && typeof g.actual_commit === 'string'), 'missing Task Git result');
+  }
+  for (const snapshot of [...readySamples, final]) {
+    assert.deepEqual(snapshot.taskDependencies, expectedEdges, 'persisted DAG must retain both prerequisites');
+  }
+}
 /** Re-evaluate saved facts: a rehashed label or copied JSON is insufficient. */
 export function assertCaptureSet(values: Record<string, any>, scenarioId: ResilienceId) {
   const scenario = validateResilienceScenario(scenarioId), samples = values.sqlite as Capture[];
@@ -150,6 +220,8 @@ export function assertCaptureSet(values: Record<string, any>, scenarioId: Resili
       assert.ok(a.gitReceipt.snapshot.leases.length > 0);
     }
     if (scenario.boundary === 'notification-missing') assert.ok(values.observations.inspected.faults.some((f: any) => f.boundary === scenario.boundary && f.observed));
+  } else if (scenario.boundary === 'independent-tasks') {
+    assertSerialTasks(samples, values.observations.inspected);
   } else {
     assert.ok(a.overlap?.length === 2);
     const overlap = samples.find(s => s.label === 'both-ready'); assert.ok(overlap);

@@ -14,6 +14,9 @@ it('[case:plans] keeps every fault/restart/recovery/concurrency window explicit 
     expect(s.modelCalls).toBe(0); expect(s.timeoutMs).toBeLessThanOrEqual(180_000);
   }
   expect(() => validateResilienceScenario('unknown')).toThrow();
+  expect(resilienceScenarios.filter(s => s.group === 'concurrency').map(s => [s.boundary, s.scheduling])).toEqual([
+    ['independent-tasks', 'serial-tasks'], ['feature-runs', 'parallel-features'], ['feature-failure', 'parallel-features'],
+  ]);
   expect(resilienceScenarios.filter(s => s.group === 'restart').map(s => s.boundary)).toEqual([
     'before-node', 'before-cursor', 'notification-receipt',
   ]);

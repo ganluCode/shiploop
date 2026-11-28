@@ -8,7 +8,8 @@ export const resilienceScenarios = [
   ...(['pause-resume', 'new-attempt', 'finalization-only', 'git-receipt', 'notification-missing', 'late-result'] as const).map(boundary =>
     ({ ...base, id: `recovery-${boundary}`, group: 'recovery' as const, boundary })),
   ...(['independent-tasks', 'feature-runs', 'feature-failure'] as const).map(boundary =>
-    ({ ...base, id: `concurrency-${boundary}`, group: 'concurrency' as const, boundary })),
+    ({ ...base, id: `concurrency-${boundary}`, group: 'concurrency' as const, boundary,
+      scheduling: boundary === 'independent-tasks' ? 'serial-tasks' as const : 'parallel-features' as const })),
 ] as const;
 export type ResilienceScenario = typeof resilienceScenarios[number];
 export type ResilienceId = ResilienceScenario['id'];
