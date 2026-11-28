@@ -96,6 +96,7 @@ export * from './application/work-recovery-continuation.js';
 export * from './ports/planning-migration.js';
 export * from './application/planning-recovery.js';
 export * from './ports/runtime-execution.js';
+export * from './ports/harness-runtime.js';
 export * from './ports/usage-diagnostics.js';
 export * from './ports/runtime-failure.js';
 export * from './ports/runtime-inference-preflight.js';

@@ -2,6 +2,8 @@
 
 端口层：StateStore、RuntimeAdapter、ArtifactStore、Git、凭据、通知等窄接口与契约类型（错误码、事件游标、取消语义等）。
 
+P09 / F-001 新增 [Harness 契约](harness-runtime.md)：`harness-runtime.ts` 定义独立的 Harness 方法契约 v2，复用请求/事件/结果/停止 Schema v1；适配器提供 prepare/start，单次句柄提供 send/cancel/stop/result/usage/events。包含三态能力、生命周期及显式 v1 桥接映射的纯校验；现有 Runtime 注册和生产路由保持原入口，后续任务实现实际消费与 Pi 桥接。
+
 P03-3A / F-001 新增 `runtime-recovery.ts`：Work/Chat 判别身份、稳定 invocationId、不可变 Artifact 恢复引用、auto/new/required 选择及五项独立运行期能力证据。运行时校验与能力判定均为纯函数；配置目录 `runtime-capabilities.ts` 保持不变，不把配置合法性当可执行或可恢复。命名、字段及后续来源/权限核验职责见 [恢复契约](../../../../docs/phases/p03/p03-3a-runtime-recovery-contract.md)。
 
 P03-6 / F-001 新增 `runtime-execution.ts` 与 `runtime-registry.ts`：异步 Runtime 执行契约（RuntimeRequest 固定 Project/Feature/Run/Task/Attempt/Session、owner/hostInstanceId、executionVersion、完整策略、prompt/inputManifest 不可变引用、受控 cwd、权限与有限超时/事件/输出政策；恢复选择直接委托 P03-3A 校验器，不重建第二套）、RuntimeHandle/RuntimeAdapter 窄端口（events AsyncIterable、唯一 result、cancel 回执与独立 stopped；不要求 PID）、事件/结果/停止证据/取消回执的版本化运行时校验（未知终态为 protocol 错误、未知公开事件保留受限诊断、缺失指标为显式 null）、九类 RuntimeError 分类（信息型限流告警是 warning 事件而非 rate_limited 错误）与可信静态注册表（注入式适配器对象，重复/未知 ID、契约版本不兼容、provider/model 与配置目录不一致一律拒绝，不热加载模块）。F-004 起 tool_finished 事件可附加可选的 reason/outputBytes/lastActivityAtUtc（真实工具命令的实际原因、已知保留输出字节与最后活动时间；出现即受控校验，旧三键 payload 继续合法）。纯契约无 I/O；会话包装在 application 层。
