@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "task_id": "F-011",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-none-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-node-write-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-serialization-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-cursor-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-close-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-fault-recorder-required-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-restart-before-node-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-restart-before-cursor-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-restart-notification-receipt-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-pause-resume-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-new-attempt-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-finalization-only-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-git-receipt-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-notification-missing-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-recovery-late-result-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-concurrency-independent-tasks-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-concurrency-feature-runs-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-2-resilience-concurrency-feature-failure-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        }
+      ]
+    }
+  ]
+}

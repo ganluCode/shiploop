@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "task_id": "F-011",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-resilience-contract.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-2-resilience-evidence.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-2-resilience-boundaries.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/diagnostics/p09-logging-fixture-contract.test.ts", "all": true, "level": "unit" }
+  ]}]
+}

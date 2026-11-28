@@ -1,7 +1,8 @@
 /** Fresh Git/SQLite/Host resources. All business writes use the real CLI. */
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { fileURLToPath } from 'node:url';
 import { createAcceptanceFixture } from '../p02-4/acceptance-fixture.ts';
 import { OwnedProcessTree } from '../../../scripts/acceptance/owned-process-tree.ts';
@@ -11,6 +12,7 @@ import { fixtureLimits, sentinels, validateFixtureConfig, type LoggingFault, typ
 import { git } from '../git-repo.ts';
 import type { DebugPage, DebugScope } from '../../../packages/core/src/ports/execution-debug.ts';
 import { validateRunScenario, runScenarioTaskIds } from '../p09-2/run-scenario-config.ts';
+import { validateResilienceScenario, type ResilienceId } from '../p09-2/resilience-plan.ts';
 import type { RunScenarioId } from '../p09-2/scenario-evidence.ts';
 
 const HOST = fileURLToPath(new URL('./logging-host-child.ts', import.meta.url));
@@ -20,10 +22,12 @@ export interface BusinessSnapshot {
   tasks: Record<string, unknown>[]; runs: Record<string, unknown>[]; attempts: Record<string, unknown>[];
   sessions: Record<string, unknown>[]; leases: Record<string, unknown>[]; slots: Record<string, unknown>[];
   gitOperations: Record<string, unknown>[]; workspaces: Record<string, unknown>[];
+  remoteRefs?: { branch: string; commit: string | null }[];
   repositories: { path: string; head: string; tree: string; status: string; commits: number; resultDigest: string | null }[];
 }
 
-export async function openLoggingFixture(options: { group: PhaseGroup; fault: LoggingFault; evidenceDir: string; debug?: boolean; runScenario?: RunScenarioId }) {
+export async function openLoggingFixture(options: { group: PhaseGroup; fault: LoggingFault; evidenceDir: string; debug?: boolean; runScenario?: RunScenarioId; resilience?: ResilienceId }) {
+  const resilience = options.resilience ? validateResilienceScenario(options.resilience) : undefined;
   const runScenario = options.runScenario ? validateRunScenario(options.runScenario) : undefined;
   const resources = createAcceptanceFixture({ prefix: 'shiploop-p09-', dataRootName: 'p09', stepMs: fixtureLimits.stopMs });
   const supervisor = createProcessSupervisor({ evidence: resources.evidence, defaultStop: { stepMs: fixtureLimits.stopMs } });
@@ -34,10 +38,10 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
   mkdirSync(options.evidenceDir, { recursive: true });
   const initialHead = git(['rev-parse', 'HEAD'], repo).trim();
   const remote = join(root, 'run-remote.git');
-  if (runScenario) {
+  if (runScenario || resilience) {
     git(['init', '--bare', remote], root);
     git(['remote', 'add', 'origin', remote], repo);
-    if (runScenario.noChange) {
+    if (runScenario?.noChange) {
       writeFileSync(join(repo, 'result.txt'), sentinels.code + '\n');
       git(['add', 'result.txt'], repo);
       git(['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'initial result'], repo);
@@ -99,9 +103,10 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
     if (!envelope.ok) throw new Error(`cli_rejected:${args.slice(0, 2).join('.')}`);
     return envelope.result;
   }
-  async function startHost() {
+  async function startHost(restarting = false) {
     host = supervisor.spawn({ scriptPath: HOST, cwd: root, env: resources.childEnv(), requireInside: root,
-      config: { dataRoot, ...identity, group: options.group, fault: options.fault, ...(runScenario ? { runScenario: runScenario.id } : {}) }, label: 'p09-host' });
+      config: { dataRoot, ...identity, group: options.group, fault: restarting ? 'none' : options.fault,
+        ...(runScenario ? { runScenario: runScenario.id } : {}), ...(resilience ? { resilience: resilience.id, restarting } : {}) }, label: 'p09-host' });
     hostTree = new OwnedProcessTree(host.pid); trees.add(hostTree);
     hostRunning = true;
     await host.waitReady(fixtureLimits.readyMs);
@@ -134,14 +139,16 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
       const workspaces = select('SELECT feature_id, canonical_path, branch, base_commit FROM managed_workspaces ORDER BY feature_id');
       const paths = [...new Set([repo, ...workspaces.map(w => String(w.canonical_path))])].filter(existsSync);
       const result: BusinessSnapshot = {
-        tasks: select('SELECT id, feature_id, status, revision, manual_block FROM tasks ORDER BY id'),
-        runs: select('SELECT id, feature_id, batch_id, status, reason FROM runs ORDER BY created_at, id'),
-        attempts: select('SELECT id, run_id, task_id, status, session_id, error_kind, usage_summary FROM attempts ORDER BY created_at, id'),
+        tasks: select('SELECT id, project_id, feature_id, status, revision, manual_block, execution_version FROM tasks ORDER BY id'),
+        runs: select('SELECT id, project_id, feature_id, batch_id, status, reason, revision, dispatch_ordinal, work_key FROM runs ORDER BY created_at, id'),
+        attempts: select('SELECT id, project_id, feature_id, run_id, task_id, status, session_id, execution_version, owner_id, host_instance_id, error_kind, usage_summary FROM attempts ORDER BY created_at, id'),
         sessions: select('SELECT id, status, recording_watermark FROM sessions ORDER BY id'),
         leases: select('SELECT owner_id, state FROM workspace_leases ORDER BY owner_id'),
         slots: select('SELECT run_id, state FROM execution_slot_claims ORDER BY run_id'),
         gitOperations: select('SELECT id, run_id, attempt_id, operation_type, status, expected_head, actual_commit FROM git_operations ORDER BY id'),
         workspaces,
+        ...(resilience ? { remoteRefs: [...new Set(workspaces.map(w => String(w.branch)))].sort().map(branch => ({ branch,
+          commit: git(['ls-remote', '--heads', remote, `refs/heads/${branch}`], repo).trim().split(/\s/)[0] || null })) } : {}),
         repositories: paths.map(path => ({ path: path === repo ? 'source' : String(workspaces.find(w => w.canonical_path === path)?.feature_id),
           head: git(['rev-parse', 'HEAD'], path).trim(), tree: git(['rev-parse', 'HEAD^{tree}'], path).trim(),
           status: git(['status', '--porcelain'], path), commits: Number(git(['rev-list', '--count', `${initialHead}..HEAD`], path).trim()),
@@ -150,23 +157,30 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
       snapshots.push({ label, value: result }); return result;
     } finally { probe.close(); }
   }
-  async function authorize(taskId: string) {
+  async function authorize(taskId: string, prepareOnly = false) {
+    const taskIds = resilience?.boundary === 'independent-tasks' ? [taskId, `${taskId}-independent`, `${taskId}-dependent`]
+      : runScenario ? runScenarioTaskIds : [taskId];
     const imported = await cli<{ result: { feature: { id: string; planDigest: string } } }>(['feature', 'import', '--project', projectId,
       '--phase', phaseId, '--revision', '1', '--input', input(`plan-${taskId}`, { schemaVersion: 1,
         feature: { title: `Logging ${taskId}`, description: 'Controlled logging integration', sourceRefs: [], labels: [] },
-        tasks: (runScenario ? runScenarioTaskIds : [taskId]).map((id, index) => ({ id, title: 'Write deterministic result', complexity: 'low',
-          ...(index > 0 ? { dependsOn: [runScenarioTaskIds[index - 1]] } : {}),
+        tasks: taskIds.map((id, index) => ({ id, title: 'Write deterministic result', complexity: 'low',
+          ...(resilience?.boundary === 'independent-tasks'
+            ? { dependsOn: index === 2 ? taskIds.slice(0, 2) : [] }
+            : index > 0 ? { dependsOn: [taskIds[index - 1]] } : {}),
           requirementsRefs: [{ artifactId: requirementArtifact }], acceptance: { criteria: ['Real verification and controlled commit'] } })) })]);
     currentFeature = imported.result.feature.id;
     await cli(['feature', 'approve', currentFeature, '--project', projectId, '--digest', imported.result.feature.planDigest, '--revision', '1']);
-    for (const id of runScenario ? runScenarioTaskIds : [taskId]) {
+    for (const id of taskIds) {
       const prepared = await cli<{ bindable: boolean }>(['task', 'prepare', id, '--project', projectId, '--feature', currentFeature,
         '--input', input(`inputs-${id}`, { items: [{ purpose: 'requirements', source: { kind: 'artifact', artifactId: requirementArtifact } }] })]);
       if (!prepared.bindable) throw new Error('required_input_not_bindable');
     }
-    const attemptLimit = runScenario && !runScenario.failCheck ? 2 : 1;
-    const budget = input(`budget-${taskId}`, { batch: { maxRuns: 1, maxTotalAttempts: attemptLimit, maxRuntimeStarts: attemptLimit,
-      maxNoProgressRuns: 1, deadlineUtcMs: Date.now() + fixtureLimits.workMs },
+    if (prepareOnly) return { scope: { projectId, featureId: currentFeature } as DebugScope,
+      startArgs: [] as string[], commandId: '', preview: { status: 'prepared', previewDigest: '' } };
+    const attemptLimit = resilience ? resilience.group === 'recovery' ? 4 : taskIds.length
+      : runScenario && !runScenario.failCheck ? 2 : 1;
+    const budget = input(`budget-${taskId}`, { batch: { maxRuns: resilience?.group === 'recovery' ? 4 : 1, maxTotalAttempts: attemptLimit, maxRuntimeStarts: attemptLimit,
+      maxNoProgressRuns: resilience?.group === 'recovery' ? 4 : 1, deadlineUtcMs: Date.now() + fixtureLimits.workMs },
       run: { maxAttemptsPerRun: attemptLimit, runTimeLimitMs: fixtureLimits.workMs } });
     const preview = await cli<{ status: string; previewDigest: string; blocked?: unknown }>(['execution', 'preview', currentFeature, '--project', projectId, '--input', budget]);
     if (runScenario?.id === 'preflight-rejected') {
@@ -183,6 +197,7 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
     const started = await host.waitMessage('runtime_started', fixtureLimits.messageMs);
     const scope = { ...started.identity as DebugScope, batchId: currentBatch };
     if (scope.runId !== currentRun || scope.taskId !== taskId) throw new Error('runtime_identity_mismatch');
+    if (resilience) await host.waitMessage(`runtime_started-${taskId}`, fixtureLimits.messageMs);
     return { scope, startArgs, commandId, preview };
   }
   async function blockCurrentTask(taskId: string) {
@@ -233,6 +248,68 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
   let requirementArtifact = '';
   const fixture = { root, dataRoot, repo, identity, snapshots, logSnapshots, controls, exits, cliRecords,
     cli, control, snapshot, inspectLogs, authorize, waitSettled, stopHost, startHost, blockCurrentTask, runFacts,
+    async crashHost() {
+      if (!hostRunning) throw Error('host_not_running');
+      host.kill('SIGKILL');
+      const exit = await host.verifyStopped({ ipcClose: false, stepMs: fixtureLimits.stopMs });
+      exits.push({ label: 'host-crash', exit }); hostRunning = false;
+      await finishTree('host-crash', hostTree);
+      if (exit.signal !== 'SIGKILL') throw Error('host_crash_exit_unconfirmed');
+      return exit;
+    },
+    async waitBoundary() {
+      const path = join(dataRoot, 'resilience-boundary.json'), end = Date.now() + fixtureLimits.messageMs;
+      while (Date.now() < end) {
+        if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')) as { boundary: string; eventId?: string; sequence?: number };
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      throw Error('resilience_boundary_timeout');
+    },
+    ledger(name: 'starts' | 'deliveries') {
+      const path = join(dataRoot, `resilience-${name}.jsonl`);
+      return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    },
+    async runControl(operation: 'pause' | 'resume', runId = currentRun) {
+      const row = snapshot('control-revision').runs.find(row => row.id === runId);
+      if (!row) throw Error('run_missing');
+      return cli(['execution', operation, '--project', projectId, '--run', runId, '--revision', String(row.revision)]);
+    },
+    async retryRun() {
+      const result = await cli<{ runId: string }>(['execution', 'start', currentFeature, '--project', projectId, '--retry-batch', currentBatch, '--confirm']);
+      currentRun = result.runId;
+      return host.waitMessage('runtime_started', fixtureLimits.messageMs);
+    },
+    async authorizeMany(taskIds: readonly [string, string]) {
+      const features = [];
+      for (const id of taskIds) features.push((await authorize(id, true)).scope.featureId!);
+      const budget = input('parallel-budget', { batch: { maxRuns: 2, maxTotalAttempts: 2, maxRuntimeStarts: 2,
+        maxNoProgressRuns: 2, deadlineUtcMs: Date.now() + fixtureLimits.workMs },
+        run: { maxAttemptsPerRun: 1, runTimeLimitMs: fixtureLimits.workMs } });
+      const select = ['--project', projectId, ...features.flatMap(id => ['--feature', id]), '--input', budget];
+      const preview = await cli<{ status: string; previewDigest: string }>(['execution', 'preview', ...select]);
+      if (preview.status !== 'authorization_ready') throw Error('parallel_preview_not_authorized');
+      const accepted = await cli<{ status: string; batchId: string }>(['execution', 'start', ...select,
+        '--preview-digest', preview.previewDigest, '--confirm']);
+      if (accepted.status !== 'accepted') throw Error('parallel_start_rejected');
+      currentBatch = accepted.batchId;
+      const ready = [];
+      for (const taskId of taskIds) ready.push(await host.waitMessage(`runtime_started-${taskId}`, fixtureLimits.messageMs));
+      return ready;
+    },
+    async waitMessage(kind: string) { return host.waitMessage(kind, fixtureLimits.messageMs); },
+    injectGitReceiptFailure(enabled: boolean) {
+      const probe = resources.storageProbe(); const databasePath = probe.path; probe.close();
+      const db = new Database(databasePath, { fileMustExist: true });
+      try {
+        if (enabled) db.exec(`CREATE TRIGGER resilience_git_receipt BEFORE UPDATE OF status ON git_operations
+          WHEN NEW.status='succeeded' BEGIN SELECT RAISE(ABORT, 'controlled_git_receipt_missing'); END`);
+        else db.exec('DROP TRIGGER IF EXISTS resilience_git_receipt');
+      } finally { db.close(); }
+    },
+    failFinalizationCheck(enabled: boolean) {
+      const path = join(root, 'fail-finalization.marker');
+      if (enabled) writeFileSync(path, 'fail'); else if (existsSync(path)) unlinkSync(path);
+    },
     async nextRuntime(taskId: string) { return host.waitMessage(`runtime_started-${taskId}`, fixtureLimits.messageMs); },
     remoteRef(branch: string) { return git(['ls-remote', '--heads', remote, `refs/heads/${branch}`], repo).trim().split(/\s/)[0] || null; },
     ids: () => ({ projectId, phaseId, featureId: currentFeature, runId: currentRun, batchId: currentBatch }),
@@ -294,10 +371,12 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
     await cli(['config', 'create', '--scope', 'global', '--input', input('config', { schemaVersion: 2,
       strategies: { defaultStrategy: strategy, modelMap: { low: strategy } }, policies: {
         workspaceCleanup: { enabled: false },
-        executionLimits: { maxConcurrentWorks: 1, workTimeoutMs: fixtureLimits.workMs },
+        executionLimits: { maxConcurrentWorks: resilience?.group === 'concurrency' && resilience.boundary !== 'independent-tasks' ? 2 : 1, workTimeoutMs: fixtureLimits.workMs },
         deliveryPolicy: { commitMode: 'task_and_feature', gitIdentity: { name: 'Confirmed Test', email: 'test@example.invalid', confirmed: true }, deliveryActions: ['commit'],
-          ...(runScenario ? { auto_push: runScenario.push, push_remote: 'origin' } : {}) },
-        verification: { requireChecksBeforeDone: true, checkDefinitions: [check], fullFallback: { checkRefs: ['result'] } },
+          ...(runScenario || resilience ? { auto_push: runScenario?.push ?? true, push_remote: 'origin' } : {}) },
+        verification: { requireChecksBeforeDone: true, checkDefinitions: [check], fullFallback: { checkRefs: ['result'] },
+          ...(resilience?.boundary === 'finalization-only' ? { checkDefinitions: [check, { ...check, checkKey: 'finalization', scope: 'feature',
+            argv: [process.execPath, '-e', `if(require('node:fs').existsSync(${JSON.stringify(join(root, 'fail-finalization.marker'))}))process.exitCode=7;console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['finalization']}));`] }], featureChecks: ['finalization'] } : {}) },
       } })]);
     const baseline = await cli<{ state: string; checks: { output: { artifactId: string } }[] }>(['baseline', 'run', '--project', projectId, '--input', input('baseline', {
       checks: [{ checkKey: 'requirements', kind: 'command', argv: [process.execPath, '-e', `process.stdout.write(Buffer.from('${Buffer.from(sentinels.prompt).toString('hex')}','hex'))`], timeoutMs: 5000, required: true }],

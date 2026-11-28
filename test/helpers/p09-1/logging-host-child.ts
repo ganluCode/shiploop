@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { startHost } from '../../../packages/host/src/runtime/host-startup.ts';
 import type { RunningHost } from '../../../packages/host/src/runtime/host-startup.ts';
 import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src/ports/runtime-capabilities.ts';
-import { validateRuntimeStopEvidence } from '../../../packages/core/src/ports/runtime-execution.ts';
+import { validateRuntimeExecutionResult, validateRuntimeStopEvidence } from '../../../packages/core/src/ports/runtime-execution.ts';
 import { createFakeWorkRuntimeFactory } from '../../../packages/core/src/adapters/testing.ts';
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
 import { createExecutionDebug } from '../../../packages/core/src/adapters/fs/execution-debug.ts';
@@ -16,8 +16,15 @@ import { projectionFault } from './projection-fault.ts';
 import { fixtureLimits, sentinels, validateFixtureConfig, type LoggingFault } from './scenario-config.ts';
 import { validateRunScenario } from '../p09-2/run-scenario-config.ts';
 import type { RunScenarioId } from '../p09-2/scenario-evidence.ts';
+import { validateResilienceScenario, type ResilienceId } from '../p09-2/resilience-plan.ts';
+import { installObservationBoundary } from '../p09-2/observation-boundary.ts';
+import { openSqliteStorageSession } from '../../../packages/core/src/adapters/sqlite/session.ts';
+import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 
-const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string; runScenario?: RunScenarioId };
+const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string;
+  runScenario?: RunScenarioId; resilience?: ResilienceId; restarting?: boolean };
+const resilience = config.resilience ? validateResilienceScenario(config.resilience) : undefined;
+const boundary = resilience && !config.restarting ? installObservationBoundary(config.dataRoot, resilience) : undefined;
 const runScenario = config.runScenario ? validateRunScenario(config.runScenario) : undefined;
 const deliveries: { deliveryId: string; attempt: number }[] = [];
 validateFixtureConfig(config);
@@ -30,7 +37,9 @@ const faults: { boundary: string; observed: boolean; code: string }[] = [];
 let host: RunningHost;
 let closing = false;
 let rpc = Promise.resolve();
-let releaseRuntime: (() => void) | undefined;
+const runtimeGates = new Map<string, () => void>();
+const gitLocks: { operationId: string; phase: 'waiting' | 'held' | 'released' }[] = [];
+let holdGit = false, releaseGit: (() => void) | undefined;
 const stderrWrite = process.stderr.write.bind(process.stderr);
 const operationalDir = join(config.dataRoot, 'logs', 'operational');
 mkdirSync(operationalDir, { recursive: true });
@@ -87,10 +96,12 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
     return runScenario.id === 'preflight-rejected' && !existsSync(join(sourceRoot, 'required-ready.marker'))
       ? [{ stage: 'runtime', reason: 'runtime_prerequisite_missing' }] : [];
   } } : {}),
-  ...(runScenario ? { notificationChannels: [{ channelId: 'local-results', async send(input) {
+  ...(runScenario || resilience ? { notificationChannels: [{ channelId: 'local-results', async send(input) {
     if (input.signal.aborted) throw new Error('cancelled');
     const receipt = { deliveryId: input.deliveryId, attempt: input.attempt };
-    deliveries.push(receipt); return receipt;
+    deliveries.push(receipt);
+    if (resilience) appendFileSync(join(config.dataRoot, 'resilience-deliveries.jsonl'), JSON.stringify(receipt) + '\n');
+    return receipt;
   }, async cancel() { return true; } }] } : {}),
   workRuntimeFactory(context) {
     const makeFactory = (taskId?: string) => createFakeWorkRuntimeFactory({ providers, commandProcess: createCommandProcessAdapter(),
@@ -98,7 +109,8 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
       script: { schemaVersion: 1, steps: [
         { op: 'read_input', purpose: 'requirements' },
         { op: 'write_file', path: 'result.txt', content: sentinels.code + '\n' },
-        ...(runScenario && !runScenario.noChange && taskId ? [{ op: 'write_file', path: `${taskId}.txt`, content: sentinels.code + '\n' }] : []),
+        ...(runScenario && !runScenario.noChange && taskId || resilience && taskId
+          ? [{ op: 'write_file', path: `${taskId}.txt`, content: sentinels.code + '\n' }] : []),
         { op: 'tool_command', name: 'probe' },
         { op: 'message', role: 'assistant', text: sentinels.output },
         { op: 'usage', inputTokens: 11, outputTokens: 3, costUsdMicros: null },
@@ -114,9 +126,10 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
           sessionId: request.sessionId };
         // Production metadata enrichment resolves the authorized Batch identity.
         starts.push(scope);
-        const released = new Promise<void>(resolve => { releaseRuntime = resolve; });
+        if (resilience) appendFileSync(join(config.dataRoot, 'resilience-starts.jsonl'), JSON.stringify(scope) + '\n');
+        const released = new Promise<void>(resolve => { runtimeGates.set(scope.attemptId!, resolve); });
         send({ kind: 'runtime_started', identity: scope });
-        if (runScenario) send({ kind: `runtime_started-${scope.taskId}`, identity: scope });
+        if (runScenario || resilience) send({ kind: `runtime_started-${scope.taskId}`, identity: scope });
         await released;
         if (config.fault === 'write') {
           rejectWrite = true;
@@ -130,7 +143,7 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
         // Do not alter the business request; explicitly probe unknown sensitive fields.
         host.core.logger.log('info', 'fixture.safe', { ...scope, facts: { prompt: sentinels.prompt,
           output: sentinels.output, code: sentinels.code, credential: sentinels.credential } });
-        const adapter = runScenario ? makeFactory(request.identity.taskId).entries[0].adapter : entry.adapter;
+        const adapter = runScenario || resilience ? makeFactory(request.identity.taskId).entries[0].adapter : entry.adapter;
         const handle = await adapter.start(request);
         void handle.stopped.then(stop => {
           try {
@@ -138,6 +151,11 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
             stops.push({ scope, confirmed: evidence.confirmed, checkedAtUtc: evidence.checkedAtUtc });
           } catch { stops.push({ scope, confirmed: false, checkedAtUtc: null }); }
         }, () => { stops.push({ scope, confirmed: false, checkedAtUtc: null }); });
+        if ((['new-attempt', 'late-result'].includes(resilience?.boundary ?? '') && starts.length === 1)
+          || resilience?.boundary === 'feature-failure' && request.identity.taskId === 'feature-left') {
+          return { ...handle, result: handle.result.then(result => ({ ...validateRuntimeExecutionResult(result), terminal: 'error' as const,
+            reason: 'controlled_runtime_failure', exitCode: 7 })) };
+        }
         return handle;
       },
     } })) };
@@ -162,13 +180,39 @@ if (config.fault === 'recorder-required') {
   };
 }
 
+if (resilience) {
+  const acquire = host.core.gitPublicMetadataLock.acquire.bind(host.core.gitPublicMetadataLock);
+  host.core.gitPublicMetadataLock.acquire = async input => {
+    gitLocks.push({ operationId: input.operationId, phase: 'waiting' });
+    const lease = await acquire(input);
+    gitLocks.push({ operationId: input.operationId, phase: 'held' });
+    if (holdGit) {
+      holdGit = false; send({ kind: 'git_held', operationId: input.operationId });
+      await new Promise<void>(resolve => { releaseGit = resolve; });
+    }
+    return { ...lease, async release() {
+      await lease.release(); gitLocks.push({ operationId: input.operationId, phase: 'released' });
+    } };
+  };
+  if (resilience.boundary === 'notification-missing') {
+    const record = host.core.notificationDeliveryStore.recordDeliveryResult.bind(host.core.notificationDeliveryStore);
+    let rejected = false;
+    host.core.notificationDeliveryStore.recordDeliveryResult = input => {
+      if (!rejected) { rejected = true; faults.push({ boundary: 'notification-missing', observed: true, code: 'receipt_write_failed' });
+        throw Error('controlled_notification_result_missing'); }
+      return record(input);
+    };
+  }
+}
+
 async function handle(message: Record<string, unknown>) {
   const id = message.id;
   if (message.kind === 'close') {
     if (closing) return;
     closing = true;
-    releaseRuntime?.();
-    await host.close();
+    for (const release of runtimeGates.values()) release(); runtimeGates.clear();
+    releaseGit?.();
+    try { await host.close(); } finally { boundary?.restore(); }
     send({ kind: 'closed', faults, starts, stops });
     clearTimeout(watchdog);
     process.disconnect?.();
@@ -177,10 +221,26 @@ async function handle(message: Record<string, unknown>) {
   if (message.kind !== 'control') return;
   let result: unknown;
   switch (message.operation) {
-    case 'release-runtime': releaseRuntime?.(); releaseRuntime = undefined; result = { released: true }; break;
+    case 'release-runtime': {
+      const selected = message.attemptId as string | undefined;
+      for (const [id, release] of runtimeGates) if (!selected || id === selected) { release(); runtimeGates.delete(id); }
+      result = { released: true }; break;
+    }
+    case 'arm-boundary': boundary?.arm(); result = { armed: !!boundary }; break;
+    case 'hold-git': holdGit = true; result = { armed: true }; break;
+    case 'release-git': releaseGit?.(); releaseGit = undefined; result = { released: true }; break;
+    case 'stale-result': {
+      const session = openSqliteStorageSession({ path: host.core.pathService.databaseFilePath() });
+      try {
+        result = createSqliteAttemptLifecycleStore(session, { workspaceAuthority: host.core.workWorkspaceAuthority })
+          .apply(message.notification);
+      } finally { session.close(); }
+      break;
+    }
+    case 'scan': result = await host.core.workExecution.scan(); break;
     case 'progress-flush': host.core.executionProgress.tick(); await host.core.executionDebug.flush(); result = host.core.executionProgress.diagnostics(); break;
     case 'quiesce': host.core.workExecution.enterQuiesce(); host.core.notificationRuntime.enterQuiesce(); result = { quiesced: true }; break;
-    case 'inspect': result = { starts, stops, faults, deliveries, debug: host.core.executionDebug.status() }; break;
+    case 'inspect': result = { starts, stops, faults, deliveries, gitLocks, boundary: boundary?.inspect(), debug: host.core.executionDebug.status() }; break;
     case 'file-fault': {
       const scope = message.scope as DebugScope;
       await fileFault(scope, config.fault === 'rotation');

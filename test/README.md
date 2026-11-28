@@ -195,6 +195,12 @@ F-010 的 Task 局部契约与场景断言登记于 `index/phases/P09/features/P
 由 Phase 必需验证执行；本次资产交付时均为 `not_run`。
 执行前置、场景与证据重核规则见 [F-010 场景交接](../docs/phases/p09/p09-2-f010-run-phase-scenarios.md)。
 
+F-011 的故障计划、writer 边界、证据/清理契约及直接夹具回归登记于
+`index/phases/P09/features/P09-2/tasks/F-011.json`；18 个真实故障/重启/恢复/并发入口独立登记于
+`index/phases/P09/features/P09-2/f011-phase-integration.json`，交付时全部 `not_run`。
+同 Run Task 重叠与当前生产串行边界存在待负责人确认的契约冲突，保留必需场景失败门槛。
+详见 [F-011 场景交接](../docs/phases/p09/p09-2-f011-resilience-phase-scenarios.md)。
+
 ## 分层执行
 
 - Task：当前索引列出的用例；精确选择与结果核对由项目配置的测试适配器执行。
