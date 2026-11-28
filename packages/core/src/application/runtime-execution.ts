@@ -230,7 +230,7 @@ function wrapRuntimeSession(request: RuntimeExecutionRequest, handle: RuntimeHan
         }
         const classified = classifyRuntimeEvent(raw);
         if (classified.outcome === 'unknown') {
-          recordDiagnostic(`unknown_event:${classified.observedKind}`);
+          recordDiagnostic('unknown_event');
           continue;
         }
         if (classified.outcome === 'invalid') {

@@ -999,7 +999,7 @@ export function createWorkEvidenceRecorder(deps: WorkEvidenceRecorderDeps): Work
           const classified = classifyRuntimeEvent(normalizedValue);
           if (classified.outcome === 'unknown') {
             stats.unknownEvents += 1;
-            diagnostics.add(redactOutputText(`unknown_event:${classified.observedKind}`, secrets).replace(/[\u0000-\u001f\u007f]/g, '_'));
+            diagnostics.add('unknown_event');
             continue;
           }
           if (classified.outcome === 'invalid') {
