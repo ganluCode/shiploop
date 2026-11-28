@@ -56,7 +56,7 @@ strategies:
       credentialRef: credential://pi/wlb
 policies:
   workspaceCleanup:
-    enabled: false
+    enabled: true
   piAgent:
     transient_retry_attempts: 10
     transient_retry_backoff_base_seconds: 1
