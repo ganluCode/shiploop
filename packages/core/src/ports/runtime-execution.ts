@@ -643,7 +643,14 @@ function publicBody(value: unknown, field: string): string {
 
 function eventPayload(kind: RuntimeEventKind, value: unknown): RuntimeEventPayload {
   const field = 'event.payload';
-  const raw = adapterObject(value, payloadKeys(kind), field);
+  // Accept both the v1 wire payload and the typed, already-normalized payload.
+  if (kind === 'usage' && typeof value === 'object' && value !== null && 'usage' in value) {
+    const normalized = adapterObject(value, ['kind', 'usage'], field);
+    if (normalized.kind !== kind) throw protocolError('payload_kind_mismatch', `${field}.kind`);
+    return { kind, usage: validateRuntimeUsageReport(normalized.usage, `${field}.usage`) };
+  }
+  const raw = adapterObject(value, [...payloadKeys(kind), 'kind'], field);
+  if (raw.kind !== undefined && raw.kind !== kind) throw protocolError('payload_kind_mismatch', `${field}.kind`);
   switch (kind) {
     case 'message': {
       const role = raw.role;

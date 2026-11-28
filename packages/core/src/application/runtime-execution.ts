@@ -70,6 +70,8 @@ export interface RuntimeSession {
   readonly stopped: Promise<RuntimeStopEvidence>;
   query(): RuntimeSessionStatus;
   cancel(): Promise<RuntimeCancelReceipt>;
+  /** Optional v2 bounded control; v1 keeps its independent stopped observation. */
+  stop?(): Promise<RuntimeStopEvidence>;
   /** 受限诊断（未知公开事件等）：有界条目，不含未知 payload。 */
   diagnostics(): readonly string[];
 }

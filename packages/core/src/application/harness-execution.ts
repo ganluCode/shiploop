@@ -1,4 +1,5 @@
 /** Process-local admission within one trusted scope. No persistence, eviction or automatic retry. */
+import { controlHarness, harnessWithin } from './harness-control.js';
 import type { HarnessAdapter, HarnessCapabilities, HarnessHandle, HarnessSendReceipt } from '../ports/harness-runtime.js';
 import { assertHarnessRequirements, validateHarnessCapabilities, validateHarnessHandle, validateHarnessSendReceipt } from '../ports/harness-runtime.js';
 import type { RuntimeCancelReceipt, RuntimeExecutionRequest, RuntimeHandle, RuntimeUsageReport } from '../ports/runtime-execution.js';
@@ -16,6 +17,7 @@ export interface HarnessScopeOptions {
   readonly maxExecutions: number;
 }
 export interface HarnessSession extends RuntimeSession {
+  stop(): Promise<import('../ports/runtime-execution.js').RuntimeStopEvidence>;
   send(): Promise<HarnessSendReceipt>;
   usage(): Promise<Readonly<RuntimeUsageReport> | null>;
 }
@@ -46,6 +48,7 @@ interface Admission {
   session?: HarnessSession;
   start: Promise<HarnessSession>;
   send?: Promise<HarnessSendReceipt>;
+  cancel?: Promise<RuntimeCancelReceipt>;
 }
 
 /** Called by RuntimeExecutionService, using its real preflight and Session validators. */
@@ -92,11 +95,13 @@ export function createHarnessExecutionScope(
   }
   async function cancel(admission: Admission): Promise<RuntimeCancelReceipt> {
     // Wake local waits immediately. Acceptance here does not assert result or resource stop.
+    if (admission.cancel) return admission.cancel;
+    if (admission.terminal) return { accepted: false, reason: 'execution_terminal' };
     admission.abort();
-    if (!admission.session) return { accepted: true, reason: null };
+    if (!admission.session) return admission.cancel = Promise.resolve({ accepted: true, reason: null });
     return admission.session.cancel();
   }
-  async function launch(request: RuntimeExecutionRequest, admission: Admission): Promise<HarnessSession> {
+  async function launch(request: RuntimeExecutionRequest, admission: Admission, startedAt: number): Promise<HarnessSession> {
     try {
       if (admission.isCancelled) throw failure('execution_cancelled');
       const prepared = await adapter.prepare(request);
@@ -108,12 +113,13 @@ export function createHarnessExecutionScope(
       if (stableStringify(validateHarnessCapabilities(prepared.capabilities)) !== stableStringify(capabilities)) {
         throw failure('prepared_capabilities_drift');
       }
-      const handle = validateHarnessHandle(await adapter.start(freeze(prepared)));
+      const handle = controlHarness(request, validateHarnessHandle(await adapter.start(freeze(prepared))), startedAt, capabilities);
       admission.handle = handle;
       // Observe both outcomes even if cancellation wins the public start Promise.
       void Promise.resolve(handle.result).then(() => { admission.terminal = true; }, () => { admission.terminal = true; });
       if (admission.isCancelled) {
         void Promise.resolve().then(() => handle.cancel()).catch(() => undefined);
+        void handle.stop();
         void handle.stopped.catch(() => undefined);
         throw failure('execution_cancelled');
       }
@@ -132,10 +138,13 @@ export function createHarnessExecutionScope(
         },
         send: (...args: unknown[]) => send(admission, args),
         cancel: () => cancelHandle(),
+        stop: () => { admission.abort(); return handle.stop(); },
       };
       function cancelHandle(): Promise<RuntimeCancelReceipt> {
+        if (admission.cancel) return admission.cancel;
+        if (admission.terminal) return Promise.resolve({ accepted: false, reason: 'execution_terminal' });
         admission.abort();
-        return session.cancel();
+        return admission.cancel = session.cancel();
       }
       admission.session = result;
       return result;
@@ -162,7 +171,9 @@ export function createHarnessExecutionScope(
       void cancelled.catch(() => undefined);
       void start.catch(() => undefined);
       admissions.set(found.key, admission);
-      void Promise.race([cancelled, Promise.resolve().then(() => launch(found.request, admission))]).then(resolveStart, rejectStart);
+      const startedAt = Date.now();
+      void harnessWithin(Promise.race([cancelled, Promise.resolve().then(() => launch(found.request, admission, startedAt))]),
+        found.request.limits.timeoutMs, 'session_deadline').then(resolveStart, error => { admission.abort(); rejectStart(error); });
       return start;
     },
     async send(value) {

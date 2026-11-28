@@ -98,6 +98,9 @@ export function superviseExecution(input: {
       receipt => { cancel = receipt.accepted ? 'accepted' : 'rejected'; },
       () => { cancel = 'failed'; },
     );
+    // v2 stop controls resources independently of cancellation acceptance/result.
+    // Its evidence also settles the session's compatibility stopped observation.
+    if (input.runtime.stop) void Promise.resolve().then(() => input.runtime.stop!()).catch(() => undefined);
     resolveStop();
   };
   const elapsed = (): number => Math.max(0, Math.round(performance.now() - observedFromMs));

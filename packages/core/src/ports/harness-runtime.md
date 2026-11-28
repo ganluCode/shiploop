@@ -77,4 +77,20 @@ prepared 值保留 `RuntimeExecutionRequest` 的 project/feature/session、work 
 
 保留定向回归：`test/modules/runtime/p03-6-runtime-execution-contract.test.ts`、`test/modules/runtime/runtime-capabilities.test.ts`、`test/modules/runtime/recovery/p03-3a-runtime-entry-compat.test.ts`。后续实际改动调用方时，按 F-001 设计影响链补对应 Fake、Pi、Work ExecutionService、Recorder 和停止恢复测试。
 
+## F-004 执行控制与停止证据
+
+实际入口为 `RuntimeExecutionService.createHarnessScope` 返回的 `HarnessSession.cancel()/stop()`，控制实现位于 `application/harness-control.ts`。同一作用域内 cancel 与 stop 各自只调用一次对应适配器方法，缓存首次回执或失败；stop 不重复调用 cancel。完成后的首次 cancel 返回 `accepted=false / execution_terminal`，已发出的 cancel 则保留首次回执。两者均不改写已确定 result。
+
+从 scope.start 开始计入会话预算，prepare/start/send、事件读取与 usage 查询受 `limits.timeoutMs` 约束。工具预算从消费到 `tool_started` 起计，到对应 `tool_finished` 清除；适配器仍负责工具真实执行时限，Core 无法从未送达的事件推断工具启动时间。超时结果保留已观察的用量快照、耗时和事件水位，未观察项保持 null；`session_deadline` 与 `tool_timeout` 分离，晚到结果不能替换它们。清理等待不覆盖原始错误。
+
+`HARNESS_CONTROL_WAIT_MS = 1000` 独立约束取消回执、主动停止及迭代器关闭等待。取消回执丢失拒绝为 `RuntimeError(timeout, cancel_wait_timeout)`；停止等待超时、抛错或畸形证据分别返回 `confirmed=false` 及 `stop_wait_timeout`、`stop_control_failed`。cancel 不合成取消结果或停止成功；缺少已核实停止能力时 stop 返回 `stop_capability_unknown`。兼容 `stopped` 单独观察，停止未确认后晚到证据不改写该历史事实。停止证据既不要求 PID，也不从 PID、SDK idle、Runner exit、断连或租约推导。真实本地控制继续委托适配器既有 `CommandProcessPort` 和受信身份核验，本层不发送 OS 信号。
+
+现有 `ExecutionService` 的监督入口识别可选 `RuntimeSession.stop`，在取消之外请求停止控制；独立 `stopped` 继续交给既有结算。unknown/缺失证据保持 quarantine，不调用 workspace retention 或自动失败路由。此控制层不写 SQLite、Run、Task 或 Git。v1 行为保留；Pi v2 桥接和生产路由仍分别由 F-008/F-009 接通。
+
+Task 局部入口：`test/modules/p09/f07/t004.test.ts`，使用可控句柄、Promise 屏障和虚拟时钟，包含真实服务包装与现有监督/结算边界的注入断言。事件校验同时接受 v1 wire payload 与带匹配 kind 的类型化 payload，拒绝 discriminator 冲突；normalized usage 与 wire usage 均沿用严格用量校验。
+
+保留适用回归：`test/modules/runtime/p03-6-execution-stopping.test.ts`、`test/modules/runtime/p03-6-execution-uncertainty.test.ts`、`test/modules/runtime/p04-1-pi-stopping.test.ts`、`test/modules/runtime/supervised-process-stopping.test.ts` 和 `test/helpers/p03-6/stopping-fixture.ts`。这些文件混有真实资源场景，不将整个文件默认加入 Task 单元检查。
+
+Phase 必需场景状态：`not_run`。由既有停止 fixture 和后续 F-011 场景使用临时 dataRoot、真实受监督父子进程及持久资源事实，验证结果先返回但工具仍写入时占用不释放、后继 Attempt 不启动；分别触发 deadline、Runner 崩溃、非零退出和控制通道丢失，最后必须在 finally 中独立核验父子进程及临时 Host/连接清理。局部注入断言不能充当这些真实进程或持久化证据。
+
 真实 Pi/进程单次投递、取消/停止、SQLite 资源占用、Host 查询及 Recorder 持久化的 Phase 场景均为 `not_run`。Node 22/24/26 与 macOS 的完整兼容矩阵仍须按 Feature/Phase 政策记录，本 Task 局部通过不替代矩阵。未新增 Codex/Claude 生产路由，未调用模型；正式 Host 和正式数据根不参与本次检查。
