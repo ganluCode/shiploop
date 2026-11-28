@@ -1,0 +1,2485 @@
+# P09 migration preparation; no plan approval or execution.
+# Final base SHA is intentionally not frozen.
+# Future test paths are delivery targets, not preflight input prerequisites.
+# Apply later edits through config update with the latest revision.
+schemaVersion: 2
+strategies:
+  defaultStrategy:
+    runtime: pi
+    provider: zai-coding-cn
+    model: glm-5.3
+    credentialRef: credential://pi/zai-coding-cn
+  modelMap:
+    low:
+      runtime: pi
+      provider: ark-agentplan
+      model: deepseek-v4.1-flash
+      credentialRef: credential://pi/ark-agentplan
+      fallbacks:
+      - runtime: pi
+        provider: zai-coding-cn
+        model: glm-5.3-flash
+        credentialRef: credential://pi/zai-coding-cn
+      - runtime: pi
+        provider: deepseek
+        model: deepseek-flash
+        credentialRef: credential://pi/deepseek
+    medium:
+      runtime: pi
+      provider: wlb
+      model: gpt-6.1-terra
+      credentialRef: credential://pi/wlb
+      fallbacks:
+      - runtime: pi
+        provider: zai-coding-cn
+        model: glm-5.3
+        credentialRef: credential://pi/zai-coding-cn
+      - runtime: pi
+        provider: deepseek
+        model: deepseek-flash
+        credentialRef: credential://pi/deepseek
+    high:
+      runtime: pi
+      provider: wlb
+      model: gpt-6.1-sol
+      credentialRef: credential://pi/wlb
+      fallbacks:
+      - runtime: pi
+        provider: openai-codex
+        model: gpt-6.1-sol
+        credentialRef: credential://pi/openai-codex
+  purposeStrategies:
+    planner:
+      runtime: pi
+      provider: wlb
+      model: gpt-6.1-sol
+      credentialRef: credential://pi/wlb
+policies:
+  workspaceCleanup:
+    enabled: false
+  piAgent:
+    transient_retry_attempts: 10
+    transient_retry_backoff_base_seconds: 1
+    fallback_on_connection_exhausted: true
+    fallback_on_server_exhausted: true
+    fallback_on_authentication: true
+  feishu:
+    enabled: false
+  piExecution:
+    codemode: true
+  featureAutoFix:
+    enabled: false
+  executionLimits:
+    maxConcurrentWorks: 3
+    workTimeoutMs: 7200000
+    toolTimeoutMs: 600000
+  verification:
+    requireChecksBeforeDone: true
+    checkDefinitions:
+    - checkKey: p09-f03-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t001
+      - test/modules/p09/f03/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t002
+      - test/modules/p09/f03/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t003
+      - test/modules/p09/f03/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t004
+      - test/modules/p09/f03/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t005
+      - test/modules/p09/f03/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t006
+      - test/modules/p09/f03/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t007
+      - test/modules/p09/f03/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t008
+      - test/modules/p09/f03/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t009
+      - test/modules/p09/f03/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t010
+      - test/modules/p09/f03/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t011
+      - test/modules/p09/f03/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t012
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t012
+      - test/modules/p09/f03/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-t013
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-t013
+      - test/modules/p09/f03/t013.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f03-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f03-feature
+      - test/modules/p09/f03/t001.test.ts
+      - test/modules/p09/f03/t002.test.ts
+      - test/modules/p09/f03/t003.test.ts
+      - test/modules/p09/f03/t004.test.ts
+      - test/modules/p09/f03/t005.test.ts
+      - test/modules/p09/f03/t006.test.ts
+      - test/modules/p09/f03/t007.test.ts
+      - test/modules/p09/f03/t008.test.ts
+      - test/modules/p09/f03/t009.test.ts
+      - test/modules/p09/f03/t010.test.ts
+      - test/modules/p09/f03/t011.test.ts
+      - test/modules/p09/f03/t012.test.ts
+      - test/modules/p09/f03/t013.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t001
+      - test/modules/p09/f04/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t002
+      - test/modules/p09/f04/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t003
+      - test/modules/p09/f04/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t004
+      - test/modules/p09/f04/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t005
+      - test/modules/p09/f04/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t006
+      - test/modules/p09/f04/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t007
+      - test/modules/p09/f04/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t008
+      - test/modules/p09/f04/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t009
+      - test/modules/p09/f04/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-t010
+      - test/modules/p09/f04/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f04-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f04-feature
+      - test/modules/p09/f04/t001.test.ts
+      - test/modules/p09/f04/t002.test.ts
+      - test/modules/p09/f04/t003.test.ts
+      - test/modules/p09/f04/t004.test.ts
+      - test/modules/p09/f04/t005.test.ts
+      - test/modules/p09/f04/t006.test.ts
+      - test/modules/p09/f04/t007.test.ts
+      - test/modules/p09/f04/t008.test.ts
+      - test/modules/p09/f04/t009.test.ts
+      - test/modules/p09/f04/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t001
+      - test/modules/p09/f05/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t002
+      - test/modules/p09/f05/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t003
+      - test/modules/p09/f05/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t004
+      - test/modules/p09/f05/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t005
+      - test/modules/p09/f05/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t006
+      - test/modules/p09/f05/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t007
+      - test/modules/p09/f05/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t008
+      - test/modules/p09/f05/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-t009
+      - test/modules/p09/f05/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f05-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f05-feature
+      - test/modules/p09/f05/t001.test.ts
+      - test/modules/p09/f05/t002.test.ts
+      - test/modules/p09/f05/t003.test.ts
+      - test/modules/p09/f05/t004.test.ts
+      - test/modules/p09/f05/t005.test.ts
+      - test/modules/p09/f05/t006.test.ts
+      - test/modules/p09/f05/t007.test.ts
+      - test/modules/p09/f05/t008.test.ts
+      - test/modules/p09/f05/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t001
+      - test/modules/p09/f06/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t002
+      - test/modules/p09/f06/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t003
+      - test/modules/p09/f06/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t004
+      - test/modules/p09/f06/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t005
+      - test/modules/p09/f06/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-t006
+      - test/modules/p09/f06/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f06-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f06-feature
+      - test/modules/p09/f06/t001.test.ts
+      - test/modules/p09/f06/t002.test.ts
+      - test/modules/p09/f06/t003.test.ts
+      - test/modules/p09/f06/t004.test.ts
+      - test/modules/p09/f06/t005.test.ts
+      - test/modules/p09/f06/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t001
+      - test/modules/p09/f07/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t002
+      - test/modules/p09/f07/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t003
+      - test/modules/p09/f07/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t004
+      - test/modules/p09/f07/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t005
+      - test/modules/p09/f07/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t006
+      - test/modules/p09/f07/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t007
+      - test/modules/p09/f07/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t008
+      - test/modules/p09/f07/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t009
+      - test/modules/p09/f07/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t010
+      - test/modules/p09/f07/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t011
+      - test/modules/p09/f07/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-t012
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-t012
+      - test/modules/p09/f07/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f07-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f07-feature
+      - test/modules/p09/f07/t001.test.ts
+      - test/modules/p09/f07/t002.test.ts
+      - test/modules/p09/f07/t003.test.ts
+      - test/modules/p09/f07/t004.test.ts
+      - test/modules/p09/f07/t005.test.ts
+      - test/modules/p09/f07/t006.test.ts
+      - test/modules/p09/f07/t007.test.ts
+      - test/modules/p09/f07/t008.test.ts
+      - test/modules/p09/f07/t009.test.ts
+      - test/modules/p09/f07/t010.test.ts
+      - test/modules/p09/f07/t011.test.ts
+      - test/modules/p09/f07/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t001
+      - test/modules/p09/f08/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t002
+      - test/modules/p09/f08/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t003
+      - test/modules/p09/f08/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t004
+      - test/modules/p09/f08/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t005
+      - test/modules/p09/f08/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t006
+      - test/modules/p09/f08/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t007
+      - test/modules/p09/f08/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t008
+      - test/modules/p09/f08/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t009
+      - test/modules/p09/f08/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-t010
+      - test/modules/p09/f08/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f08-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f08-feature
+      - test/modules/p09/f08/t001.test.ts
+      - test/modules/p09/f08/t002.test.ts
+      - test/modules/p09/f08/t003.test.ts
+      - test/modules/p09/f08/t004.test.ts
+      - test/modules/p09/f08/t005.test.ts
+      - test/modules/p09/f08/t006.test.ts
+      - test/modules/p09/f08/t007.test.ts
+      - test/modules/p09/f08/t008.test.ts
+      - test/modules/p09/f08/t009.test.ts
+      - test/modules/p09/f08/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t001
+      - test/modules/p09/f09/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t002
+      - test/modules/p09/f09/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t003
+      - test/modules/p09/f09/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t004
+      - test/modules/p09/f09/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t005
+      - test/modules/p09/f09/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t006
+      - test/modules/p09/f09/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t007
+      - test/modules/p09/f09/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t008
+      - test/modules/p09/f09/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t009
+      - test/modules/p09/f09/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t010
+      - test/modules/p09/f09/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-t011
+      - test/modules/p09/f09/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f09-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f09-feature
+      - test/modules/p09/f09/t001.test.ts
+      - test/modules/p09/f09/t002.test.ts
+      - test/modules/p09/f09/t003.test.ts
+      - test/modules/p09/f09/t004.test.ts
+      - test/modules/p09/f09/t005.test.ts
+      - test/modules/p09/f09/t006.test.ts
+      - test/modules/p09/f09/t007.test.ts
+      - test/modules/p09/f09/t008.test.ts
+      - test/modules/p09/f09/t009.test.ts
+      - test/modules/p09/f09/t010.test.ts
+      - test/modules/p09/f09/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t001
+      - test/modules/p09/f10/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t002
+      - test/modules/p09/f10/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t003
+      - test/modules/p09/f10/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t004
+      - test/modules/p09/f10/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t005
+      - test/modules/p09/f10/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t006
+      - test/modules/p09/f10/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t007
+      - test/modules/p09/f10/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t008
+      - test/modules/p09/f10/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t009
+      - test/modules/p09/f10/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t010
+      - test/modules/p09/f10/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-t011
+      - test/modules/p09/f10/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f10-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f10-feature
+      - test/modules/p09/f10/t001.test.ts
+      - test/modules/p09/f10/t002.test.ts
+      - test/modules/p09/f10/t003.test.ts
+      - test/modules/p09/f10/t004.test.ts
+      - test/modules/p09/f10/t005.test.ts
+      - test/modules/p09/f10/t006.test.ts
+      - test/modules/p09/f10/t007.test.ts
+      - test/modules/p09/f10/t008.test.ts
+      - test/modules/p09/f10/t009.test.ts
+      - test/modules/p09/f10/t010.test.ts
+      - test/modules/p09/f10/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t001
+      - test/modules/p09/f11/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t002
+      - test/modules/p09/f11/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t003
+      - test/modules/p09/f11/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t004
+      - test/modules/p09/f11/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t005
+      - test/modules/p09/f11/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t006
+      - test/modules/p09/f11/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t007
+      - test/modules/p09/f11/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t008
+      - test/modules/p09/f11/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t009
+      - test/modules/p09/f11/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t010
+      - test/modules/p09/f11/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t011
+      - test/modules/p09/f11/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-t012
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-t012
+      - test/modules/p09/f11/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f11-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f11-feature
+      - test/modules/p09/f11/t001.test.ts
+      - test/modules/p09/f11/t002.test.ts
+      - test/modules/p09/f11/t003.test.ts
+      - test/modules/p09/f11/t004.test.ts
+      - test/modules/p09/f11/t005.test.ts
+      - test/modules/p09/f11/t006.test.ts
+      - test/modules/p09/f11/t007.test.ts
+      - test/modules/p09/f11/t008.test.ts
+      - test/modules/p09/f11/t009.test.ts
+      - test/modules/p09/f11/t010.test.ts
+      - test/modules/p09/f11/t011.test.ts
+      - test/modules/p09/f11/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t001
+      - test/modules/p09/f12/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t002
+      - test/modules/p09/f12/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t003
+      - test/modules/p09/f12/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t004
+      - test/modules/p09/f12/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t005
+      - test/modules/p09/f12/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t006
+      - test/modules/p09/f12/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t007
+      - test/modules/p09/f12/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t008
+      - test/modules/p09/f12/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t009
+      - test/modules/p09/f12/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t010
+      - test/modules/p09/f12/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t011
+      - test/modules/p09/f12/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t012
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t012
+      - test/modules/p09/f12/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t013
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t013
+      - test/modules/p09/f12/t013.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t014
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t014
+      - test/modules/p09/f12/t014.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t015
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t015
+      - test/modules/p09/f12/t015.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-t016
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-t016
+      - test/modules/p09/f12/t016.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f12-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f12-feature
+      - test/modules/p09/f12/t001.test.ts
+      - test/modules/p09/f12/t002.test.ts
+      - test/modules/p09/f12/t003.test.ts
+      - test/modules/p09/f12/t004.test.ts
+      - test/modules/p09/f12/t005.test.ts
+      - test/modules/p09/f12/t006.test.ts
+      - test/modules/p09/f12/t007.test.ts
+      - test/modules/p09/f12/t008.test.ts
+      - test/modules/p09/f12/t009.test.ts
+      - test/modules/p09/f12/t010.test.ts
+      - test/modules/p09/f12/t011.test.ts
+      - test/modules/p09/f12/t012.test.ts
+      - test/modules/p09/f12/t013.test.ts
+      - test/modules/p09/f12/t014.test.ts
+      - test/modules/p09/f12/t015.test.ts
+      - test/modules/p09/f12/t016.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t001
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t001
+      - test/modules/p09/f13/t001.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t002
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t002
+      - test/modules/p09/f13/t002.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t003
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t003
+      - test/modules/p09/f13/t003.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t004
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t004
+      - test/modules/p09/f13/t004.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t005
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t005
+      - test/modules/p09/f13/t005.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t006
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t006
+      - test/modules/p09/f13/t006.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t007
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t007
+      - test/modules/p09/f13/t007.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t008
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t008
+      - test/modules/p09/f13/t008.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t009
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t009
+      - test/modules/p09/f13/t009.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t010
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t010
+      - test/modules/p09/f13/t010.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t011
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t011
+      - test/modules/p09/f13/t011.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t012
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t012
+      - test/modules/p09/f13/t012.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t013
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t013
+      - test/modules/p09/f13/t013.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t014
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t014
+      - test/modules/p09/f13/t014.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t015
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t015
+      - test/modules/p09/f13/t015.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-t016
+      scope: task
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-t016
+      - test/modules/p09/f13/t016.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-f13-feature
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-f13-feature
+      - test/modules/p09/f13/t001.test.ts
+      - test/modules/p09/f13/t002.test.ts
+      - test/modules/p09/f13/t003.test.ts
+      - test/modules/p09/f13/t004.test.ts
+      - test/modules/p09/f13/t005.test.ts
+      - test/modules/p09/f13/t006.test.ts
+      - test/modules/p09/f13/t007.test.ts
+      - test/modules/p09/f13/t008.test.ts
+      - test/modules/p09/f13/t009.test.ts
+      - test/modules/p09/f13/t010.test.ts
+      - test/modules/p09/f13/t011.test.ts
+      - test/modules/p09/f13/t012.test.ts
+      - test/modules/p09/f13/t013.test.ts
+      - test/modules/p09/f13/t014.test.ts
+      - test/modules/p09/f13/t015.test.ts
+      - test/modules/p09/f13/t016.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-composition
+      scope: module
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - packages/core/src/adapters/process/scoped-check.ts
+      - p09-composition
+      - test/modules/p09/phase/p09-composition.test.ts
+      cwdRef: null
+      environmentRef: null
+      timeout: 600000
+      required: true
+      requirementRefs: []
+    - checkKey: p09-explicit-selection-required
+      scope: project
+      kind: command
+      argv:
+      - /Users/ganlu/.nvm/versions/node/v22.19.0/bin/node
+      - -e
+      - console.error('Explicit Task checks required; repository-wide fallback is
+        not authorized');process.exit(1)
+      cwdRef: null
+      environmentRef: null
+      timeout: 5000
+      required: true
+      requirementRefs: []
+    modules:
+    - moduleKey: p09-f03
+      allowedTargets:
+      - test/modules/p09/f03/t001.test.ts
+      - test/modules/p09/f03/t002.test.ts
+      - test/modules/p09/f03/t003.test.ts
+      - test/modules/p09/f03/t004.test.ts
+      - test/modules/p09/f03/t005.test.ts
+      - test/modules/p09/f03/t006.test.ts
+      - test/modules/p09/f03/t007.test.ts
+      - test/modules/p09/f03/t008.test.ts
+      - test/modules/p09/f03/t009.test.ts
+      - test/modules/p09/f03/t010.test.ts
+      - test/modules/p09/f03/t011.test.ts
+      - test/modules/p09/f03/t012.test.ts
+      - test/modules/p09/f03/t013.test.ts
+      impactScope:
+      - p09-f03
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f04
+      allowedTargets:
+      - test/modules/p09/f04/t001.test.ts
+      - test/modules/p09/f04/t002.test.ts
+      - test/modules/p09/f04/t003.test.ts
+      - test/modules/p09/f04/t004.test.ts
+      - test/modules/p09/f04/t005.test.ts
+      - test/modules/p09/f04/t006.test.ts
+      - test/modules/p09/f04/t007.test.ts
+      - test/modules/p09/f04/t008.test.ts
+      - test/modules/p09/f04/t009.test.ts
+      - test/modules/p09/f04/t010.test.ts
+      impactScope:
+      - p09-f04
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f05
+      allowedTargets:
+      - test/modules/p09/f05/t001.test.ts
+      - test/modules/p09/f05/t002.test.ts
+      - test/modules/p09/f05/t003.test.ts
+      - test/modules/p09/f05/t004.test.ts
+      - test/modules/p09/f05/t005.test.ts
+      - test/modules/p09/f05/t006.test.ts
+      - test/modules/p09/f05/t007.test.ts
+      - test/modules/p09/f05/t008.test.ts
+      - test/modules/p09/f05/t009.test.ts
+      impactScope:
+      - p09-f05
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f06
+      allowedTargets:
+      - test/modules/p09/f06/t001.test.ts
+      - test/modules/p09/f06/t002.test.ts
+      - test/modules/p09/f06/t003.test.ts
+      - test/modules/p09/f06/t004.test.ts
+      - test/modules/p09/f06/t005.test.ts
+      - test/modules/p09/f06/t006.test.ts
+      impactScope:
+      - p09-f06
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f07
+      allowedTargets:
+      - test/modules/p09/f07/t001.test.ts
+      - test/modules/p09/f07/t002.test.ts
+      - test/modules/p09/f07/t003.test.ts
+      - test/modules/p09/f07/t004.test.ts
+      - test/modules/p09/f07/t005.test.ts
+      - test/modules/p09/f07/t006.test.ts
+      - test/modules/p09/f07/t007.test.ts
+      - test/modules/p09/f07/t008.test.ts
+      - test/modules/p09/f07/t009.test.ts
+      - test/modules/p09/f07/t010.test.ts
+      - test/modules/p09/f07/t011.test.ts
+      - test/modules/p09/f07/t012.test.ts
+      impactScope:
+      - p09-f07
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f08
+      allowedTargets:
+      - test/modules/p09/f08/t001.test.ts
+      - test/modules/p09/f08/t002.test.ts
+      - test/modules/p09/f08/t003.test.ts
+      - test/modules/p09/f08/t004.test.ts
+      - test/modules/p09/f08/t005.test.ts
+      - test/modules/p09/f08/t006.test.ts
+      - test/modules/p09/f08/t007.test.ts
+      - test/modules/p09/f08/t008.test.ts
+      - test/modules/p09/f08/t009.test.ts
+      - test/modules/p09/f08/t010.test.ts
+      impactScope:
+      - p09-f08
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f09
+      allowedTargets:
+      - test/modules/p09/f09/t001.test.ts
+      - test/modules/p09/f09/t002.test.ts
+      - test/modules/p09/f09/t003.test.ts
+      - test/modules/p09/f09/t004.test.ts
+      - test/modules/p09/f09/t005.test.ts
+      - test/modules/p09/f09/t006.test.ts
+      - test/modules/p09/f09/t007.test.ts
+      - test/modules/p09/f09/t008.test.ts
+      - test/modules/p09/f09/t009.test.ts
+      - test/modules/p09/f09/t010.test.ts
+      - test/modules/p09/f09/t011.test.ts
+      impactScope:
+      - p09-f09
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f10
+      allowedTargets:
+      - test/modules/p09/f10/t001.test.ts
+      - test/modules/p09/f10/t002.test.ts
+      - test/modules/p09/f10/t003.test.ts
+      - test/modules/p09/f10/t004.test.ts
+      - test/modules/p09/f10/t005.test.ts
+      - test/modules/p09/f10/t006.test.ts
+      - test/modules/p09/f10/t007.test.ts
+      - test/modules/p09/f10/t008.test.ts
+      - test/modules/p09/f10/t009.test.ts
+      - test/modules/p09/f10/t010.test.ts
+      - test/modules/p09/f10/t011.test.ts
+      impactScope:
+      - p09-f10
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f11
+      allowedTargets:
+      - test/modules/p09/f11/t001.test.ts
+      - test/modules/p09/f11/t002.test.ts
+      - test/modules/p09/f11/t003.test.ts
+      - test/modules/p09/f11/t004.test.ts
+      - test/modules/p09/f11/t005.test.ts
+      - test/modules/p09/f11/t006.test.ts
+      - test/modules/p09/f11/t007.test.ts
+      - test/modules/p09/f11/t008.test.ts
+      - test/modules/p09/f11/t009.test.ts
+      - test/modules/p09/f11/t010.test.ts
+      - test/modules/p09/f11/t011.test.ts
+      - test/modules/p09/f11/t012.test.ts
+      impactScope:
+      - p09-f11
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f12
+      allowedTargets:
+      - test/modules/p09/f12/t001.test.ts
+      - test/modules/p09/f12/t002.test.ts
+      - test/modules/p09/f12/t003.test.ts
+      - test/modules/p09/f12/t004.test.ts
+      - test/modules/p09/f12/t005.test.ts
+      - test/modules/p09/f12/t006.test.ts
+      - test/modules/p09/f12/t007.test.ts
+      - test/modules/p09/f12/t008.test.ts
+      - test/modules/p09/f12/t009.test.ts
+      - test/modules/p09/f12/t010.test.ts
+      - test/modules/p09/f12/t011.test.ts
+      - test/modules/p09/f12/t012.test.ts
+      - test/modules/p09/f12/t013.test.ts
+      - test/modules/p09/f12/t014.test.ts
+      - test/modules/p09/f12/t015.test.ts
+      - test/modules/p09/f12/t016.test.ts
+      impactScope:
+      - p09-f12
+      sharedHighRiskFiles: []
+    - moduleKey: p09-f13
+      allowedTargets:
+      - test/modules/p09/f13/t001.test.ts
+      - test/modules/p09/f13/t002.test.ts
+      - test/modules/p09/f13/t003.test.ts
+      - test/modules/p09/f13/t004.test.ts
+      - test/modules/p09/f13/t005.test.ts
+      - test/modules/p09/f13/t006.test.ts
+      - test/modules/p09/f13/t007.test.ts
+      - test/modules/p09/f13/t008.test.ts
+      - test/modules/p09/f13/t009.test.ts
+      - test/modules/p09/f13/t010.test.ts
+      - test/modules/p09/f13/t011.test.ts
+      - test/modules/p09/f13/t012.test.ts
+      - test/modules/p09/f13/t013.test.ts
+      - test/modules/p09/f13/t014.test.ts
+      - test/modules/p09/f13/t015.test.ts
+      - test/modules/p09/f13/t016.test.ts
+      impactScope:
+      - p09-f13
+      sharedHighRiskFiles: []
+    featureChecksByFeature:
+      f248bbdf-b738-4e66-a5ef-f6f878b146f8:
+      - p09-f03-feature
+      f521e4f2-d32f-452a-a5b2-8fc59909ca20:
+      - p09-f04-feature
+      5f23f193-513c-4e96-8e86-5af24be5e2eb:
+      - p09-f05-feature
+      28ee69fc-2213-4774-8e53-e25dab7377e3:
+      - p09-f06-feature
+      9877c65b-5f7c-49a4-a504-06698d17e66b:
+      - p09-f07-feature
+      90cb467b-ba4a-4a9c-8a24-7891034f46b2:
+      - p09-f08-feature
+      91689e9d-60ce-4889-a9b4-cd838f0ef496:
+      - p09-f09-feature
+      550dc85a-6f9a-4f48-8553-5f7a7b8c26c9:
+      - p09-f10-feature
+      d8d632a0-2d8a-4efb-ac03-dc701e4b2099:
+      - p09-f11-feature
+      23cbcbf5-844c-40fb-a283-a6a06350ae24:
+      - p09-f12-feature
+      33933c0e-eb73-4482-a4ff-f936f7e3c5cf:
+      - p09-f13-feature
+    phaseChecksByPhase:
+      33c12522-1cf2-4df1-b6a0-1edc30d5e03b:
+      - p09-composition
+    taskChecksByFeature:
+      f248bbdf-b738-4e66-a5ef-f6f878b146f8:
+        077aedca-c6b8-57d5-a305-cadcca4835d3:
+        - p09-f03-t001
+        4e55898d-0bfa-5cd0-97d9-f0379a91f6c8:
+        - p09-f03-t002
+        f4497e6e-8676-58cc-ae01-0d7e9642e948:
+        - p09-f03-t003
+        a5f3a074-9e7a-5b88-b97d-9abcef8bc212:
+        - p09-f03-t004
+        377bd671-ac76-538c-98b7-f47c99a1fe5f:
+        - p09-f03-t005
+        1783da9d-da9d-58ce-8845-10dc4958a096:
+        - p09-f03-t006
+        c8cb6e12-ae8a-59e9-b555-4471fef609e6:
+        - p09-f03-t007
+        d9a6e858-e4c2-577c-a137-99b05c2824da:
+        - p09-f03-t008
+        fd6c2774-33b1-51a6-8086-7065194bfefe:
+        - p09-f03-t009
+        d35fd8db-e05d-51be-a77e-966e84d6322a:
+        - p09-f03-t010
+        ae55ce34-d10a-5140-9191-0e36524b647a:
+        - p09-f03-t011
+        81cc8c5c-88f6-5734-8c91-566bbd3e2056:
+        - p09-f03-t012
+        a1410284-a9ef-571a-a3c5-d9e3633e7f09:
+        - p09-f03-t013
+      f521e4f2-d32f-452a-a5b2-8fc59909ca20:
+        4ea9f346-a04b-5d63-bdfc-3b2cb8c03ece:
+        - p09-f04-t001
+        aedf7fdc-8b52-5632-9a90-25edc90e0c2a:
+        - p09-f04-t002
+        d28bf8a8-89c9-50ea-a4f9-b0f162886049:
+        - p09-f04-t003
+        f4ca00a4-8028-518d-bfb6-d71d4def4635:
+        - p09-f04-t004
+        314eabfa-4bae-52ae-a16d-90f53a691dc2:
+        - p09-f04-t005
+        65a7b97b-59e8-543f-acea-dd57dfcb139b:
+        - p09-f04-t006
+        89f730c5-fe03-546e-a730-9f84a044218c:
+        - p09-f04-t007
+        cef6489b-95fe-5435-b99d-062f3f353581:
+        - p09-f04-t008
+        b0505444-6a57-5fb9-90a6-27f7e40e6a99:
+        - p09-f04-t009
+        ac2851a4-cc13-5aba-ba39-acd41f77e57b:
+        - p09-f04-t010
+      5f23f193-513c-4e96-8e86-5af24be5e2eb:
+        3d525200-f3b6-5d69-b0c4-584a04b583e1:
+        - p09-f05-t001
+        dea60a6f-6fcb-56bf-a9e2-7619022d6512:
+        - p09-f05-t002
+        b1c32940-7340-5a57-aa69-06ced304cc00:
+        - p09-f05-t003
+        6d078904-569a-5936-8a97-f726fe40a913:
+        - p09-f05-t004
+        dfcf0585-5eb4-593f-a5e1-dcdc4be9b482:
+        - p09-f05-t005
+        771ff1ec-fe24-5c0e-abff-ea52f15f0f20:
+        - p09-f05-t006
+        38c94362-fe03-59c0-a7b0-2dc046d3911b:
+        - p09-f05-t007
+        e797c698-1df9-5019-b160-5c8b8e6aa3c4:
+        - p09-f05-t008
+        9a5bd0ff-57df-5d1d-9913-422de2743c39:
+        - p09-f05-t009
+      28ee69fc-2213-4774-8e53-e25dab7377e3:
+        489aa1cd-ebf3-5ff8-bcfc-8dd7ad2485fa:
+        - p09-f06-t001
+        6a7f4ddb-4d89-5f72-967c-bb31a2802b9e:
+        - p09-f06-t002
+        b77f5264-63c9-5485-9302-d7bd41691213:
+        - p09-f06-t003
+        5193c897-5fcc-55f7-adaf-d8095f38cc12:
+        - p09-f06-t004
+        a0df69b8-3e0d-5330-a464-6ccb68d15b45:
+        - p09-f06-t005
+        5a714ffd-1918-5941-aba0-de08c5fcd990:
+        - p09-f06-t006
+      9877c65b-5f7c-49a4-a504-06698d17e66b:
+        74c4b42d-fc0e-5809-8e00-a48d7f791152:
+        - p09-f07-t001
+        d14713cd-8bff-5284-ac44-078eff41f6cb:
+        - p09-f07-t002
+        f36e177e-85f8-5844-bc06-d3e8006b2d0b:
+        - p09-f07-t003
+        ef0089e0-1245-5f8e-bb98-a6f085d2d4d5:
+        - p09-f07-t004
+        491f59bf-99ed-5ead-9d3b-2d610b811221:
+        - p09-f07-t005
+        3a4f10e8-99ee-5917-a212-020fb6ef4790:
+        - p09-f07-t006
+        9decc657-9910-5649-bd86-22c629f9c973:
+        - p09-f07-t007
+        c27c296f-3767-5149-93a3-fd51ba38fffc:
+        - p09-f07-t008
+        6beb89fc-d466-5fe2-a3f6-21ab9fb05000:
+        - p09-f07-t009
+        7b6a7676-0233-5147-9949-3067b3c64d41:
+        - p09-f07-t010
+        26114385-f411-5e0d-b120-6583982a6d56:
+        - p09-f07-t011
+        6c54dfc9-c683-5908-9307-0f2c1537503d:
+        - p09-f07-t012
+      90cb467b-ba4a-4a9c-8a24-7891034f46b2:
+        fb8cbf2d-1ba6-56c2-91ed-ccc322523c46:
+        - p09-f08-t001
+        7b3b1a76-bf8b-5b7f-9508-212b3eacd39b:
+        - p09-f08-t002
+        6fcfa0de-8dd7-5931-9998-daf5b87be163:
+        - p09-f08-t003
+        67bbb7d9-4c9f-5b3b-91db-42e11656ee3a:
+        - p09-f08-t004
+        09eb965a-e371-5ece-9f50-5d388507b3ab:
+        - p09-f08-t005
+        1abff4b1-02da-5394-bbbf-7d0610c45a9f:
+        - p09-f08-t006
+        85507282-dad7-5c14-8aa3-21cb08218832:
+        - p09-f08-t007
+        a781896b-b3bf-55ba-84d3-59e09490123d:
+        - p09-f08-t008
+        fe439962-48e7-59b0-bc30-b64e2c507074:
+        - p09-f08-t009
+        52dc7f09-5490-5dcf-8c86-a8abbead56de:
+        - p09-f08-t010
+      91689e9d-60ce-4889-a9b4-cd838f0ef496:
+        7d9eee2e-aded-5aea-95a0-9ee54613ad82:
+        - p09-f09-t001
+        a05ef604-8e62-5293-9665-ca2c40dab24a:
+        - p09-f09-t002
+        c6a45458-efb4-504b-a0e3-d7fbb0253552:
+        - p09-f09-t003
+        2534439b-233f-59d1-8c4b-2ba90c2afdd0:
+        - p09-f09-t004
+        45b7bc26-734b-55a1-9d97-92ab3e27bef0:
+        - p09-f09-t005
+        0a5a774a-d1e0-5a96-90c1-ab719405b9b1:
+        - p09-f09-t006
+        a2694c07-fe27-5cf9-a095-663a6c2b5a06:
+        - p09-f09-t007
+        501b4198-2007-542c-933b-df17f7717283:
+        - p09-f09-t008
+        0efb6c45-e7a9-5c7d-bba8-07fac48ce28d:
+        - p09-f09-t009
+        e1c261da-b9b9-5bdc-a5f0-299e2a00d0f4:
+        - p09-f09-t010
+        065340de-925d-5d86-80a8-f2ea1a47ab9e:
+        - p09-f09-t011
+      550dc85a-6f9a-4f48-8553-5f7a7b8c26c9:
+        2ec5ce89-763e-5aca-9410-9c481fff8ba2:
+        - p09-f10-t001
+        e69819ac-2e7e-5def-ae53-76d1492b787d:
+        - p09-f10-t002
+        e3012842-c5dc-51b4-b774-12fa12dc47ee:
+        - p09-f10-t003
+        ee653530-a584-515a-9ae0-dd61d19297f9:
+        - p09-f10-t004
+        eead79dc-1cff-5b6f-94d7-19aa270eb12c:
+        - p09-f10-t005
+        6bb8d7cf-6960-5080-a090-3253b74d715f:
+        - p09-f10-t006
+        c5155235-4b1c-5319-bf8c-3e301dc8fbad:
+        - p09-f10-t007
+        ec5479ec-d781-5617-8bb8-d8bfc0a73d00:
+        - p09-f10-t008
+        a6b5627c-f752-514b-98d6-12e4334df018:
+        - p09-f10-t009
+        d65b5988-da3d-5f0a-8f87-06b9e5ae6325:
+        - p09-f10-t010
+        a2c7e9eb-00b8-582e-b21d-7428a4edabce:
+        - p09-f10-t011
+      d8d632a0-2d8a-4efb-ac03-dc701e4b2099:
+        fe52e353-143b-5ffd-99c8-c011509eff6c:
+        - p09-f11-t001
+        58fc674d-cc35-5f4d-97b4-c9a034a15368:
+        - p09-f11-t002
+        e53fc225-ae62-5d01-a11d-291692fdb984:
+        - p09-f11-t003
+        d4814649-8962-51c0-a784-38c4b0db512d:
+        - p09-f11-t004
+        19cc9b36-3f64-56b0-8c02-a053302efd47:
+        - p09-f11-t005
+        0537634d-1871-5cd8-b0b6-6173be3c9129:
+        - p09-f11-t006
+        fa4f329e-aca9-5a6c-b01d-c3025916a9cf:
+        - p09-f11-t007
+        9ccd68da-ef08-5a1a-a120-98cedbc44eec:
+        - p09-f11-t008
+        bb0eaf07-2fa7-57cf-af91-192aaf71a9c4:
+        - p09-f11-t009
+        50662d83-5651-5e70-be70-64af75ea39df:
+        - p09-f11-t010
+        26ae1aa9-7906-5d4d-9575-4e033fb8365c:
+        - p09-f11-t011
+        38111616-549c-53a2-a944-81bb4d1ae220:
+        - p09-f11-t012
+      23cbcbf5-844c-40fb-a283-a6a06350ae24:
+        f4f032ea-ec23-561b-bd94-56a6d273c4eb:
+        - p09-f12-t001
+        dc7dd9b1-cdbb-589c-9d6c-65764d30daed:
+        - p09-f12-t002
+        256de95d-f03a-5b2f-ab76-be437c885421:
+        - p09-f12-t003
+        c056634a-7d6d-5a8a-81a1-93bd0feac974:
+        - p09-f12-t004
+        2667c31b-b18b-5b54-a660-14deaed4d69c:
+        - p09-f12-t005
+        24c7e5b8-ccc3-57bc-931e-b7465ce49c5a:
+        - p09-f12-t006
+        9590377e-619e-5532-8b21-20127dce8b7c:
+        - p09-f12-t007
+        f522a58a-48b7-5af2-ab2a-4c0f98196be4:
+        - p09-f12-t008
+        a8d0c01c-3164-50eb-b790-b1dc83db908e:
+        - p09-f12-t009
+        cb11c40c-6453-5ddd-8d05-665c8b10ba49:
+        - p09-f12-t010
+        a7bca3f8-8604-530b-b5ad-a3801aeb2e5e:
+        - p09-f12-t011
+        c16623fb-4a41-5c49-9af6-eaab768c42bb:
+        - p09-f12-t012
+        55a9e90a-e79d-56c6-b93c-5a8920222df8:
+        - p09-f12-t013
+        5540e13a-2b08-59cc-9f82-94a5da936474:
+        - p09-f12-t014
+        ef60ce60-5aaa-5e02-b944-2f1dc18b4837:
+        - p09-f12-t015
+        40536eb9-69d1-531b-886a-590a6229bd8c:
+        - p09-f12-t016
+      33933c0e-eb73-4482-a4ff-f936f7e3c5cf:
+        9af3a810-d661-5b66-a46a-a519f1a39489:
+        - p09-f13-t001
+        7012c823-fc03-5e15-ba30-f3809719d4e0:
+        - p09-f13-t002
+        b949db82-ad93-5658-93a6-d472506572e1:
+        - p09-f13-t003
+        a13275bd-81eb-5d3b-8285-bf13cda45998:
+        - p09-f13-t004
+        1756307c-78d2-5859-bceb-b1368b7aa78a:
+        - p09-f13-t005
+        1ebf6cbc-a1bc-5fdc-ad14-31bd1eccdafc:
+        - p09-f13-t006
+        a899c5f6-458d-5953-a7ee-828001df5d45:
+        - p09-f13-t007
+        933ff16c-5eb5-5c8f-886f-c12cf6664254:
+        - p09-f13-t008
+        a23110ee-9bad-5530-9452-f9f019889b75:
+        - p09-f13-t009
+        178372ba-1f9a-53cc-a01a-cf3bf91f8dd4:
+        - p09-f13-t010
+        5cf2b8c2-6a61-55c6-a5e0-1b27abbd5d27:
+        - p09-f13-t011
+        c225100e-9d15-5f4c-a732-1ae5f612540f:
+        - p09-f13-t012
+        a0f64a0c-756c-5489-a085-2874f7e3199b:
+        - p09-f13-t013
+        2a4691af-79b8-5c5e-a844-0a042c3c8e5b:
+        - p09-f13-t014
+        979c4418-543b-5292-817f-ac5ea6cf285a:
+        - p09-f13-t015
+        b2e1b1e5-ca83-508c-8add-1b0da1f54d81:
+        - p09-f13-t016
+    fullFallback:
+      checkRefs:
+      - p09-explicit-selection-required
+  securityPolicy:
+    isolation: trusted_project
+  deliveryPolicy:
+    auto_push: false
+    push_remote: origin
+    commitMode: task_and_feature
+    gitIdentity:
+      name: Gan Lu
+      email: ganluCode@163.com
+      confirmed: true
