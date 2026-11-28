@@ -16,6 +16,16 @@ describe('execution preflight observation', () => {
     expect(records[0]).not.toHaveProperty('runId');
   });
 
+  it('associates a Run only when the trusted caller already knows it', async () => {
+    const records: any[] = [], seen: unknown[] = [];
+    const preflight = observeExecutionPreflight(async (_project, _features, context) => { seen.push(context); return []; }, {
+      hostInstanceId: 'host-1', now: () => 1000, emit: event => { records.push(event); },
+    });
+    await preflight('project-1', ['feature-1'], { runId: 'run-1' });
+    expect(seen).toEqual([{ runId: 'run-1' }]);
+    expect(records[0]).toMatchObject({ runId: 'run-1', status: 'succeeded' });
+  });
+
   it('contains an asynchronous sink rejection and assigns distinct identities to actual checks', async () => {
     const records: any[] = [];
     const preflight = observeExecutionPreflight(async () => [], { hostInstanceId: 'host-1', now: () => 1000,

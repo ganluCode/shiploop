@@ -9,7 +9,7 @@ export interface ExecutionPreflightIssue {
   readonly reason: string;
 }
 
-export type ExecutionPreflight = (projectId: string, featureIds: readonly string[]) => Promise<readonly ExecutionPreflightIssue[]>;
+export type ExecutionPreflight = (projectId: string, featureIds: readonly string[], context?: { readonly runId?: string }) => Promise<readonly ExecutionPreflightIssue[]>;
 
 /** Trusted, offline-only inspection. Never executes commands, refreshes auth or probes a model. */
 export type ExecutionReadinessProbe = (input: {

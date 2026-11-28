@@ -7,7 +7,7 @@ import { projectRunObservation } from '../../application/run-observation.js';
 import { resolveProgressIdentity } from '../../application/execution-progress-identity.js';
 import { projectCommittedProgressEvent } from '../../application/execution-progress-projection.js';
 import { projectVerificationProgress, projectNotificationProgress } from '../../application/execution-progress-operation-facts.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { RunObservationInput } from '../../ports/run-observation.js';
 import { validateAttemptUsageSummary } from '../../ports/attempt-store.js';
@@ -37,7 +37,7 @@ const safe = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_.:-]{
 const NODE_LABELS: Readonly<Record<string, string>> = {
   'workspace.cleanup_evaluated': 'Workspace cleanup',
   'workspace.operation_updated': 'Workspace operation',
-  'execution.run.dispatched': 'Run queued', 'execution.run.resumed': 'Run resumed',
+  'execution.run.dispatched': 'Run queued', 'execution.run.resumed': 'Resume requested',
   'execution.run.paused': 'Pause requested', 'execution.run.cancelling': 'Cancellation requested',
   'execution.run.cancelled': 'Run cancelled', 'execution.run.ended': 'Run ended',
   'task.claimed': 'Task claimed', 'task.attempt.updated': 'Attempt updated',
@@ -81,6 +81,10 @@ export function createExecutionProgressLog(options: {
   let nextHeartbeat = 0;
   const states = new Map<string, string>();
   const observedSources = new Set<string>();
+  const hookHostId = randomUUID();
+  let hookSequence = 0;
+  const observedRunStates = new Map<string, string>();
+  const resumeRequests = new Set<string>();
   const streamId = options.streamId ?? `root_${createHash('sha256').update(resolve(options.dataRoot)).digest('hex')}`;
   const gaps = new Set<string>();
   const gapSources: Readonly<LogFields>[] = [];
@@ -318,6 +322,41 @@ export function createExecutionProgressLog(options: {
           }
           const owner = runFor(event, payload);
           if (!owner) continue;
+          const runKey = JSON.stringify([owner.run.project_id, owner.run.id]);
+          if (event.event_type === 'execution.run.resumed') {
+            resumeRequests.add(runKey);
+            if (resumeRequests.size > 2048) resumeRequests.delete(resumeRequests.values().next().value!);
+          } else if (event.event_type === 'execution.run.paused' || event.event_type === 'execution.run.cancelling'
+            || event.event_type === 'execution.run.cancelled' || event.event_type === 'execution.run.ended') resumeRequests.delete(runKey);
+          try {
+          if (event.event_type === 'work.session.updated' && payload.status === 'started' && owner.sessionId && owner.attemptId
+            && (db.prepare('PRAGMA table_info(runs)').all() as { name: string }[]).some(column => column.name === 'started_at')) {
+            // A first persisted Session start is proof of Run entry only when the
+            // Run's immutable first-start time matches this single Session.
+            const start = db.prepare(`SELECT r.started_at, r.status,
+              (SELECT count(*) FROM sessions s JOIN attempts a ON a.id=s.attempt_id AND a.project_id=s.project_id
+                WHERE a.run_id=r.id AND a.project_id=r.project_id AND s.started_at=r.started_at) AS starts
+              FROM runs r WHERE r.id=? AND r.project_id=?`).get(owner.run.id, owner.run.project_id) as
+                { started_at: number | null; status: string; starts: number } | undefined;
+            if (start?.status === 'running' && start.started_at !== null && start.started_at < event.occurred_at && resumeRequests.has(runKey)) {
+              const resumed = projectRunObservation({ schemaVersion: 1, node: 'run.resumed', status: 'running',
+                occurredAt: new Date(event.occurred_at).toISOString(),
+                source: { kind: 'host_hook', hostInstanceId: hookHostId, sequence: ++hookSequence },
+                projectId: owner.run.project_id, featureId: owner.run.feature_id, batchId: owner.run.batch_id,
+                runId: owner.run.id, taskId: owner.taskId, attemptId: owner.attemptId, sessionId: owner.sessionId, nextAction: 'wait' });
+              if (resumed.ok) emit(owner.run, event.occurred_at, 'Run resumed', 'status=running', owner.taskId, {}, resumed.event);
+              resumeRequests.delete(runKey);
+            }
+            if (start?.started_at === event.occurred_at && start.starts === 1) {
+              const entry = projectRunObservation({ schemaVersion: 1, node: 'run.started', status: 'running',
+                confirmation: 'execution_entered', occurredAt: new Date(event.occurred_at).toISOString(),
+                source: { kind: 'host_hook', hostInstanceId: hookHostId, sequence: ++hookSequence },
+                projectId: owner.run.project_id, featureId: owner.run.feature_id, batchId: owner.run.batch_id,
+                runId: owner.run.id, taskId: owner.taskId, attemptId: owner.attemptId, sessionId: owner.sessionId, nextAction: 'wait' });
+              if (entry.ok) emit(owner.run, event.occurred_at, 'Run started', 'status=running', owner.taskId, {}, entry.event);
+            }
+          }
+          } catch { gap('progress_run_entry_unavailable'); }
           if (owner.taskId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) verification(owner.run,owner.taskId,owner.attemptId);
           emit(owner.run, event.occurred_at, node!, `event=${event.sequence}`
             + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
@@ -346,6 +385,38 @@ export function createExecutionProgressLog(options: {
       notificationsRead = true;
       notifications();
       const at = now();
+      // This is a snapshot of committed Run state, not an inference from a quiet Session.
+      const pausedRuns = db.prepare(`SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE status='paused' ORDER BY project_id,id LIMIT 257`).all() as RunRow[];
+      if (pausedRuns.length > 256) gap('progress_paused_truncated');
+      const pausedKeys = new Set<string>();
+      for (const run of pausedRuns.slice(0, 256)) {
+        const key = JSON.stringify([run.project_id, run.id]), state = `${run.status}/${run.reason}`;
+        pausedKeys.add(key);
+        resumeRequests.delete(key);
+        if (observedRunStates.get(key) === state) continue;
+        observedRunStates.set(key, state);
+        const nextAction = run.reason === 'approval' ? 'review_approval'
+          : run.reason === 'user_pause' ? 'request_resume'
+          : run.reason?.includes('budget') || run.reason?.includes('exhausted') ? 'review_budget' : 'inspect_failure';
+        const observation = projectRunObservation({ schemaVersion: 1, node: 'run.paused', status: 'paused',
+          occurredAt: new Date(at).toISOString(), source: { kind: 'host_hook', hostInstanceId: hookHostId, sequence: ++hookSequence },
+          projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id, nextAction });
+        if (observation.ok) emit(run, at, 'Run paused', `reason=${safe(run.reason)}`, undefined, {}, observation.event);
+      }
+      for (const key of observedRunStates.keys()) if (!pausedKeys.has(key)) observedRunStates.delete(key);
+      // Resume can enter execution without starting a Work Session (for example,
+      // finalization). A committed running state after the admitted resume is the
+      // authority; queue admission and a quiet Session are not.
+      for (const key of resumeRequests) {
+        const [projectId, runId] = JSON.parse(key) as [string, string];
+        const run = db.prepare(`SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE project_id=? AND id=?`).get(projectId, runId) as RunRow | undefined;
+        if (run?.status !== 'running') continue;
+        const observation = projectRunObservation({ schemaVersion: 1, node: 'run.resumed', status: 'running',
+          occurredAt: new Date(at).toISOString(), source: { kind: 'host_hook', hostInstanceId: hookHostId, sequence: ++hookSequence },
+          projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id, nextAction: 'wait' });
+        if (observation.ok) emit(run, at, 'Run resumed', 'status=running', undefined, {}, observation.event);
+        resumeRequests.delete(key);
+      }
       const waitingRuns = db.prepare(`SELECT r.id,r.project_id,r.feature_id,r.batch_id,r.status,r.reason FROM runs r
         WHERE r.status IN ('queued','running','pausing','paused','cancelling') AND NOT EXISTS (
           SELECT 1 FROM attempts a WHERE a.run_id=r.id AND a.status IN ('preparing','executing','verifying'))

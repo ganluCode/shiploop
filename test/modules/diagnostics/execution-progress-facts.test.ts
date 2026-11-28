@@ -69,7 +69,9 @@ it('[case:no-inferred-success] does not infer completion from admission, session
   expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.dispatched' }, {}, context, 'root')).toBeUndefined();
   expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.resumed' }, { resumed: true }, context, 'root')).toMatchObject({ node: 'run.resume.requested', status: 'pending_reconciliation' });
   expect(projectCommittedProgressEvent(fact, { status: 'ended' }, context, 'root')).toMatchObject({ node: 'session.finished', status: 'unknown' });
-  expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.ended' }, {}, context, 'root')).toMatchObject({ node: 'run.finished', status: 'unknown' });
+  expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.ended' }, {}, context, 'root')).toMatchObject({ node: 'run.finished', status: 'unknown', nextAction: 'reconcile' });
+  expect(projectCommittedProgressEvent({ ...fact, event_type: 'task.action_required' }, {}, context, 'root')).toMatchObject({ node: 'execution.waiting_manual', status: 'waiting_manual', nextAction: 'review_approval' });
+  expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.cancelling' }, {}, context, 'root')).toMatchObject({ node: 'run.cancel.requested', status: 'pending_reconciliation', nextAction: 'wait' });
 });
 it('[case:operation-revision] uses the frozen Git event revision, never the newest operation revision for history', () => {
   const gitEvent = { ...fact, event_type: 'git.operation.settled', aggregate_type: 'git_operation', aggregate_id: 'git-old' };
@@ -114,6 +116,16 @@ it('[case:single-emission] adds node identity to one P09-1 summary and retains t
   expect(records[0]).toMatchObject({ event: 'execution.progress.session_started', eventId: observation.eventId, runId: 'old', status: 'running' });
   expect(lines[0]).toContain('Session started | event=12 runId=old');
 });
+it('[case:async-sink-isolation] contains asynchronous sink rejection without changing the caller result', async () => {
+  let failures = 0;
+  const logger = { child: () => logger, log: () => Promise.reject(new Error('closed')) };
+  const emit = createProgressEmitter({ logger: logger as any, onError: () => { failures++; } });
+  expect(() => emit({ ...context, at: 1000, node: 'Run state', detail: 'status=running', identity: 'T002' })).not.toThrow();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(failures).toBe(1);
+});
+
 it('[case:sink-isolation] a failing structured sink or text sink never blocks the other destination', () => {
   const observation = projectCommittedProgressEvent(fact, { status: 'started' }, context, 'root')!;
   const summary = { ...context, at: 1000, node: 'Session started', detail: 'event=12', identity: 'T002', observation };

@@ -38,6 +38,7 @@ export function progressStatus(value: unknown): RunObservationStatus {
 export function projectCommittedProgressEvent(event: CommittedProgressEvent, payload: Readonly<Record<string, unknown>>,
   context: RunObservationContext, streamId: string, git?: ProgressGitFact): RunObservationEvent | undefined {
   let node: RunObservationNode | undefined, status: RunObservationStatus = progressStatus(payload.status);
+  let nextAction: import('../ports/run-observation.js').RunObservationNextAction | undefined;
   let source: RunObservationSource = { kind: 'state_event', streamId, eventId: event.id, sequence: event.sequence };
   switch (event.event_type) {
     case 'task.claimed': node = 'task.claimed'; status = 'succeeded'; break;
@@ -47,12 +48,12 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
       break;
     // Existing pause/resume events include command admission. They do not prove
     // process stop or re-entry into execution, even if today's Run has advanced.
-    case 'execution.run.paused': node = 'run.pause.requested'; status = 'pending_reconciliation'; break;
-    case 'execution.run.resumed': node = 'run.resume.requested'; status = 'pending_reconciliation'; break;
-    case 'execution.run.cancelling': node = 'run.cancel.requested'; status = 'pending_reconciliation'; break;
-    case 'execution.run.cancelled': node = 'run.finished'; status = 'cancelled'; break;
-    case 'execution.run.ended': node = 'run.finished'; break;
-    case 'task.action_required': node = 'execution.waiting_manual'; status = 'waiting_manual'; break;
+    case 'execution.run.paused': node = 'run.pause.requested'; status = 'pending_reconciliation'; nextAction = 'wait'; break;
+    case 'execution.run.resumed': node = 'run.resume.requested'; status = 'pending_reconciliation'; nextAction = 'wait'; break;
+    case 'execution.run.cancelling': node = 'run.cancel.requested'; status = 'pending_reconciliation'; nextAction = 'wait'; break;
+    case 'execution.run.cancelled': node = 'run.finished'; status = 'cancelled'; nextAction = 'none'; break;
+    case 'execution.run.ended': node = 'run.finished'; nextAction = status === 'succeeded' ? 'none' : status === 'failed' ? 'inspect_failure' : 'reconcile'; break;
+    case 'task.action_required': node = 'execution.waiting_manual'; status = 'waiting_manual'; nextAction = 'review_approval'; break;
     case 'feature.finalized': node = 'feature.closeout.completed'; status = 'succeeded'; break;
     case 'feature.finalization_blocked': node = 'feature.closeout.completed'; status = 'waiting_manual'; break;
     case 'task.attempt.updated':
@@ -69,7 +70,7 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
   if (!node) return undefined;
   try {
     const result = projectRunObservation({ ...context, schemaVersion: 1, node, status,
-      occurredAt: new Date(event.occurred_at).toISOString(), source });
+      occurredAt: new Date(event.occurred_at).toISOString(), source, ...(nextAction ? { nextAction } : {}) });
     return result.ok ? result.event : undefined;
   } catch { return undefined; }
 }

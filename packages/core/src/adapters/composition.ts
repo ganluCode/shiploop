@@ -1176,7 +1176,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
         inspectResources: projectId => projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
       }), { hostInstanceId: randomUUID(), ...(nowUtcMs === undefined ? {} : { now: nowUtcMs }),
-        emit: event => { const fields = runObservationLogFields(event); if (fields) logger.log('info', 'execution.progress.execution_preflight_completed', fields); },
+        emit: event => { const fields = runObservationLogFields(event); if (fields) return logger.log('info', 'execution.progress.execution_preflight_completed', fields); },
       }) : undefined;
     const executionPreview: ExecutionPreviewPort = executionDebug.instrument('entry', createExecutionPreviewService({
       retainedIntegrationTarget: input => readRetainedIntegrationTarget(session, input),

@@ -429,7 +429,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
 
     const strategies = planning === null ? sortedTaskDigests(view!) : [];
     if (planning === null && !isFinalizationOnlyRun(run) && deps.preflight) {
-      const blockers = await deps.preflight(projectId, [run.featureId]);
+      const blockers = await deps.preflight(projectId, [run.featureId], { runId: run.id });
       if (blockers.length) return { kind: 'not_resumable', reason: 'preflight_failed', targetKind, targetId, blockers };
     }
     const permissions = planning === null ? permissionDigests(deps.permissions, projectId, view!) : [];
