@@ -22,6 +22,41 @@ it('[case:frozen-identity] does not attach an event without frozen run identity 
   } finally { log.close(); db.close(); box.cleanup(); }
 });
 
+it('[case:claim-receipt] associates the exact committed claim receipt, never the latest attempt', () => {
+  const box = createTempSandbox('p09-2-claim-');
+  const db = baseDb();
+  db.exec('CREATE TABLE task_claim_receipts (id TEXT, project_id TEXT, attempt_id TEXT, receipt TEXT)');
+  const records: StructuredLogRecord[] = [];
+  const logger = createStructuredLogger({ sink: { write: record => { records.push(record); } } });
+  const log = createExecutionProgressLog({ session: { database: db } as any, dataRoot: box.path, logger });
+  try {
+    log.tick();
+    db.prepare('INSERT INTO task_claim_receipts VALUES (?,?,?,?)').run('claim-1', 'p', 'old-attempt',
+      JSON.stringify({ eventId: 'event-claim', claimKey: 'claim-1', attempt: { id: 'old-attempt', projectId: 'p', runId: 'old', taskId: 't', featureId: 'f' }, batchId: 'batch-old' }));
+    db.prepare('INSERT INTO state_events VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(1, 'event-claim', 'p', 'task.claimed', 'task', 't', null, null, null, '{"claimed":true}', 3000);
+    log.tick();
+    expect(records.find(record => record.event === 'execution.progress.task_claimed')).toMatchObject({ runId: 'old', attemptId: 'old-attempt', taskId: 't' });
+  } finally { log.close(); db.close(); box.cleanup(); }
+});
+
+it('[case:claim-corrupt-receipt] refuses inconsistent immutable claim identities', () => {
+  const box = createTempSandbox('p09-2-claim-invalid-');
+  const db = baseDb();
+  db.exec('CREATE TABLE task_claim_receipts (id TEXT, project_id TEXT, attempt_id TEXT, receipt TEXT)');
+  const records: StructuredLogRecord[] = [];
+  const logger = createStructuredLogger({ sink: { write: record => { records.push(record); } } });
+  const log = createExecutionProgressLog({ session: { database: db } as any, dataRoot: box.path, logger });
+  try {
+    log.tick();
+    db.prepare('INSERT INTO task_claim_receipts VALUES (?,?,?,?)').run('claim-1', 'p', 'old-attempt',
+      JSON.stringify({ eventId: 'event-claim', claimKey: 'claim-1', attempt: { id: 'new-attempt', projectId: 'p', runId: 'new', taskId: 't', featureId: 'f' }, batchId: 'batch-new' }));
+    db.prepare('INSERT INTO state_events VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(1, 'event-claim', 'p', 'task.claimed', 'task', 't', null, null, null, '{}', 3000);
+    log.tick();
+    expect(records).toHaveLength(0);
+    expect(log.diagnostics().gaps).toContain('progress_identity_mismatch');
+  } finally { log.close(); db.close(); box.cleanup(); }
+});
+
 it('[case:cross-project] rejects an attempt/run mismatch instead of projecting onto another Run', () => {
   const box = createTempSandbox('p09-2-cross-project-');
   const db = baseDb();

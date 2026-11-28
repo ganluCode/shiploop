@@ -165,9 +165,31 @@ export function createExecutionProgressLog(options: {
       gap('progress_identity_unknown'); return undefined;
     }
     const value = (key: string) => typeof payload[key] === 'string' ? payload[key] as string : undefined;
+    let claimAttempt: string | undefined;
+    if (event.event_type === 'task.claimed' && tableExists('task_claim_receipts')) {
+      const rows = db.prepare(`SELECT id,attempt_id,receipt FROM task_claim_receipts WHERE project_id=?
+        AND CASE WHEN json_valid(receipt) THEN json_extract(receipt, '$.eventId') END=? LIMIT 2`)
+        .all(projectId, event.id) as { id: string; attempt_id: string; receipt: string }[];
+      if (rows.length > 1) { gap('progress_identity_mismatch'); return undefined; }
+      if (rows.length === 1) {
+        const row = rows[0]!;
+        const receipt = JSON.parse(row.receipt) as { claimKey?: string; eventId?: string; batchId?: string;
+          attempt?: { id?: string; projectId?: string; runId?: string; taskId?: string; featureId?: string } };
+        const actual = attemptById(projectId, row.attempt_id);
+        if (!actual || receipt.claimKey !== row.id || receipt.eventId !== event.id || receipt.attempt?.id !== row.attempt_id
+          || receipt.attempt.projectId !== projectId || receipt.attempt.runId !== actual.run_id
+          || receipt.attempt.taskId !== actual.task_id || receipt.attempt.featureId !== actual.feature_id
+          || event.aggregate_type !== 'task' || event.aggregate_id !== actual.task_id) {
+          gap('progress_identity_mismatch'); return undefined;
+        }
+        const owner = db.prepare('SELECT batch_id FROM runs WHERE project_id=? AND id=?').get(projectId, actual.run_id) as { batch_id: string } | undefined;
+        if (!owner || owner.batch_id !== receipt.batchId) { gap('progress_identity_mismatch'); return undefined; }
+        claimAttempt = row.attempt_id;
+      }
+    }
     const resolved = resolveProgressIdentity({ projectId,
       runIds: [event.run_id, event.aggregate_type === 'run' ? event.aggregate_id : undefined, value('runId'), git?.run_id, batch?.run_id],
-      attemptIds: [event.attempt_id, value('attemptId'), git?.attempt_id, batch?.attempt_id],
+      attemptIds: [event.attempt_id, value('attemptId'), git?.attempt_id, batch?.attempt_id, claimAttempt],
       taskIds: [event.aggregate_type === 'task' ? event.aggregate_id : undefined, value('taskId'), batch?.task_id],
       sessionIds: [event.aggregate_type === 'session' ? event.aggregate_id : undefined, value('sessionId')],
       featureIds: [event.aggregate_type === 'feature' ? event.aggregate_id : undefined, value('featureId'), git?.feature_id, batch?.feature_id],
