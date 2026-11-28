@@ -1,3 +1,4 @@
+import { sameWorkResourceWriter } from '../application/work-resource-renewal.js';
 import { createArtifactVerifier } from '../application/artifact-verify.js';
 import { gitCommitSourceDigest } from '../application/controlled-git-commit.js';
 import { readGitCommitInspection } from '../application/git-commit-evidence.js';
@@ -104,7 +105,7 @@ export function createTaskCommitRecovery(deps: Parameters<typeof createTaskPushR
     deps.session.transactWrite('TaskCommit.holdStoppedResources', () => {
       assertCurrent();
       const at = (deps.nowMs ?? Date.now)();
-      if (!isDeepStrictEqual(deps.resources.read(identity), resources)
+      if (!sameWorkResourceWriter(deps.resources.read(identity), resources)
         || !isDeepStrictEqual(deps.stopVerifier.inspect(stopToken), resources)) fail('task_commit_resources_changed');
       db.prepare(`UPDATE workspace_leases SET state='held', lease_until=MAX(lease_until, ?),
         revision=revision+1, updated_at=MAX(updated_at, ?) WHERE project_id=? AND owner_id=?

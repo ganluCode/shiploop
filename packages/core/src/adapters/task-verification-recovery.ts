@@ -1,3 +1,4 @@
+import { sameWorkResourceWriter } from '../application/work-resource-renewal.js';
 import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -110,7 +111,7 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
     const deadline = assertCurrent();
     atomic.transact('TaskVerification.holdStoppedResources', tx => {
       assertCurrent(tx);
-      if (!isDeepStrictEqual(deps.resources.read(identity), resources)
+      if (!sameWorkResourceWriter(deps.resources.read(identity), resources)
         || !isDeepStrictEqual(deps.stopVerifier.inspect(stop), resources)) fail('verification_resources_changed');
       db.prepare(`UPDATE workspace_leases SET state='held',lease_until=MAX(lease_until,?),revision=revision+1,
         updated_at=MAX(updated_at,?) WHERE project_id=? AND owner_id=? AND host_instance_id=? AND execution_version=?

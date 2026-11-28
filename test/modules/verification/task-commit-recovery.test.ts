@@ -10,7 +10,20 @@ import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
 import { createLocalOwnerPrincipal } from '../../../packages/core/src/ports/authorization.ts';
 
-const fault = vi.hoisted(() => ({ commit: true }));
+const fault = vi.hoisted(() => ({ commit: true, renew: undefined as (() => void) | undefined }));
+vi.mock('../../../packages/core/src/application/work-resource-stop.ts', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../packages/core/src/application/work-resource-stop.ts')>();
+  return { ...actual, createWorkResourceStopVerifier(...args: Parameters<typeof actual.createWorkResourceStopVerifier>) {
+    const verifier = actual.createWorkResourceStopVerifier(...args);
+    return { ...verifier, async verify(...input: Parameters<typeof verifier.verify>) {
+      const token = await verifier.verify(...input);
+      const renew = fault.renew;
+      fault.renew = undefined;
+      if (token) renew?.();
+      return token;
+    } };
+  } };
+});
 vi.mock('../../../packages/core/src/adapters/sqlite/task-commit.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../packages/core/src/adapters/sqlite/task-commit.ts')>();
   return { ...actual, createSqliteTaskCommitter(...args: Parameters<typeof actual.createSqliteTaskCommitter>) {
@@ -25,7 +38,7 @@ vi.mock('../../../packages/core/src/adapters/sqlite/task-commit.js', async impor
   } };
 });
 
-it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejected-commit'])('explicit resume completes a stopped Task commit without another coding Attempt or Runtime (%s)', async scenario => {
+it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejected-commit', 'heartbeat-renewal'])('explicit resume completes a stopped Task commit without another coding Attempt or Runtime (%s)', async scenario => {
   const restart = scenario === 'restart';
   const lostReceipt = scenario === 'lost-commit-receipt';
   const rejectedCommit = scenario === 'rejected-commit';
@@ -103,6 +116,12 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
     const command = { schemaVersion: 5, commandId: randomUUID(), issuedAt: new Date(BINDING_NOW).toISOString(),
       operation: 'execution.resume', scope: { kind: 'project', projectId: fixture.projectId }, expectedRevision: run.revision,
       payload: { runId: fixture.runId, batchId: null, recoveryOnly: true } };
+    if (scenario === 'heartbeat-renewal') fault.renew = () => {
+      db.prepare(`UPDATE workspace_leases SET revision=revision+1, updated_at=updated_at+1,
+        lease_until=lease_until+1000 WHERE project_id=?`).run(fixture.projectId);
+      db.prepare(`UPDATE attempts SET revision=revision+1, updated_at=updated_at+1,
+        lease_until=lease_until+1000 WHERE project_id=?`).run(fixture.projectId);
+    };
     let receipt = await core.commandService.submit(createLocalOwnerPrincipal(), command);
     if (scenario === 'push-after-commit') {
       expect(receipt.status).toBe('rejected');
@@ -137,5 +156,5 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
     if (rejectedCommit) expect(db.prepare('SELECT id,status FROM git_operations ORDER BY rowid').all())
       .toEqual([...recordedGit, { id: expect.any(String), status: 'succeeded' }]);
     expect(await core.commandService.submit(createLocalOwnerPrincipal(), command)).toMatchObject({ replayed: true });
-  } finally { await core.workExecution.close(); await core.close(); fixture.close(); }
+  } finally { fault.renew = undefined; await core.workExecution.close(); await core.close(); fixture.close(); }
 }, 90000);

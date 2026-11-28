@@ -1,3 +1,4 @@
+import { sameWorkResourceWriter } from './work-resource-renewal.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { controlledGitCommitLockId, controlledGitCommitParents, gitAgentIntegrationCommitResult, readGitAgentIntegrationCommitBinding } from '../ports/git-agent-integration-commit.js';
@@ -92,7 +93,7 @@ export function createGitCommitReconciliationService(deps: any): any {
     const snapshot = structuredClone(held());
     function current() {
       if (!isDeepStrictEqual(deps.readAuthorization(request), authorization)) fail('authorization_changed');
-      if (!isDeepStrictEqual(held(), snapshot)) fail('writer_identity_changed');
+      if (!('resourceSet' in snapshot ? isDeepStrictEqual(held(), snapshot) : sameWorkResourceWriter(held() as import('../ports/work-resources.js').WorkResourceSnapshot, snapshot as import('../ports/work-resources.js').WorkResourceSnapshot))) fail('writer_identity_changed');
     }
     current();
     if (repairBinding !== null) {
