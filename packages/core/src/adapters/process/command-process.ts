@@ -181,7 +181,7 @@ export async function observeCommandProcessStopped(input: unknown,
 /** 可信装配选项：平台核对与有界停止预算/探测注入（不得放宽冻结上限）。 */
 export interface CommandProcessAdapterOptions {
   /** Fixed private supervisor backend registry; never sourced from command input. */
-  readonly backend?: 'native';
+  readonly backend?: 'native' | 'execa';
   readonly platform?: string;
   /** 停止宽限（先请求正常停止后的 Host 兜底窗口；默认 10s，上限即冻结默认）。 */
   readonly stopGraceMs?: number;
@@ -212,7 +212,7 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
     }
   }
   const backend = options.backend ?? 'native';
-  if (backend !== 'native') throw new TypeError('Unknown command execution backend');
+  if (backend !== 'native' && backend !== 'execa') throw new TypeError('Unknown command execution backend');
   const stopProbe = options.stopProbe;
   if (stopProbe !== undefined && (stopProbe === null || typeof stopProbe !== 'object'
       || typeof stopProbe.readSupervisorRow !== 'function'

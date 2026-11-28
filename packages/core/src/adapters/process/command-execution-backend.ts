@@ -1,4 +1,5 @@
 /** Private adapter boundary. Backend children remain in the supervisor's process group. */
+import { execaCommandBackend } from './execa-command-backend.js';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { CommandProcessReason } from '../../ports/command-process.js';
@@ -43,5 +44,5 @@ export const nativeCommandBackend: CommandExecutionBackend = (input, complete) =
 
 /** Static registry only. No package names, module paths or project-provided factories. */
 export function resolveCommandBackend(name: unknown): CommandExecutionBackend | undefined {
-  return name === 'native' ? nativeCommandBackend : undefined;
+  return name === 'native' ? nativeCommandBackend : name === 'execa' ? execaCommandBackend : undefined;
 }

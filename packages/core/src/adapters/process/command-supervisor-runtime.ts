@@ -29,6 +29,7 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
   let outcome: CommandExecutionOutcome | undefined;
   let poll: NodeJS.Timeout | undefined;
   let escalation: NodeJS.Timeout | undefined;
+  let pendingExecaInput: Writable | undefined;
 
   function send(message: object): void {
     if (process.connected) process.send?.({ ...message, launchId }, (error) => { if (error) stop(); });
@@ -42,6 +43,7 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
       process.exitCode = 1;
       return;
     }
+    pendingExecaInput?.destroy();
     // SIGTERM handler below keeps the supervisor alive while command children stop.
     try { process.kill(-process.pid, 'SIGTERM'); } catch { /* Host independently verifies absence. */ }
     escalation = setTimeout(() => {
@@ -102,6 +104,7 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
         completed = true;
         void checkGroup();
       });
+      if (m.backend === 'execa') pendingExecaInput = child.stdin;
       child.stdout.pipe(process.stdout);
       child.stderr.pipe(process.stderr);
       process.stdin.pipe(child.stdin);
