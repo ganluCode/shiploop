@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import type { ArtifactFileStore } from '../ports/artifact-files.js';
 import type { ArtifactStore } from '../ports/artifact-store.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
@@ -217,6 +217,26 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
   const maxOutput = options.maxOutputBytes ?? BASELINE_OUTPUT_MAX_BYTES;
   if (!Number.isSafeInteger(maxOutput) || maxOutput < 1 || maxOutput > BASELINE_OUTPUT_MAX_BYTES) throw new TypeError('invalid output budget');
   const evidence: NodeEvidenceCollector = createBaselineEvidenceCollector({ artifacts: options.artifacts, files: options.files, maxOutputBytes: maxOutput, nowMs: now });
+  const pending = new Map<string, { input: unknown; signal: AbortSignal | undefined;
+    identity: NodeTaskVerificationInput['assertCurrentIdentity']; promise: Promise<NodeTaskVerificationResult> }>();
+
+  function start(input: NodeTaskVerificationInput): Promise<NodeTaskVerificationResult> {
+    const key = JSON.stringify([input.projectId, input.batchId]);
+    const { signal, assertCurrentIdentity, ...facts } = input;
+    let frozen: unknown;
+    try { frozen = structuredClone(facts); } catch { return Promise.reject(new TypeError('invalid verification request')); }
+    const current = pending.get(key);
+    if (current) {
+      if (current.signal !== signal || current.identity !== assertCurrentIdentity || !isDeepStrictEqual(current.input, frozen)) {
+        return Promise.reject(new Error('Verification batch request identity mismatch'));
+      }
+      return current.promise;
+    }
+    const captured = { ...(frozen as NodeTaskVerificationInput), signal, assertCurrentIdentity };
+    const promise = Promise.resolve().then(() => startOnce(captured)).finally(() => pending.delete(key));
+    pending.set(key, { input: frozen, signal, identity: assertCurrentIdentity, promise });
+    return promise;
+  }
 
   async function confirm(identity: CommandProcessIdentity): Promise<{ readonly launchId: string }> {
     if (options.workResources) {
@@ -234,7 +254,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
     return { launchId: identity.launchId };
   }
 
-  async function start(input: NodeTaskVerificationInput): Promise<NodeTaskVerificationResult> {
+  async function startOnce(input: NodeTaskVerificationInput): Promise<NodeTaskVerificationResult> {
     const checks = input.plan.selectedChecks;
     const batchInput = {
       batchId: input.batchId, projectId: input.projectId, featureId: input.featureId, runId: input.runId,

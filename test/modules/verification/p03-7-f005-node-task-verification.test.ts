@@ -46,6 +46,37 @@ describe('P03-7 F-005 Node Task verification', () => {
     expect(result.status).toBe('inconclusive');
     expect(starts).toBe(0);
   });
+  it('coalesces simultaneous requests for the same batch before checks are started', async () => {
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    let creates = 0, starts = 0;
+    const executor = createNodeTaskVerificationExecutor({
+      processes: { async start() { starts++; throw new Error('controlled failure'); } },
+      artifacts: {} as never, files: {} as never,
+      verification: {
+        createVerificationBatchInTransaction: () => { creates++; return { batch: { revision: 1 }, created: true }; },
+        getVerificationBatch: () => ({ revision: 1 }),
+        saveCheckResultInTransaction: () => ({ result: { id: 'result-1', status: 'error' } }),
+        finalizeVerificationBatchInTransaction: () => ({ status: 'error' }),
+      } as never,
+      atomic: { transact: (_operation: string, callback: (tx: unknown) => unknown) => callback({}) } as never,
+      resolveCwd: async () => { await barrier; return '/tmp/project'; }, resolveEnvironment: () => ({}),
+      confirmProcessIdentity: async () => {},
+    });
+    const input = { projectId: 'project-1', featureId: 'feature-1', runId: 'run-1', taskId: 'task-1', attemptId: 'attempt-1',
+      executionVersion: 1, batchId: 'batch-1', operation: 'TaskVerification.local', codeDigest: 'a'.repeat(64), policyDigest: 'b'.repeat(64),
+      environmentSummary: {}, plan: { status: 'ready' as const, selectedChecks: [{ checkKey: 'unit', scope: 'task' as const,
+        kind: 'command' as const, argv: ['node', 'check.js'], cwdRef: null, environmentRef: null, timeout: 1000, required: true, requirementRefs: [] }] }, targets: ['unit'] };
+    const first = executor.start(input);
+    const second = executor.start({ ...input });
+    expect(second).toBe(first);
+    await expect(executor.start({ ...input, codeDigest: 'c'.repeat(64) })).rejects.toThrow('Verification batch request identity mismatch');
+    release();
+    await Promise.all([first, second]);
+    expect(creates).toBe(1);
+    expect(starts).toBe(1);
+  });
+
   it('accepts only a trusted non-empty report covering the planned targets', () => {
     expect(validateNodeCheckReport(report(), ['test/unit/a.test.ts'])).toMatchObject({
       testCount: 2,
