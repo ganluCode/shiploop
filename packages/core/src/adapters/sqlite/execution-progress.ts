@@ -23,7 +23,7 @@ type RunOwner = { run: RunRow; taskId?: string; attemptId?: string; sessionId?: 
 type GitFact = { id: string; project_id: string; feature_id: string; run_id: string; attempt_id: string | null;
   revision: number; operation_type: string };
 type VerificationFact = { id: string; revision: number; feature_id: string; run_id: string; task_id: string; attempt_id: string;
-  status: string; started_at: number | null; ended_at: number | null };
+  status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number; source_rowid?: number; timed_out?: boolean };
 type NotificationFact = { result_id: string; result_sequence: number; project_id: string; delivery_id: string;
   attempt: number; outcome: string; occurred_at: number; event_id: string; event_sequence: number; event_type: string;
   aggregate_type: string; aggregate_id: string; run_id: string | null; attempt_id: string | null; execution_stage: string | null; payload: string };
@@ -79,6 +79,7 @@ export function createExecutionProgressLog(options: {
   let closed = false;
   let failed = false;
   let nextHeartbeat = 0;
+  let verificationHighWater: number | null = null;
   const states = new Map<string, string>();
   const observedSources = new Set<string>();
   const hookHostId = randomUUID();
@@ -220,20 +221,31 @@ export function createExecutionProgressLog(options: {
     return { run, ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
       ...(resolved.attemptId ? { attemptId: resolved.attemptId } : {}), ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}) };
   }
-  function verification(run: RunRow, taskId: string, attemptId?: string) {
-    if (!attemptId) return;
+  function verification(run: RunRow, taskId?: string, attemptId?: string) {
     try {
       if (!tableExists('verification_batches')) return;
-      const batches = db.prepare(`SELECT id,revision,feature_id,run_id,task_id,attempt_id,status,started_at,ended_at
-        FROM verification_batches WHERE project_id=? AND run_id=? AND task_id=? AND attempt_id=? ORDER BY id LIMIT 257`)
-        .all(run.project_id, run.id, taskId, attemptId) as VerificationFact[];
+      const columns = new Set((db.prepare('PRAGMA table_info(verification_batches)').all() as { name: string }[]).map(c => c.name));
+      const extra = `${columns.has('operation') ? 'operation' : 'NULL AS operation'},${columns.has('execution_version') ? 'execution_version' : 'NULL AS execution_version'}`;
+      const batches = db.prepare(`SELECT rowid AS source_rowid,id,revision,feature_id,run_id,task_id,attempt_id,status,started_at,ended_at,${extra}
+        FROM verification_batches WHERE project_id=? AND run_id=? AND (? IS NULL OR (task_id=? AND attempt_id=?)) ORDER BY id LIMIT 257`)
+        .all(run.project_id, run.id, attemptId ?? null, taskId ?? null, attemptId ?? null) as VerificationFact[];
       if (batches.length > 256) gap('progress_verification_truncated');
       for (const batch of batches.slice(0, 256)) {
         if (batch.feature_id !== run.feature_id) { gap('progress_identity_mismatch'); continue; }
-        const context = { projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id, taskId, attemptId };
-        for (const observation of projectVerificationProgress(batch, context, streamId)) {
+        const anchor = attemptById(run.project_id, batch.attempt_id);
+        if (!anchor || anchor.feature_id !== run.feature_id || anchor.run_id !== run.id || anchor.task_id !== batch.task_id) {
+          gap('progress_identity_mismatch'); continue;
+        }
+        let timedOut = false;
+        if (batch.status !== 'running' && tableExists('check_results')) {
+          const columns = new Set((db.prepare('PRAGMA table_info(check_results)').all() as { name: string }[]).map(c => c.name));
+          if (columns.has('timed_out')) timedOut = Boolean(db.prepare('SELECT 1 FROM check_results WHERE project_id=? AND batch_id=? AND timed_out=1 LIMIT 1').get(run.project_id, batch.id));
+        }
+        const context = { projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id, taskId: batch.task_id, attemptId: batch.attempt_id };
+        for (const observation of projectVerificationProgress({ ...batch, timed_out: timedOut }, context, streamId,
+          { historical: verificationHighWater === null || (batch.source_rowid ?? 0) <= verificationHighWater })) {
           emit(run, Date.parse(observation.occurredAt), observation.node === 'verification.started' ? 'Verification started' : 'Verification result',
-            `status=${safe(observation.status)} batch=${safe(batch.id)}`, taskId, {}, observation);
+            `status=${safe(observation.status)} batch=${safe(batch.id)}`, batch.task_id, {}, observation);
         }
       }
     } catch { unavailable('progress_verification_unavailable'); }
@@ -299,6 +311,9 @@ export function createExecutionProgressLog(options: {
         }
         try { writer.saveCursor(cursor); } catch { unavailable('progress_cursor_unavailable'); }
       }
+      if (verificationHighWater === null && tableExists('verification_batches')) {
+        verificationHighWater = (db.prepare('SELECT coalesce(max(rowid),0) value FROM verification_batches').get() as { value: number }).value;
+      }
       const highWater = (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
       if (cursor > highWater) { gap('progress_event_cursor_drift'); cursor = 0; }
       const columns = new Set((db.prepare('PRAGMA table_info(state_events)').all() as { name: string }[]).map(c => c.name));
@@ -357,7 +372,7 @@ export function createExecutionProgressLog(options: {
             }
           }
           } catch { gap('progress_run_entry_unavailable'); }
-          if (owner.taskId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) verification(owner.run,owner.taskId,owner.attemptId);
+          if (owner.taskId && owner.attemptId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) verification(owner.run,owner.taskId,owner.attemptId);
           emit(owner.run, event.occurred_at, node!, `event=${event.sequence}`
             + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
             + ['status','reason','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
@@ -422,6 +437,7 @@ export function createExecutionProgressLog(options: {
           SELECT 1 FROM attempts a WHERE a.run_id=r.id AND a.status IN ('preparing','executing','verifying'))
         ORDER BY r.created_at,r.id LIMIT 256`).all() as RunRow[];
       for (const run of waitingRuns) {
+        verification(run);
         const key = `run:${run.id}`, state = `${run.status}/${run.reason}`;
         if (states.get(key) !== state || (run.status !== 'paused' && at >= nextHeartbeat)) {
           emit(run,at,states.get(key) === state ? 'heartbeat' : 'Run state',

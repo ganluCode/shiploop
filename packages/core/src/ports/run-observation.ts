@@ -80,6 +80,9 @@ export interface RunObservationInput extends RunObservationContext {
   readonly stopConfirmed?: boolean;
   readonly executionVersion?: number;
   readonly eventId?: string;
+  /** Verification subject; a Feature batch can carry an Attempt only as its provenance anchor. */
+  readonly verificationScope?: 'task' | 'feature' | 'unknown';
+  readonly observationOrigin?: 'live' | 'recovered';
 }
 export interface RunObservationEvent extends RunObservationContext {
   readonly schemaVersion: typeof RUN_OBSERVATION_SCHEMA_VERSION;
@@ -96,6 +99,8 @@ export interface RunObservationEvent extends RunObservationContext {
   readonly recordingComplete?: boolean;
   readonly stopConfirmed?: boolean;
   readonly executionVersion?: number;
+  readonly verificationScope?: 'task' | 'feature' | 'unknown';
+  readonly observationOrigin?: 'live' | 'recovered';
 }
 export type RunObservationProjection = { readonly ok: true; readonly event: RunObservationEvent }
   | { readonly ok: false; readonly code: 'invalid_run_observation' | 'unsupported_run_observation_version' };

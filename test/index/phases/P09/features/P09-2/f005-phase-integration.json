@@ -1,0 +1,9 @@
+{
+  "schema_version": 2,
+  "task_id": "F-005",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/verification/p03-7-f005-node-task-verification.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/verification/p03-7-f002-verification-store.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/verification/task-verification-recovery.test.ts", "all": true, "level": "integration" }
+  ] }]
+}

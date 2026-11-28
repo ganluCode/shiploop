@@ -9,7 +9,7 @@ const contextKeys = [
   'projectId', 'phaseId', 'batchId', 'runId', 'featureId', 'taskId', 'attemptId', 'sessionId',
   'operationId', 'commandId', 'featureCode', 'taskCode', 'provider', 'model', 'stage', 'status',
   'errorCode', 'phase', 'hostInstanceId', 'sourceRevision', 'executionVersion', 'spanId', 'parentSpanId', 'invocationId', 'requestId', 'eventId',
-  'runtimeStatus',
+  'runtimeStatus', 'verificationScope', 'observationOrigin',
 ] as const;
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length <= 256
   && /^[A-Za-z0-9_][A-Za-z0-9_.:/+-]*$/.test(v) && !v.includes('://') && !v.includes('..')

@@ -8,7 +8,7 @@ import type { LogFields } from '../ports/structured-log.js';
 const contextKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId',
   'batchId', 'errorCode', 'durationMs', 'executionVersion'] as const;
 const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation',
-  'runtimeStatus', 'recordingComplete', 'stopConfirmed'] as const;
+  'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'verificationScope', 'observationOrigin'] as const;
 
 /** Read only allowlisted own data attributes; never run accessors, toJSON or payload traversal. */
 function data(input: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -70,6 +70,8 @@ function requireSemantics(node: RunObservationNode, raw: Record<string, unknown>
   }
   if (raw.recordingComplete !== undefined && typeof raw.recordingComplete !== 'boolean') throw new Error('invalid_run_observation');
   if (raw.stopConfirmed !== undefined && typeof raw.stopConfirmed !== 'boolean') throw new Error('invalid_run_observation');
+  if (raw.verificationScope !== undefined && (!node.startsWith('verification.') || !['task', 'feature', 'unknown'].includes(String(raw.verificationScope)))) throw new Error('invalid_run_observation');
+  if (raw.observationOrigin !== undefined && (!node.startsWith('verification.') || !['live', 'recovered'].includes(String(raw.observationOrigin)))) throw new Error('invalid_run_observation');
 }
 
 /** Pure, bounded safety boundary. It neither reads facts nor writes/logs/authorizes anything. */
@@ -106,6 +108,8 @@ export function projectRunObservation(input: unknown): RunObservationProjection 
       ...(raw.runtimeStatus !== undefined ? { runtimeStatus: raw.runtimeStatus as RunObservationRuntimeStatus } : {}),
       ...(raw.recordingComplete !== undefined ? { recordingComplete: raw.recordingComplete as boolean } : {}),
       ...(raw.stopConfirmed !== undefined ? { stopConfirmed: raw.stopConfirmed as boolean } : {}),
+      ...(raw.verificationScope !== undefined ? { verificationScope: raw.verificationScope as RunObservationEvent['verificationScope'] } : {}),
+      ...(raw.observationOrigin !== undefined ? { observationOrigin: raw.observationOrigin as RunObservationEvent['observationOrigin'] } : {}),
     }) });
   } catch { return Object.freeze({ ok: false, code: 'invalid_run_observation' }); }
 }
@@ -136,6 +140,8 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
     stage: event.stage, status: event.status, sequence: source.sequence,
     ...(source.kind === 'host_hook' ? { hostInstanceId: source.hostInstanceId } : {}),
     ...('operationId' in source ? { operationId: source.operationId } : {}),
+    ...(event.verificationScope ? { verificationScope: event.verificationScope } : {}),
+    ...(event.observationOrigin ? { observationOrigin: event.observationOrigin } : {}),
     ...(event.nextAction ? { facts: { result: { status: event.nextAction,
       ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
       ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),

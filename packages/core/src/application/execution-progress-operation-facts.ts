@@ -4,22 +4,30 @@ import type { RunObservationContext, RunObservationEvent } from '../ports/run-ob
 
 export interface ProgressVerificationFact {
   id: string; revision: number; status: string; started_at: number | null; ended_at: number | null;
+  operation?: string; execution_version?: number; timed_out?: boolean;
 }
 export interface ProgressNotificationFact {
   delivery_id: string; attempt: number; outcome: string; occurred_at: number; receipt: string | null;
 }
 /** started_at is immutable and belongs to initial revision 1; the terminal revision is durable. */
-export function projectVerificationProgress(fact: ProgressVerificationFact, context: RunObservationContext, streamId: string): readonly RunObservationEvent[] {
+export function projectVerificationProgress(fact: ProgressVerificationFact, context: RunObservationContext, streamId: string,
+  options: { historical?: boolean } = {}): readonly RunObservationEvent[] {
   const events: RunObservationEvent[] = [];
+  const verificationScope = fact.operation === 'FeatureVerification.full' ? 'feature' as const
+    : fact.operation === 'TaskVerification.local' || fact.operation === 'FinalizationVerification.task' || fact.operation === 'TaskPush.revalidate' ? 'task' as const : 'unknown' as const;
+  const origin = options.historical ? 'recovered' as const : 'live' as const;
+  const details = { verificationScope, observationOrigin: origin,
+    ...(Number.isSafeInteger(fact.execution_version) && fact.execution_version! > 0 ? { executionVersion: fact.execution_version } : {}) };
   try {
-    if (fact.started_at !== null) {
-      const started = projectRunObservation({ ...context, schemaVersion: 1, node: 'verification.started', status: 'running',
+    if (!options.historical && fact.started_at !== null) {
+      const started = projectRunObservation({ ...context, ...details, schemaVersion: 1, node: 'verification.started', status: 'running',
         occurredAt: new Date(fact.started_at).toISOString(), source: { kind: 'verification_batch', streamId, operationId: fact.id, sequence: 1 } });
       if (started.ok) events.push(started.event);
     }
     if (fact.status !== 'running' && fact.ended_at !== null && Number.isSafeInteger(fact.revision) && fact.revision >= 2) {
-      const finished = projectRunObservation({ ...context, schemaVersion: 1, node: 'verification.finished', status: progressStatus(fact.status),
+      const finished = projectRunObservation({ ...context, ...details, schemaVersion: 1, node: 'verification.finished', status: progressStatus(fact.status),
         occurredAt: new Date(fact.ended_at).toISOString(), source: { kind: 'verification_batch', streamId, operationId: fact.id, sequence: fact.revision },
+        ...(fact.status !== 'passed' && fact.timed_out ? { errorCode: 'verification_timeout', nextAction: 'inspect_failure' } : {}),
         ...(fact.started_at !== null && fact.ended_at >= fact.started_at ? { durationMs: fact.ended_at - fact.started_at } : {}),
       });
       if (finished.ok) events.push(finished.event);
