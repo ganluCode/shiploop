@@ -122,8 +122,9 @@ export function createGitCommitDriver(options: {
       async branchHead(branch) {
         const ref = `refs/heads/${branch.replace(/^refs\/heads\//, '')}`;
         await run(['check-ref-format', ref]);
-        const result = await run(['rev-parse', '--verify', `${ref}^{commit}`], undefined, undefined, true);
-        if (result.exitCode !== 0) return null;
+        const result = await run(['rev-parse', '--quiet', '--verify', `${ref}^{commit}`], undefined, undefined, true);
+        if (result.reason !== null || ![0, 1].includes(result.exitCode ?? -1)) invalid();
+        if (result.exitCode === 1) { if (result.output.length) invalid(); return null; }
         const head = decode(result.output).trim();
         if (!oid(head)) invalid();
         return head;
@@ -151,13 +152,17 @@ export function createGitCommitDriver(options: {
         const value = await output(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', 'HEAD', '--']);
         if (!value) return [];
         if (!value.endsWith('\0')) invalid();
-        return value.slice(0, -1).split('\0');
+        const paths = value.slice(0, -1).split('\0');
+        if (paths.some(path => !path)) invalid();
+        return paths;
       },
       async unstagedPaths() {
         const tracked = await output(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--no-renames', '-z', '--']);
         const untracked = await output(['ls-files', '--others', '--exclude-standard', '-z']);
         if ((tracked && !tracked.endsWith('\0')) || (untracked && !untracked.endsWith('\0'))) invalid();
-        return [...(tracked ? tracked.slice(0, -1).split('\0') : []), ...(untracked ? untracked.slice(0, -1).split('\0') : [])];
+        const paths = [...(tracked ? tracked.slice(0, -1).split('\0') : []), ...(untracked ? untracked.slice(0, -1).split('\0') : [])];
+        if (paths.some(path => !path)) invalid();
+        return paths;
       },
       async stage(paths) {
         // Existing process protocol caps argv at 256 entries; retain one claim across batches.
@@ -230,7 +235,7 @@ export function createGitCommitDriver(options: {
       async mergeHeads() {
         const result = await run(['rev-parse', '--quiet', '--verify', 'MERGE_HEAD'], undefined, undefined, true);
         if (result.reason !== null || ![0, 1].includes(result.exitCode ?? -1)) invalid();
-        if (result.exitCode === 1) return [];
+        if (result.exitCode === 1) { if (result.output.length) invalid(); return []; }
         const head = decode(result.output).trim();
         if (!oid(head)) invalid();
         return [head];
@@ -238,7 +243,7 @@ export function createGitCommitDriver(options: {
       async facts(commit?: string): Promise<GitCommitFacts> {
         if (commit !== undefined && !oid(commit)) invalid();
         const head = (await output(['rev-parse', '--verify', `${commit ?? 'HEAD'}^{commit}`])).trim();
-        if (!oid(head)) invalid();
+        if (!oid(head) || (commit !== undefined && head !== commit)) invalid();
         const raw = await output(['cat-file', 'commit', head]);
         const split = raw.indexOf('\n\n');
         if (split < 0) invalid();
@@ -256,20 +261,25 @@ export function createGitCommitDriver(options: {
       async isAncestor(ancestor, descendant) {
         if (!oid(ancestor) || !oid(descendant)) invalid();
         const result = await run(['merge-base', '--is-ancestor', ancestor, descendant], undefined, undefined, true);
-        if (result.reason !== null || (result.exitCode !== 0 && result.exitCode !== 1)) invalid();
+        if (result.reason !== null || (result.exitCode !== 0 && result.exitCode !== 1) || result.output.length) invalid();
         return result.exitCode === 0;
       },
       async mergeBase(left, right) {
         if (!oid(left) || !oid(right)) invalid();
         const result = await run(['merge-base', left, right], undefined, undefined, true);
         if (result.reason !== null || (result.exitCode !== 0 && result.exitCode !== 1)) invalid();
-        if (result.exitCode === 1) return null;
+        if (result.exitCode === 1) { if (result.output.length) invalid(); return null; }
         const value = decode(result.output).trim();
         if (!oid(value)) invalid();
         return value;
       },
       async unmergedPaths() {
-        return (await output(['diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+        const value = await output(['diff', '--name-only', '--diff-filter=U', '-z']);
+        if (!value) return [];
+        if (!value.endsWith('\0')) invalid();
+        const paths = value.slice(0, -1).split('\0');
+        if (paths.some(path => !path)) invalid();
+        return paths;
       },
       async commit(message, identity) {
         const result = await run(['commit', '--no-gpg-sign', '--cleanup=verbatim', '--file=-'], Buffer.from(message), identity, true);
