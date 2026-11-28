@@ -107,6 +107,7 @@ export * from './application/runtime-request-retry.js';
 export * from './ports/runtime-retry.js';
 export * from './ports/runtime-registry.js';
 export * from './application/runtime-execution.js';
+export type { HarnessScopeOptions, HarnessExecutionScope, HarnessSession } from './application/harness-execution.js';
 export * from './application/git-agent-runtime-supervision.js';
 export * from './application/git-agent-repair-recovery.js';
 export * from './application/git-agent-repair-attempt-runner.js';

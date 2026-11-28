@@ -24,6 +24,8 @@
  * - 本服务不做预算预占、不写业务库、不决定 Task 验收、不实现超时看门狗
  *   （超时政策是请求字段，执行与停止路径属 F-010）。
  */
+import { createHarnessExecutionScope } from './harness-execution.js';
+import type { HarnessExecutionScope, HarnessScopeOptions } from './harness-execution.js';
 import { validateRuntimeRecoveryRecording } from '../ports/runtime-recovery-recording.js';
 import { debugSpan } from './execution-debug.js';
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
@@ -78,6 +80,10 @@ export interface RuntimeExecutionService {
   start(request: unknown): Promise<RuntimeSession>;
 }
 
+export interface HarnessRuntimeExecutionService extends RuntimeExecutionService {
+  createHarnessScope(options: HarnessScopeOptions): HarnessExecutionScope;
+}
+
 export interface RuntimeExecutionServiceDeps {
   readonly configuration: RuntimeCapabilityCatalog;
   readonly registry: RuntimeRegistry;
@@ -97,7 +103,7 @@ function assertHandleShape(value: unknown): RuntimeHandle {
   return raw as RuntimeHandle;
 }
 
-export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps): RuntimeExecutionService {
+export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps): HarnessRuntimeExecutionService {
   function prepare(value: unknown) {
     const request: RuntimeExecutionRequest = validateRuntimeExecutionRequest(value);
     const strategyContext = { operation: 'RuntimeExecution.start' };
@@ -134,6 +140,9 @@ export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps)
     return entry;
   }
   return {
+    createHarnessScope(options) {
+      return createHarnessExecutionScope(options, value => prepare(value).descriptor, wrapRuntimeSession);
+    },
     prepare(value) { return prepare(value).descriptor; },
     async start(value: unknown): Promise<RuntimeSession> {
       const request = validateRuntimeExecutionRequest(value);
@@ -146,119 +155,124 @@ export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps)
         throw new RuntimeError('process', 'adapter_start_failed', { cause: error });
       }
 
-      const state = { eventsEnded: false, resultSettled: false, cancelAccepted: false, stopConfirmed: null as boolean | null };
-      const diagnostics: string[] = [];
-      const recordDiagnostic = (entryText: string): void => {
-        if (diagnostics.length < RUNTIME_SESSION_DIAGNOSTICS_MAX_COUNT) {
-          diagnostics.push(entryText.slice(0, 200));
-        } else if (diagnostics.length === RUNTIME_SESSION_DIAGNOSTICS_MAX_COUNT) {
-          diagnostics.push('diagnostics_overflow');
-        }
-      };
+      return wrapRuntimeSession(request, handle);
+    },
+  };
+}
 
-      const recoveryRecording = handle.recoveryRecording?.then(value => value === null ? null : validateRuntimeRecoveryRecording(value));
-      void recoveryRecording?.catch(() => undefined);
-      const result = new Promise<RuntimeExecutionResult>((resolve, reject) => {
-        Promise.resolve(handle.result).then((raw) => {
-          let validated: RuntimeExecutionResult;
-          try {
-            validated = validateRuntimeExecutionResult(raw);
-          } catch (error) {
-            reject(isRuntimeError(error) ? error : new RuntimeError('protocol', 'invalid_result', { cause: error }));
-            return;
-          }
-          state.resultSettled = true;
-          resolve(validated);
-        }, (error: unknown) => {
-          reject(isRuntimeError(error) ? error : new RuntimeError('process', 'adapter_result_failed', { cause: error }));
-        });
-      });
-      // 结果拒绝必须由消费方观察；未观察时静默保留在句柄上（不触发 unhandled）。
-      result.catch(() => undefined);
-      debugSpan('runtime.result', () => result, { ...request.identity, invocationId: request.invocationId,
-        provider: request.strategy.provider, model: request.strategy.model });
+/** Shared v1/v2 output boundary; creating a wrapper emits no execution evidence. */
+function wrapRuntimeSession(request: RuntimeExecutionRequest, handle: RuntimeHandle): RuntimeSession {
+  const state = { eventsEnded: false, resultSettled: false, cancelAccepted: false, stopConfirmed: null as boolean | null };
+  const diagnostics: string[] = [];
+  const recordDiagnostic = (entryText: string): void => {
+    if (diagnostics.length < RUNTIME_SESSION_DIAGNOSTICS_MAX_COUNT) {
+      diagnostics.push(entryText.slice(0, 200));
+    } else if (diagnostics.length === RUNTIME_SESSION_DIAGNOSTICS_MAX_COUNT) {
+      diagnostics.push('diagnostics_overflow');
+    }
+  };
 
-      const stopped = new Promise<RuntimeStopEvidence>((resolve, reject) => {
-        Promise.resolve(handle.stopped).then((raw) => {
-          let evidence: RuntimeStopEvidence;
-          try {
-            evidence = validateRuntimeStopEvidence(raw);
-          } catch (error) {
-            reject(isRuntimeError(error) ? error : new RuntimeError('protocol', 'invalid_stop_evidence', { cause: error }));
-            return;
-          }
-          state.stopConfirmed = evidence.confirmed;
-          resolve(evidence);
-        }, (error: unknown) => {
-          reject(isRuntimeError(error) ? error : new RuntimeError('process', 'adapter_stopped_failed', { cause: error }));
-        });
-      });
-      stopped.catch(() => undefined);
-
-      let consumed = false;
-      const events: AsyncIterable<RuntimeEvent> = {
-        [Symbol.asyncIterator]() {
-          if (consumed) throw new RuntimeError('protocol', 'events_already_consumed');
-          consumed = true;
-          return iterator();
-        },
-      };
-      async function* iterator(): AsyncGenerator<RuntimeEvent> {
-        let count = 0;
-        let lastSequence = 0;
-        try {
-          for await (const raw of handle.events) {
-            count += 1;
-            if (count > request.limits.maxEvents) {
-              throw new RuntimeError('protocol', 'event_limit_exceeded');
-            }
-            const classified = classifyRuntimeEvent(raw);
-            if (classified.outcome === 'unknown') {
-              recordDiagnostic(`unknown_event:${classified.observedKind}`);
-              continue;
-            }
-            if (classified.outcome === 'invalid') {
-              throw new RuntimeError('protocol', classified.reason);
-            }
-            const event = classified.event;
-            if (event.sequence <= lastSequence) {
-              throw new RuntimeError('protocol', 'sequence_not_monotonic');
-            }
-            lastSequence = event.sequence;
-            yield event;
-          }
-          state.eventsEnded = true;
-        } catch (error) {
-          if (isRuntimeError(error)) throw error;
-          throw new RuntimeError('process', 'adapter_events_failed', { cause: error });
-        }
+  const recoveryRecording = handle.recoveryRecording?.then(value => value === null ? null : validateRuntimeRecoveryRecording(value));
+  void recoveryRecording?.catch(() => undefined);
+  const result = new Promise<RuntimeExecutionResult>((resolve, reject) => {
+    Promise.resolve(handle.result).then((raw) => {
+      let validated: RuntimeExecutionResult;
+      try {
+        validated = validateRuntimeExecutionResult(raw);
+      } catch (error) {
+        reject(isRuntimeError(error) ? error : new RuntimeError('protocol', 'invalid_result', { cause: error }));
+        return;
       }
+      state.resultSettled = true;
+      resolve(validated);
+    }, (error: unknown) => {
+      reject(isRuntimeError(error) ? error : new RuntimeError('process', 'adapter_result_failed', { cause: error }));
+    });
+  });
+  // 结果拒绝必须由消费方观察；未观察时静默保留在句柄上（不触发 unhandled）。
+  result.catch(() => undefined);
+  debugSpan('runtime.result', () => result, { ...request.identity, invocationId: request.invocationId,
+    provider: request.strategy.provider, model: request.strategy.model });
 
-      return {
-        invocationId: request.invocationId,
-        recoveryRecording,
-        events,
-        result,
-        stopped,
-        query(): RuntimeSessionStatus {
-          return { invocationId: request.invocationId, ...state };
-        },
-        async cancel(): Promise<RuntimeCancelReceipt> {
-          let raw: unknown;
-          try {
-            raw = await handle.cancel();
-          } catch (error) {
-            if (isRuntimeError(error)) throw error;
-            throw new RuntimeError('process', 'cancel_failed', { cause: error });
-          }
-          const receipt = validateRuntimeCancelReceipt(raw);
-          if (receipt.accepted) state.cancelAccepted = true;
-          return receipt;
-        },
-        diagnostics(): readonly string[] {
-          return [...diagnostics];
-        },
-      };
+  const stopped = new Promise<RuntimeStopEvidence>((resolve, reject) => {
+    Promise.resolve(handle.stopped).then((raw) => {
+      let evidence: RuntimeStopEvidence;
+      try {
+        evidence = validateRuntimeStopEvidence(raw);
+      } catch (error) {
+        reject(isRuntimeError(error) ? error : new RuntimeError('protocol', 'invalid_stop_evidence', { cause: error }));
+        return;
+      }
+      state.stopConfirmed = evidence.confirmed;
+      resolve(evidence);
+    }, (error: unknown) => {
+      reject(isRuntimeError(error) ? error : new RuntimeError('process', 'adapter_stopped_failed', { cause: error }));
+    });
+  });
+  stopped.catch(() => undefined);
+
+  let consumed = false;
+  const events: AsyncIterable<RuntimeEvent> = {
+    [Symbol.asyncIterator]() {
+      if (consumed) throw new RuntimeError('protocol', 'events_already_consumed');
+      consumed = true;
+      return iterator();
+    },
+  };
+  async function* iterator(): AsyncGenerator<RuntimeEvent> {
+    let count = 0;
+    let lastSequence = 0;
+    try {
+      for await (const raw of handle.events) {
+        count += 1;
+        if (count > request.limits.maxEvents) {
+          throw new RuntimeError('protocol', 'event_limit_exceeded');
+        }
+        const classified = classifyRuntimeEvent(raw);
+        if (classified.outcome === 'unknown') {
+          recordDiagnostic(`unknown_event:${classified.observedKind}`);
+          continue;
+        }
+        if (classified.outcome === 'invalid') {
+          throw new RuntimeError('protocol', classified.reason);
+        }
+        const event = classified.event;
+        if (event.sequence <= lastSequence) {
+          throw new RuntimeError('protocol', 'sequence_not_monotonic');
+        }
+        lastSequence = event.sequence;
+        yield event;
+      }
+      state.eventsEnded = true;
+    } catch (error) {
+      if (isRuntimeError(error)) throw error;
+      throw new RuntimeError('process', 'adapter_events_failed', { cause: error });
+    }
+  }
+
+  return {
+    invocationId: request.invocationId,
+    recoveryRecording,
+    events,
+    result,
+    stopped,
+    query(): RuntimeSessionStatus {
+      return { invocationId: request.invocationId, ...state };
+    },
+    async cancel(): Promise<RuntimeCancelReceipt> {
+      let raw: unknown;
+      try {
+        raw = await handle.cancel();
+      } catch (error) {
+        if (isRuntimeError(error)) throw error;
+        throw new RuntimeError('process', 'cancel_failed', { cause: error });
+      }
+      const receipt = validateRuntimeCancelReceipt(raw);
+      if (receipt.accepted) state.cancelAccepted = true;
+      return receipt;
+    },
+    diagnostics(): readonly string[] {
+      return [...diagnostics];
     },
   };
 }
