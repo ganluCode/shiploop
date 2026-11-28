@@ -20,7 +20,7 @@ it('hot toggles and reads through authenticated HostClient and CLI without start
   const stdout: string[] = [], stderr: string[] = [], io = { stdout: (s: string) => stdout.push(s), stderr: (s: string) => stderr.push(s) };
   try {
     host = (await runHostStartEntry(['node','start.js','--data-root',root], io)).host;
-    expect(host).toBeDefined();
+    expect(host, `Host start failed: ${stderr.join(' ')}`).toBeDefined();
     const client = await connectToHost({ canonicalRoot: root });
     try {
       expect((await client.debugStatus()).enabled).toBe(false);

@@ -6,4 +6,4 @@
 
 摘要标注 `diagnostic_interpretation` 和状态来源；Run 持久状态是权威，未识别或尚未实际执行的状态为 unknown。每个 Task 展示当前业务快照状态、依赖、该 Run 最新 Attempt 及可比较来源的成功/活动节点；不同来源并列，不以最后一条日志决定整个 DAG 的终态。Task 是当前 Feature 范围快照，可能包含该 Run 未执行的 Task；读取由多个 SELECT 组成，并非原子快照，均在 gaps 明示。状态与节点冲突、终态缺失和超过有界摘要容量均显示缺口。`nextActions` 只是受控提示，不授予操作权限。超过 512 个节点时保留分页读取，但不计算可能误导的节点摘要。
 
-本任务局部验证使用替身快照、HostClient 和 CLI，以及临时受控日志；真实 Host 认证、进程、SQLite 只读和日志落盘属于 Phase 验证，不因本任务局部测试通过而视为通过。较广回归由任务索引交独立 Verifier。
+本任务局部验证使用替身快照、HostClient 和 CLI，以及临时受控日志；真实 Host 认证、进程、SQLite 只读和日志落盘属于 Phase 验证，不因本任务局部测试通过而视为通过。较广回归由任务索引交独立 Verifier。索引中的 `test/modules/host/execution-debug.test.ts` 启动真实临时 Host，需先在当前 macOS 工作树使用固定 Node 执行 `node scripts/build-host-lock.ts`，生成本地忽略的 `packages/host/dist/native/writer-lock.node`；该前置产物不会随 Git 提交，缺失时不得将测试标为通过。
