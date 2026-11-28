@@ -180,6 +180,8 @@ export async function observeCommandProcessStopped(input: unknown,
 
 /** 可信装配选项：平台核对与有界停止预算/探测注入（不得放宽冻结上限）。 */
 export interface CommandProcessAdapterOptions {
+  /** Fixed private supervisor backend registry; never sourced from command input. */
+  readonly backend?: 'native';
   readonly platform?: string;
   /** 停止宽限（先请求正常停止后的 Host 兜底窗口；默认 10s，上限即冻结默认）。 */
   readonly stopGraceMs?: number;
@@ -209,6 +211,8 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
       throw new TypeError(`createCommandProcessAdapter: ${name} 必须是 ${bounds[0]}..${bounds[1]} 的整数（冻结停止预算上限）`);
     }
   }
+  const backend = options.backend ?? 'native';
+  if (backend !== 'native') throw new TypeError('Unknown command execution backend');
   const stopProbe = options.stopProbe;
   if (stopProbe !== undefined && (stopProbe === null || typeof stopProbe !== 'object'
       || typeof stopProbe.readSupervisorRow !== 'function'
@@ -438,7 +442,7 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
         // No command input crosses into the supervisor until the durable Core acknowledgement.
         released = true;
         runtimeTimer = setTimeout(() => stop('timed_out'), request.timeoutMs);
-        child.send({ type: 'release', launchId, argv: request.argv, cwd: request.cwd, environment: request.environment },
+        child.send({ type: 'release', launchId, backend, argv: request.argv, cwd: request.cwd, environment: request.environment },
           (error) => { if (error) stop('supervisor_lost'); });
         child.stdin!.end(request.stdin);
       } catch (error) {
