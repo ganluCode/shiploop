@@ -19,6 +19,8 @@ export function createFeatureCloseoutCoordinator(options: {
   consumers: FeatureCloseoutConsumers;
   owner: string;
   maxRepairs?: number;
+  /** Best-effort observer receives only the durable result; it cannot change the outcome. */
+  onResult?: (record: FeatureCloseoutRecord) => void | Promise<void>;
 }) {
   const maxRepairs = options.maxRepairs ?? 0;
   if (!Number.isInteger(maxRepairs) || maxRepairs < 0 || maxRepairs > 3) throw new TypeError('invalid_closeout_repair_limit');
@@ -81,7 +83,12 @@ export function createFeatureCloseoutCoordinator(options: {
         if (active.digest !== key.inputDigest) return Promise.reject(new Error('closeout_identity_changed'));
         return active.promise;
       }
-      const promise = execute(key).finally(() => { if (pending.get(id)?.promise === promise) pending.delete(id); });
+      const promise = execute(key).then(record => {
+        if (['completed', 'failed', 'blocked', 'reconcile_required'].includes(record.stage)) {
+          try { void Promise.resolve(options.onResult?.(Object.freeze({ ...record }))).catch(() => {}); } catch { /* Auxiliary observation. */ }
+        }
+        return record;
+      }).finally(() => { if (pending.get(id)?.promise === promise) pending.delete(id); });
       pending.set(id, { digest: key.inputDigest, promise });
       return promise;
     },
