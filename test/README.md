@@ -187,6 +187,14 @@ Harness 的 `verifications/<task>/test-selection.json` 只引用仓库内索引�
 只维护一份范围。改动测试行为时审阅关联索引；不因为了变绿而漏选必需场景、移除失败断言。
 先读取当前 Task 分配，再按本规范新增/修改模块测试，并登记索引。不编辑 Harness 权威任务状态。
 
+## P09-2 Run 链路场景
+
+F-010 的 Task 局部契约与场景断言登记于 `index/phases/P09/features/P09-2/tasks/F-010.json`。
+六组真实临时 Git/SQLite/Host/CLI 场景独立登记于
+`index/phases/P09/features/P09-2/f010-phase-integration.json`，每组含 debug 关闭/开启两种变体，
+由 Phase 必需验证执行；本次资产交付时均为 `not_run`。
+执行前置、场景与证据重核规则见 [F-010 场景交接](../docs/phases/p09/p09-2-f010-run-phase-scenarios.md)。
+
 ## 分层执行
 
 - Task：当前索引列出的用例；精确选择与结果核对由项目配置的测试适配器执行。

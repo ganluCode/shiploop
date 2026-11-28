@@ -14,8 +14,12 @@ import type { DebugScope } from '../../../packages/core/src/ports/execution-debu
 import { createOverlapBarrier } from './overlap-barrier.ts';
 import { projectionFault } from './projection-fault.ts';
 import { fixtureLimits, sentinels, validateFixtureConfig, type LoggingFault } from './scenario-config.ts';
+import { validateRunScenario } from '../p09-2/run-scenario-config.ts';
+import type { RunScenarioId } from '../p09-2/scenario-evidence.ts';
 
-const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string };
+const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string; runScenario?: RunScenarioId };
+const runScenario = config.runScenario ? validateRunScenario(config.runScenario) : undefined;
+const deliveries: { deliveryId: string; attempt: number }[] = [];
 validateFixtureConfig(config);
 if (config.node !== process.version) throw new Error('fixture_node_identity_mismatch');
 const send = (value: object) => { if (process.connected) process.send?.(value); };
@@ -78,18 +82,30 @@ async function fileFault(scope: DebugScope, rotation: boolean) {
 host = await startHost({ dataRoot: config.dataRoot, env: process.env,
   capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers }]),
   workRecordingMode: 'required',
+  ...(runScenario ? { executionReadiness: async ({ sourceRoot }) => {
+    // A real missing local prerequisite rejects preview before any Run exists.
+    return runScenario.id === 'preflight-rejected' && !existsSync(join(sourceRoot, 'required-ready.marker'))
+      ? [{ stage: 'runtime', reason: 'runtime_prerequisite_missing' }] : [];
+  } } : {}),
+  ...(runScenario ? { notificationChannels: [{ channelId: 'local-results', async send(input) {
+    if (input.signal.aborted) throw new Error('cancelled');
+    const receipt = { deliveryId: input.deliveryId, attempt: input.attempt };
+    deliveries.push(receipt); return receipt;
+  }, async cancel() { return true; } }] } : {}),
   workRuntimeFactory(context) {
-    const factory = createFakeWorkRuntimeFactory({ providers, commandProcess: createCommandProcessAdapter(),
+    const makeFactory = (taskId?: string) => createFakeWorkRuntimeFactory({ providers, commandProcess: createCommandProcessAdapter(),
       toolCommands: { probe: { argv: [process.execPath, '-e', 'process.exitCode=0'], timeoutMs: 5000 } },
       script: { schemaVersion: 1, steps: [
         { op: 'read_input', purpose: 'requirements' },
         { op: 'write_file', path: 'result.txt', content: sentinels.code + '\n' },
+        ...(runScenario && !runScenario.noChange && taskId ? [{ op: 'write_file', path: `${taskId}.txt`, content: sentinels.code + '\n' }] : []),
         { op: 'tool_command', name: 'probe' },
         { op: 'message', role: 'assistant', text: sentinels.output },
         { op: 'usage', inputTokens: 11, outputTokens: 3, costUsdMicros: null },
       ], result: { terminal: 'completed', reason: null, exitCode: 0, signal: null, durationMs: 1,
         usage: { inputTokens: 11, outputTokens: 3, costUsdMicros: null } } },
     })(context);
+    const factory = makeFactory();
     return { ...factory, entries: factory.entries.map(entry => ({ ...entry, adapter: {
       async start(request) {
         if (request.identity.purpose !== 'work') throw new Error('only_work_allowed');
@@ -100,6 +116,7 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
         starts.push(scope);
         const released = new Promise<void>(resolve => { releaseRuntime = resolve; });
         send({ kind: 'runtime_started', identity: scope });
+        if (runScenario) send({ kind: `runtime_started-${scope.taskId}`, identity: scope });
         await released;
         if (config.fault === 'write') {
           rejectWrite = true;
@@ -113,7 +130,8 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
         // Do not alter the business request; explicitly probe unknown sensitive fields.
         host.core.logger.log('info', 'fixture.safe', { ...scope, facts: { prompt: sentinels.prompt,
           output: sentinels.output, code: sentinels.code, credential: sentinels.credential } });
-        const handle = await entry.adapter.start(request);
+        const adapter = runScenario ? makeFactory(request.identity.taskId).entries[0].adapter : entry.adapter;
+        const handle = await adapter.start(request);
         void handle.stopped.then(stop => {
           try {
             const evidence = validateRuntimeStopEvidence(stop);
@@ -160,7 +178,9 @@ async function handle(message: Record<string, unknown>) {
   let result: unknown;
   switch (message.operation) {
     case 'release-runtime': releaseRuntime?.(); releaseRuntime = undefined; result = { released: true }; break;
-    case 'inspect': result = { starts, stops, faults, debug: host.core.executionDebug.status() }; break;
+    case 'progress-flush': host.core.executionProgress.tick(); await host.core.executionDebug.flush(); result = host.core.executionProgress.diagnostics(); break;
+    case 'quiesce': host.core.workExecution.enterQuiesce(); host.core.notificationRuntime.enterQuiesce(); result = { quiesced: true }; break;
+    case 'inspect': result = { starts, stops, faults, deliveries, debug: host.core.executionDebug.status() }; break;
     case 'file-fault': {
       const scope = message.scope as DebugScope;
       await fileFault(scope, config.fault === 'rotation');

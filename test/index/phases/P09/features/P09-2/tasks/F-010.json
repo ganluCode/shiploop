@@ -3,6 +3,9 @@
   "task_id": "F-010",
   "projects": [{ "id": "shiploop", "tests": [
     { "file": "test/modules/diagnostics/p09-2-run-evidence-contract.test.ts", "all": true, "level": "unit" },
-    { "file": "test/modules/diagnostics/p09-2-scenario-evidence.test.ts", "all": true, "level": "unit" }
+    { "file": "test/modules/diagnostics/p09-2-scenario-evidence.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-2-run-scenario-config.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-2-run-scenario-assertions.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-logging-fixture-contract.test.ts", "all": true, "level": "unit" }
   ]}]
 }
