@@ -1,5 +1,5 @@
-# P09 migration preparation; no plan approval or execution.
-# Final base SHA is intentionally not frozen.
+# P09 self-hosting configuration; imported plans are approved, execution not started.
+# Execution baseline is recorded by the latest official execution preview.
 # Future test paths are delivery targets, not preflight input prerequisites.
 # Apply later edits through config update with the latest revision.
 schemaVersion: 2
@@ -64,11 +64,12 @@ policies:
     fallback_on_server_exhausted: true
     fallback_on_authentication: true
   feishu:
-    enabled: false
+    enabled: true
   piExecution:
     codemode: true
   featureAutoFix:
-    enabled: false
+    enabled: true
+    maxRepairs: 3
   executionLimits:
     maxConcurrentWorks: 3
     workTimeoutMs: 7200000
@@ -2476,7 +2477,7 @@ policies:
   securityPolicy:
     isolation: trusted_project
   deliveryPolicy:
-    auto_push: false
+    auto_push: true
     push_remote: origin
     commitMode: task_and_feature
     gitIdentity:
