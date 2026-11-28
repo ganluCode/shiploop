@@ -108,6 +108,16 @@ describe('F-004 Feature verification coordinator', () => {
     expect(result).toMatchObject({ status: 'failed', reason: 'execution_failed', batchId: 'feature-batch-1' });
   });
 
+  it('rejects a result for a different verification batch before consulting approval', async () => {
+    let approvals = 0;
+    const result = await createFeatureVerificationCoordinator(options({
+      execute: { start: async () => ({ batchId: 'other-batch', status: 'passed', results: passedResults() }) },
+      readFinalApproval: async () => { approvals++; return true; },
+    })).run(input);
+    expect(result).toMatchObject({ status: 'error', reason: 'execution_failed', batchId: null });
+    expect(approvals).toBe(0);
+  });
+
   it('fails closed when a required check has no Artifact evidence', async () => {
     const result = await createFeatureVerificationCoordinator(options({
       execute: { start: async (executionInput) => ({

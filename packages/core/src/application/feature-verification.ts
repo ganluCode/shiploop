@@ -160,6 +160,9 @@ export function createFeatureVerificationCoordinator(options: FeatureVerificatio
       } catch {
         return result('error', 'execution_failed', codeIdentity);
       }
+      if (execution.batchId !== input.batchId) {
+        return result('error', 'execution_failed', codeIdentity);
+      }
       if (!(await assertCurrentIdentity())) {
         return result('invalid', 'source_changed', codeIdentity, execution, true);
       }

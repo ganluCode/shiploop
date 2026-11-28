@@ -3,6 +3,7 @@
   "task_id": "F-005",
   "projects": [{ "id": "shiploop", "tests": [
     { "file": "test/modules/diagnostics/p09-2-verification-progress.test.ts", "all": true },
+    { "file": "test/modules/verification/p09-2-verification-consumer.test.ts", "all": true },
     { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true },
     { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true },
     { "file": "test/modules/verification/work-task-verification.test.ts", "all": true },

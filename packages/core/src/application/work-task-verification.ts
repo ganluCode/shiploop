@@ -9,7 +9,7 @@ export function createWorkTaskVerificationConsumer(deps: {
   const pending = new Map<string, Promise<void>>();
   return {
     execute(projectId: string, attemptId: string): Promise<void> {
-      const key = `${projectId}:${attemptId}`;
+      const key = JSON.stringify([projectId, attemptId]);
       const existing = pending.get(key);
       if (existing) return existing;
       const work = Promise.resolve().then(async () => {
