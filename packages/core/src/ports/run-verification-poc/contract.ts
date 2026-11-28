@@ -112,7 +112,7 @@ export interface TrustedFactsReader {
 export type ControlledNextStep =
   | { readonly kind: 'none' }
   | { readonly kind: 'delegate-resume'; readonly operation: 'execution.resume'; readonly mode: 'workflow' | 'verification-recovery' }
-  | { readonly kind: 'create-finalization-run'; readonly historicalRunId: string; readonly scope: FinalizationRetryScope }
+  | { readonly kind: 'create-finalization-run'; readonly historicalRunId: string; readonly scope: FinalizationRetryScope | null }
   | { readonly kind: 'reuse-passed'; readonly operation: 'task.verification.continue' }
   | { readonly kind: 'request-pause' | 'request-stop' | 'drain-host' };
 export type ModelDecision<S, R extends string> =
