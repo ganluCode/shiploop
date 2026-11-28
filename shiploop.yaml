@@ -71,7 +71,7 @@ policies:
     enabled: true
     maxRepairs: 3
   executionLimits:
-    maxConcurrentWorks: 3
+    maxConcurrentWorks: 5
     workTimeoutMs: 7200000
     toolTimeoutMs: 600000
   verification:
