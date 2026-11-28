@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { projectLogFields } from './structured-log.js';
 import { RUN_OBSERVATION_NEXT_ACTIONS, RUN_OBSERVATION_NODE_RULES, RUN_OBSERVATION_SCHEMA_VERSION } from '../ports/run-observation.js';
 import type { RunObservationContext, RunObservationEvent, RunObservationNextAction, RunObservationNode, RunObservationProjection,
-  RunObservationRuntimeStatus, RunObservationSource, RunObservationStatus } from '../ports/run-observation.js';
+  RunObservationRuntimeStatus, RunObservationSource, RunObservationStatus, RunObservationDeliveryOutcome } from '../ports/run-observation.js';
 import type { LogFields } from '../ports/structured-log.js';
 
 const contextKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId',
   'batchId', 'errorCode', 'durationMs', 'executionVersion'] as const;
 const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation',
-  'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'verificationScope', 'observationOrigin'] as const;
+  'deliveryOutcome', 'commitSha', 'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'verificationScope', 'observationOrigin'] as const;
 
 /** Read only allowlisted own data attributes; never run accessors, toJSON or payload traversal. */
 function data(input: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -58,6 +58,8 @@ function requireSemantics(node: RunObservationNode, raw: Record<string, unknown>
   if (node.startsWith('git.') && source.kind !== 'git_operation'
     || node.startsWith('verification.') && source.kind !== 'verification_batch'
     || node.startsWith('notification.') && source.kind !== 'notification_delivery') throw new Error('invalid_run_observation');
+  if (raw.deliveryOutcome !== undefined && (!node.startsWith('git.') || !['succeeded', 'no_change', 'failed', 'reconcile_required'].includes(String(raw.deliveryOutcome)))) throw new Error('invalid_run_observation');
+  if (raw.commitSha !== undefined && (!node.startsWith('git.') || typeof raw.commitSha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(raw.commitSha))) throw new Error('invalid_run_observation');
   if (node === 'run.started' && (raw.confirmation !== 'execution_entered' || !raw.runId)) throw new Error('invalid_run_observation');
   if (node === 'notification.delivered' && raw.confirmation !== 'delivery_confirmed') throw new Error('invalid_run_observation');
   if (raw.confirmation !== undefined && !(node === 'run.started' && raw.confirmation === 'execution_entered')
@@ -105,6 +107,8 @@ export function projectRunObservation(input: unknown): RunObservationProjection 
       ...(executionVersion === undefined ? {} : { executionVersion }),
       ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as RunObservationEvent['nextAction'] } : {}),
       ...(raw.confirmation !== undefined ? { confirmation: raw.confirmation as RunObservationEvent['confirmation'] } : {}),
+      ...(raw.deliveryOutcome !== undefined ? { deliveryOutcome: raw.deliveryOutcome as RunObservationDeliveryOutcome } : {}),
+      ...(raw.commitSha !== undefined ? { commitSha: raw.commitSha as string } : {}),
       ...(raw.runtimeStatus !== undefined ? { runtimeStatus: raw.runtimeStatus as RunObservationRuntimeStatus } : {}),
       ...(raw.recordingComplete !== undefined ? { recordingComplete: raw.recordingComplete as boolean } : {}),
       ...(raw.stopConfirmed !== undefined ? { stopConfirmed: raw.stopConfirmed as boolean } : {}),
@@ -143,11 +147,15 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
     ...(event.verificationScope ? { verificationScope: event.verificationScope } : {}),
     ...(event.observationOrigin ? { observationOrigin: event.observationOrigin } : {}),
     ...(event.nextAction ? { facts: { result: { status: event.nextAction,
+      ...(event.deliveryOutcome === undefined ? {} : { deliveryOutcome: event.deliveryOutcome }),
+      ...(event.commitSha === undefined ? {} : { commitSha: event.commitSha }),
       ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
       ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
       ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }) } } } :
       event.runtimeStatus !== undefined || event.recordingComplete !== undefined || event.stopConfirmed !== undefined
-        ? { facts: { result: { ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
+        ? { facts: { result: { ...(event.deliveryOutcome === undefined ? {} : { deliveryOutcome: event.deliveryOutcome }),
+          ...(event.commitSha === undefined ? {} : { commitSha: event.commitSha }),
+          ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
           ...(event.runtimeStatus === undefined ? {} : { runtimeStatus: event.runtimeStatus }),
           ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
           ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }) } } } : {}),

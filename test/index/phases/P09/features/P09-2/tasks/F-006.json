@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "task_id": "F-006",
+  "projects": [{
+    "id": "shiploop",
+    "tests": [
+      { "file": "test/modules/diagnostics/p09-2-git-observation.test.ts", "all": true },
+      { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true },
+      { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true },
+      { "file": "test/modules/delivery/auto-push.test.ts", "all": true },
+      { "file": "test/modules/delivery/p03-8-f004-git-commit-reconciliation.test.ts", "all": true },
+      { "file": "test/modules/verification/task-commit-recovery.test.ts", "all": true },
+      { "file": "test/modules/verification/task-push-recovery.test.ts", "all": true }
+    ]
+  }]
+}

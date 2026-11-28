@@ -83,7 +83,9 @@ function facts(input: unknown, state: Budget, depth: number): LogFacts {
   return visit(input, state, depth, raw => {
     const result: Record<string, LogFactValue> = { ...context(raw) };
     for (const [key, value] of Object.entries(raw)) {
-      if (numericFacts.has(key) && count(value)) result[key] = value;
+      if (key === 'deliveryOutcome' && typeof value === 'string' && ['succeeded', 'no_change', 'failed', 'reconcile_required'].includes(value)) result[key] = value;
+      else if (key === 'commitSha' && typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) result[key] = value;
+      else if (numericFacts.has(key) && count(value)) result[key] = value;
       else if (booleanFacts.has(key) && typeof value === 'boolean') result[key] = value;
       else if (key === 'statusCode' && count(value) && value >= 100 && value <= 599) result[key] = value;
       else if (key === 'exitCode' && typeof value === 'number' && Number.isSafeInteger(value)) result[key] = value;

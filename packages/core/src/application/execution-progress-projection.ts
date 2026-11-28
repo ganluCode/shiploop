@@ -6,7 +6,7 @@ export interface CommittedProgressEvent {
   id: string; sequence: number; aggregate_revision?: number; event_type: string; aggregate_type: string;
   aggregate_id: string; occurred_at: number;
 }
-export interface ProgressGitFact { id: string; operation_type: string; revision: number }
+export interface ProgressGitFact { id: string; revision: number; operation_type: string; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null }
 
 /** One owner per logical node: hooks must not duplicate nodes owned by these durable sources. */
 export const PROGRESS_NODE_SOURCES = Object.freeze({
@@ -77,18 +77,34 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
         || !Number.isSafeInteger(event.aggregate_revision) || event.aggregate_revision! < 2) return undefined;
       node = 'git.commit.completed';
       source = { kind: 'git_operation', streamId, operationId: git.id, sequence: event.aggregate_revision! };
+      if (payload.status === 'no_change' || payload.status === 'succeeded') status = 'succeeded';
+      else if (payload.status === 'failed') status = 'failed';
+      else status = 'pending_reconciliation';
+      nextAction = status === 'failed' ? 'inspect_delivery' : status === 'pending_reconciliation' ? 'reconcile' : 'none';
       break;
   }
   if (!node) return undefined;
   try {
     const executionVersion = typeof payload.executionVersion === 'number' && Number.isSafeInteger(payload.executionVersion) && payload.executionVersion >= 1
       ? payload.executionVersion : undefined;
-    const durationMs = typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs) && payload.durationMs >= 0 ? payload.durationMs : undefined;
+    const durationMs = typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs) && payload.durationMs >= 0 ? payload.durationMs
+      : node.startsWith('git.') && git !== undefined && git.revision === event.aggregate_revision && git.status === payload.status
+        && typeof git.duration_ms === 'number' && Number.isFinite(git.duration_ms) && git.duration_ms >= 0 ? git.duration_ms : undefined;
     const errorCode = typeof payload.errorCode === 'string' ? payload.errorCode : context.errorCode;
+    const deliveryOutcome = node.startsWith('git.')
+      ? payload.status === 'succeeded' ? 'succeeded' as const
+        : payload.status === 'no_change' ? 'no_change' as const
+          : payload.status === 'failed' ? 'failed' as const : 'reconcile_required' as const : undefined;
+    const commitSha = node.startsWith('git.') && git !== undefined && git.revision === event.aggregate_revision
+      && (git.status === undefined || git.status === payload.status)
+      && typeof git.actual_commit === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(git.actual_commit)
+      ? git.actual_commit : undefined;
     const observation = projectRunObservation({ ...context, schemaVersion: 1, node, status,
       ...(executionVersion === undefined ? {} : { executionVersion }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...(errorCode === undefined ? {} : { errorCode }),
+      ...(deliveryOutcome === undefined ? {} : { deliveryOutcome }),
+      ...(commitSha === undefined ? {} : { commitSha }),
       ...(runtimeStatus === undefined ? {} : { runtimeStatus }),
       ...(recordingComplete === undefined ? {} : { recordingComplete }),
       ...(stopConfirmed === undefined ? {} : { stopConfirmed }),

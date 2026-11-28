@@ -63,6 +63,7 @@ export type RunObservationNode = keyof typeof RUN_OBSERVATION_NODE_RULES;
 
 /** Only trusted callers may assert these confirmations after consulting authoritative facts. */
 export type RunObservationConfirmation = 'execution_entered' | 'delivery_confirmed';
+export type RunObservationDeliveryOutcome = 'succeeded' | 'no_change' | 'failed' | 'reconcile_required';
 export interface RunObservationInput extends RunObservationContext {
   readonly schemaVersion: typeof RUN_OBSERVATION_SCHEMA_VERSION;
   readonly node: RunObservationNode;
@@ -74,6 +75,9 @@ export interface RunObservationInput extends RunObservationContext {
   readonly stage?: RunObservationStage;
   readonly nextAction?: RunObservationNextAction;
   readonly confirmation?: RunObservationConfirmation;
+  readonly deliveryOutcome?: RunObservationDeliveryOutcome;
+  /** A verified commit SHA is safe identity; remote addresses and Git text are never included. */
+  readonly commitSha?: string;
   /** Session finish facts are independent of the node status and Task/Feature acceptance. */
   readonly runtimeStatus?: RunObservationRuntimeStatus;
   readonly recordingComplete?: boolean;
@@ -95,6 +99,8 @@ export interface RunObservationEvent extends RunObservationContext {
   /** A display hint, never an argv, executable command or authorization. */
   readonly nextAction?: RunObservationNextAction;
   readonly confirmation?: RunObservationConfirmation;
+  readonly deliveryOutcome?: RunObservationDeliveryOutcome;
+  readonly commitSha?: string;
   readonly runtimeStatus?: RunObservationRuntimeStatus;
   readonly recordingComplete?: boolean;
   readonly stopConfirmed?: boolean;
