@@ -14,7 +14,9 @@ export function projectVerificationProgress(fact: ProgressVerificationFact, cont
   options: { historical?: boolean } = {}): readonly RunObservationEvent[] {
   const events: RunObservationEvent[] = [];
   const verificationScope = fact.operation === 'FeatureVerification.full' ? 'feature' as const
-    : fact.operation === 'TaskVerification.local' || fact.operation === 'FinalizationVerification.task' || fact.operation === 'TaskPush.revalidate' ? 'task' as const : 'unknown' as const;
+    : fact.operation === 'TaskVerification.local' || fact.operation === 'TaskVerification.recovery'
+      || fact.operation === 'TaskVerification.settledRecovery' || fact.operation === 'FinalizationVerification.task'
+      || fact.operation === 'TaskPush.revalidate' ? 'task' as const : 'unknown' as const;
   const origin = options.historical ? 'recovered' as const : 'live' as const;
   const details = { verificationScope, observationOrigin: origin,
     ...(Number.isSafeInteger(fact.execution_version) && fact.execution_version! > 0 ? { executionVersion: fact.execution_version } : {}) };

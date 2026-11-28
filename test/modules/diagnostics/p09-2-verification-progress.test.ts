@@ -16,6 +16,11 @@ describe('verification progress boundaries', () => {
     expect(runObservationLogFields(events[0]!)).toMatchObject({ verificationScope: 'feature', observationOrigin: 'recovered', operationId: fact.id });
   });
 
+  it.each(['TaskVerification.recovery', 'TaskVerification.settledRecovery'])('reports the Task scope for %s', operation => {
+    const events = projectVerificationProgress({ ...fact, operation }, context, 'stream', { historical: true });
+    expect(events[0]).toMatchObject({ verificationScope: 'task', observationOrigin: 'recovered' });
+  });
+
   it('reports a persisted timeout distinctly from an ordinary failed check', () => {
     const [finished] = projectVerificationProgress({ ...fact, status: 'error', timed_out: true }, context, 'stream', { historical: true });
     expect(finished).toMatchObject({ status: 'failed', errorCode: 'verification_timeout', nextAction: 'inspect_failure' });
