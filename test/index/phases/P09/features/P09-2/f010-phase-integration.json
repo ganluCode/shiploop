@@ -1,0 +1,7 @@
+{
+  "schema_version": 2,
+  "task_id": "F-010",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-verification-failure-phase.test.ts", "all": true, "level": "integration" }
+  ]}]
+}
