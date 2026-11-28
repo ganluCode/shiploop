@@ -67,7 +67,13 @@ export type RunObservationNode = keyof typeof RUN_OBSERVATION_NODE_RULES;
 /** Only trusted callers may assert these confirmations after consulting authoritative facts. */
 export type RunObservationConfirmation = 'execution_entered' | 'delivery_confirmed';
 export type RunObservationDeliveryOutcome = 'succeeded' | 'no_change' | 'failed' | 'reconcile_required';
-export interface RunObservationInput extends RunObservationContext {
+export const RUN_OBSERVATION_CLOSEOUT_STATUSES = Object.freeze(['completed', 'blocked', 'failed', 'reconcile_required',
+  'awaiting_approval', 'awaiting_resume', 'commit_failed', 'verification_required', 'budget_exhausted', 'invalidated', 'control_interrupted'] as const);
+export interface RunObservationCloseoutDetails {
+  readonly closeoutStatus?: (typeof RUN_OBSERVATION_CLOSEOUT_STATUSES)[number];
+  readonly deliveryStatus?: 'not_requested' | 'pending' | 'succeeded' | 'failed';
+}
+export interface RunObservationInput extends RunObservationContext, RunObservationCloseoutDetails {
   readonly schemaVersion: typeof RUN_OBSERVATION_SCHEMA_VERSION;
   readonly node: RunObservationNode;
   /** Source occurrence time in canonical UTC ISO format, never the replay/read time. */
@@ -93,7 +99,7 @@ export interface RunObservationInput extends RunObservationContext {
   readonly gitOperationId?: string;
   readonly observationOrigin?: 'live' | 'recovered';
 }
-export interface RunObservationEvent extends RunObservationContext {
+export interface RunObservationEvent extends RunObservationContext, RunObservationCloseoutDetails {
   readonly schemaVersion: typeof RUN_OBSERVATION_SCHEMA_VERSION;
   readonly eventId: string;
   readonly node: RunObservationNode;

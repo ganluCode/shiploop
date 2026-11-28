@@ -187,6 +187,9 @@ export interface FinalizationCompletionDeps {
   readonly attempts: Pick<AttemptStore, 'getAttempt'>;
   /** 可信交付政策/身份读取；缺失时提交轴不可用（返回 commit_failed）。 */
   readonly readDeliveryConfig?: (projectId: string, featureId: string) => FinalizationDeliveryConfig | null;
+  /** Auxiliary post-result observer; never awaited and cannot alter business results. */
+  readonly onResult?: (value: { readonly result: FinalizationCompletionResult; readonly runRevision: number;
+    readonly occurredAtUtcMs: number }) => void | Promise<void>;
   readonly nowMs?: () => number;
   readonly newOperationId?: (seed: string) => string;
 }
@@ -219,7 +222,7 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
     extras: Partial<Pick<FinalizationCompletionResult,
       'missingSteps' | 'approval' | 'commit'>> = {},
   ): FinalizationCompletionResult {
-    return {
+    const value: FinalizationCompletionResult = {
       schemaVersion: 1,
       status,
       projectId: run.projectId,
@@ -236,6 +239,15 @@ export function createFinalizationCompletionService(deps: FinalizationCompletion
       runtimeStarts: 0,
       newAttempts: 0,
     };
+    if (status !== 'not_finalization_run' && deps.onResult) {
+      try {
+        const detached = Object.freeze({ ...value, missingSteps: Object.freeze([...value.missingSteps]),
+          approval: Object.freeze({ ...value.approval }), commit: Object.freeze({ ...value.commit }) });
+        void Promise.resolve(deps.onResult(Object.freeze({ result: detached, runRevision: run.revision,
+          occurredAtUtcMs: now() }))).catch(() => {});
+      } catch { /* Observation never changes settlement, retention or Git execution. */ }
+    }
+    return value;
   }
 
   function approvalAxis(plan: FinalizationRetryPlan) {

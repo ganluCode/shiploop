@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "task_id": "F-007",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-finalization-closeout-phase.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/storage/sqlite/feature-closeout-store.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/delivery/retry/p03-9-f012-finalization-completion.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/recovery/finalization-default.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/recovery/feature-closeout-resume.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/workspace/feature-workspace-cleanup.test.ts", "all": true, "level": "integration" }
+  ]}]
+}

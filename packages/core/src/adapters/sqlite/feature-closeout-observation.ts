@@ -4,6 +4,18 @@ import type { FeatureCloseoutRecord } from '../../ports/feature-closeout.js';
 import { closeoutObservationId, projectCloseoutReceipt, type CloseoutObservationReceipt } from '../../application/feature-closeout-observation.js';
 import { readTaskEvidenceRunIds } from './task-evidence-runs.js';
 
+/** A completed ledger cannot promote missing/failed validation or Git receipts to success. */
+export function confirmCloseoutReferences(session: SqliteStorageSession, record: FeatureCloseoutRecord, operationId?: string): void {
+  if (record.stage !== 'completed') return;
+  if (!record.evidenceRef || !operationId || !session.database.prepare(`SELECT 1 FROM git_operations g
+    JOIN verification_batches v ON v.project_id=g.project_id AND v.id=? AND v.run_id=g.run_id AND v.feature_id=g.feature_id
+    JOIN json_each(g.verification_refs) ref ON json_extract(ref.value,'$.kind')='verification_batch'
+      AND json_extract(ref.value,'$.id')=v.id AND json_extract(ref.value,'$.digest')=v.code_digest
+    WHERE g.project_id=? AND g.id=? AND g.run_id=? AND g.feature_id=? AND g.operation_type='feature_final_commit'
+      AND g.status IN ('succeeded','no_change') AND v.operation='FeatureVerification.full' AND v.status='passed'`)
+    .get(record.evidenceRef, record.projectId, operationId, record.runId, record.featureId)) throw Error('closeout_success_unconfirmed');
+}
+
 /** Best effort journal entry, written after the authoritative closeout transaction. */
 export function recordCloseoutObservation(session: SqliteStorageSession, record: FeatureCloseoutRecord, anchor: {
   id: string; taskId: string; executionVersion: number; batchId: string; operationId?: string;
@@ -35,8 +47,12 @@ export function recordCloseoutObservation(session: SqliteStorageSession, record:
     const operationId = payload?.operationId ?? anchor.operationId;
     if (operationId && !db.prepare(`SELECT 1 FROM git_operations WHERE project_id=? AND id=? AND feature_id=? AND run_id=?
       AND operation_type='feature_final_commit'`).get(record.projectId, operationId, record.featureId, record.runId)) throw Error('closeout_git_identity');
+    confirmCloseoutReferences(session, record, operationId);
+    const deliveryStatus = payload?.deliveryStatus;
     const receipt: CloseoutObservationReceipt = { schemaVersion: 1, record, occurredAtUtcMs: now(), attemptId: anchor.id,
       taskId: anchor.taskId, batchId: anchor.batchId, executionVersion: anchor.executionVersion,
+      ...(['not_requested', 'pending', 'succeeded', 'failed'].includes(deliveryStatus ?? '')
+        ? { deliveryStatus: deliveryStatus as NonNullable<CloseoutObservationReceipt['deliveryStatus']> } : {}),
       ...(disposition ? { disposition } : {}), ...(operationId ? { gitOperationId: operationId } : {}) };
     if (closeoutObservationId(receipt) !== id || !projectCloseoutReceipt(receipt, 'validation')) throw Error('closeout_observation_invalid');
     const body = JSON.stringify(receipt);

@@ -13,7 +13,7 @@ export const PROGRESS_NODE_SOURCES = Object.freeze({
   'task.claimed': 'state_event', 'session.started': 'state_event', 'session.finished': 'state_event',
   'run.pause.requested': 'state_event', 'run.resume.requested': 'state_event', 'run.cancel.requested': 'state_event',
   'run.finished': 'state_event', 'execution.waiting_manual': 'state_event', 'execution.failed': 'state_event',
-  'execution.retry.scheduled': 'state_event', 'feature.closeout.completed': 'state_event',
+  'execution.retry.scheduled': 'state_event', 'feature.closeout.completed': 'closeout_receipt',
   'verification.started': 'verification_batch', 'verification.finished': 'verification_batch',
   'git.commit.completed': 'git_operation', 'git.push.completed': 'git_operation', 'notification.delivered': 'notification_delivery',
   'notification.delivery.finished': 'notification_delivery',

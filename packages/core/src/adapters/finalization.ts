@@ -19,6 +19,7 @@ import { createSqliteVerificationStore } from './sqlite/verification-store.js';
 import { createSqliteGitOperationStore } from './sqlite/git-operations.js';
 import { createSqliteFeatureResourceAccess } from './sqlite/feature-resources.js';
 import { createSqliteFeatureCloseoutContext } from './sqlite/feature-closeout-context.js';
+import { recordFinalizationCloseoutObservation } from './sqlite/finalization-closeout-observation.js';
 import { createSqliteFeatureCloseoutStopVerifier } from './sqlite/feature-closeout-stop.js';
 import { autoPushVerifiedCommit } from './sqlite/auto-push.js';
 import { stableStringify } from '../ports/feature-plan.js';
@@ -236,7 +237,9 @@ export function assembleFinalization(options: Options) {
       const fence = (request: FinalizationCommitRequest) => ({ ...request, assertCurrent: () => {
         assertCurrent(); request.assertCurrent?.();
       } });
+      const context = readContext(ref);
       const completion = createFinalizationCompletionService({ facts, planner: options.planner, atomic: scopedAtomic, attempts,
+        onResult: value => recordFinalizationCloseoutObservation(session, value, context.anchor.id),
         delivery: { readOperation: git.readOperation,
           verifyOperation: (request, id) => git.verifyOperation(fence(request), id),
           reconcile: (request, id) => git.reconcile(fence(request), id),

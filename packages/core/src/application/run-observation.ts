@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { projectLogFields } from './structured-log.js';
-import { RUN_OBSERVATION_NEXT_ACTIONS, RUN_OBSERVATION_NODE_RULES, RUN_OBSERVATION_SCHEMA_VERSION } from '../ports/run-observation.js';
+import { RUN_OBSERVATION_CLOSEOUT_STATUSES, RUN_OBSERVATION_NEXT_ACTIONS, RUN_OBSERVATION_NODE_RULES, RUN_OBSERVATION_SCHEMA_VERSION } from '../ports/run-observation.js';
 import type { RunObservationContext, RunObservationEvent, RunObservationNextAction, RunObservationNode, RunObservationProjection,
   RunObservationRuntimeStatus, RunObservationSource, RunObservationStatus, RunObservationDeliveryOutcome } from '../ports/run-observation.js';
 import type { LogFields } from '../ports/structured-log.js';
@@ -9,7 +9,7 @@ const contextKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'at
   'batchId', 'errorCode', 'durationMs', 'executionVersion'] as const;
 const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation',
   'deliveryOutcome', 'commitSha', 'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'verificationScope', 'observationOrigin',
-  'verificationBatchId', 'gitOperationId'] as const;
+  'verificationBatchId', 'gitOperationId', 'closeoutStatus', 'deliveryStatus'] as const;
 
 /** Read only allowlisted own data attributes; never run accessors, toJSON or payload traversal. */
 function data(input: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -66,6 +66,10 @@ function requireSemantics(node: RunObservationNode, raw: Record<string, unknown>
   if ((raw.verificationBatchId !== undefined || raw.gitOperationId !== undefined) && node !== 'feature.closeout.completed') throw new Error('invalid_run_observation');
   if (raw.verificationBatchId !== undefined) identifier(raw.verificationBatchId);
   if (raw.gitOperationId !== undefined) identifier(raw.gitOperationId);
+  if (raw.closeoutStatus !== undefined && (node !== 'feature.closeout.completed'
+    || !RUN_OBSERVATION_CLOSEOUT_STATUSES.includes(raw.closeoutStatus as never))) throw new Error('invalid_run_observation');
+  if (raw.deliveryStatus !== undefined && (node !== 'feature.closeout.completed'
+    || !['not_requested', 'pending', 'succeeded', 'failed'].includes(String(raw.deliveryStatus)))) throw new Error('invalid_run_observation');
   if (raw.deliveryOutcome !== undefined && (!node.startsWith('git.') || !['succeeded', 'no_change', 'failed', 'reconcile_required'].includes(String(raw.deliveryOutcome)))) throw new Error('invalid_run_observation');
   if (raw.commitSha !== undefined && (!node.startsWith('git.') || typeof raw.commitSha !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(raw.commitSha))) throw new Error('invalid_run_observation');
   if (node === 'run.started' && (raw.confirmation !== 'execution_entered' || !raw.runId)) throw new Error('invalid_run_observation');
@@ -120,6 +124,8 @@ export function projectRunObservation(input: unknown): RunObservationProjection 
       ...(raw.runtimeStatus !== undefined ? { runtimeStatus: raw.runtimeStatus as RunObservationRuntimeStatus } : {}),
       ...(raw.recordingComplete !== undefined ? { recordingComplete: raw.recordingComplete as boolean } : {}),
       ...(raw.stopConfirmed !== undefined ? { stopConfirmed: raw.stopConfirmed as boolean } : {}),
+      ...(raw.closeoutStatus !== undefined ? { closeoutStatus: raw.closeoutStatus as RunObservationEvent['closeoutStatus'] } : {}),
+      ...(raw.deliveryStatus !== undefined ? { deliveryStatus: raw.deliveryStatus as RunObservationEvent['deliveryStatus'] } : {}),
       ...(raw.verificationBatchId !== undefined ? { verificationBatchId: raw.verificationBatchId as string } : {}),
       ...(raw.gitOperationId !== undefined ? { gitOperationId: raw.gitOperationId as string } : {}),
       ...(raw.verificationScope !== undefined ? { verificationScope: raw.verificationScope as RunObservationEvent['verificationScope'] } : {}),
@@ -172,6 +178,8 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
         ...(source.channelId === undefined ? {} : { channelId: source.channelId }),
         ...(source.claimGeneration === undefined ? {} : { claimGeneration: source.claimGeneration }) } : {}),
       status: event.nextAction,
+      ...(event.closeoutStatus === undefined ? {} : { closeoutStatus: event.closeoutStatus }),
+      ...(event.deliveryStatus === undefined ? {} : { deliveryStatus: event.deliveryStatus }),
       ...(event.deliveryOutcome === undefined ? {} : { deliveryOutcome: event.deliveryOutcome }),
       ...(event.commitSha === undefined ? {} : { commitSha: event.commitSha }),
       ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),

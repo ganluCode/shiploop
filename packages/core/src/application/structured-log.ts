@@ -1,3 +1,4 @@
+import { RUN_OBSERVATION_CLOSEOUT_STATUSES } from '../ports/run-observation.js';
 import { DEBUG_FACT_KEYS } from './execution-debug.js';
 import { LOG_LEVELS, STRUCTURED_LOG_SCHEMA_VERSION } from '../ports/structured-log.js';
 import type { LogContext, LogDropCode, LogErrorSummary, LogFacts, LogFactValue, LogFields, LogTokenMeasurement, LogTokenSummary,
@@ -83,7 +84,9 @@ function facts(input: unknown, state: Budget, depth: number): LogFacts {
   return visit(input, state, depth, raw => {
     const result: Record<string, LogFactValue> = { ...context(raw) };
     for (const [key, value] of Object.entries(raw)) {
-      if (key === 'deliveryOutcome' && typeof value === 'string' && ['succeeded', 'no_change', 'failed', 'reconcile_required'].includes(value)) result[key] = value;
+      if (key === 'closeoutStatus' && RUN_OBSERVATION_CLOSEOUT_STATUSES.includes(value as never)) result[key] = value as string;
+      else if (key === 'deliveryStatus' && typeof value === 'string' && ['not_requested', 'pending', 'succeeded', 'failed'].includes(value)) result[key] = value;
+      else if (key === 'deliveryOutcome' && typeof value === 'string' && ['succeeded', 'no_change', 'failed', 'reconcile_required'].includes(value)) result[key] = value;
       else if (key === 'commitSha' && typeof value === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) result[key] = value;
       else if (numericFacts.has(key) && count(value)) result[key] = value;
       else if (booleanFacts.has(key) && typeof value === 'boolean') result[key] = value;

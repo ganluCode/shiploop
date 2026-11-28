@@ -12,6 +12,7 @@ export interface CloseoutObservationReceipt {
   readonly batchId: string;
   readonly executionVersion: number;
   readonly gitOperationId?: string;
+  readonly deliveryStatus?: 'not_requested' | 'pending' | 'succeeded' | 'failed';
   readonly disposition?: 'awaiting_approval' | 'delivery_failed' | 'delivery_pending';
 }
 
@@ -42,7 +43,8 @@ export function projectCloseoutReceipt(value: CloseoutObservationReceipt, stream
       source: { kind: 'feature_closeout', streamId, operationId: r.runId, sequence: r.revision },
       occurredAt: new Date(value.occurredAtUtcMs).toISOString(), projectId: r.projectId, featureId: r.featureId,
       runId: r.runId, batchId: value.batchId, taskId: value.taskId, attemptId: value.attemptId,
-      executionVersion: value.executionVersion, ...outcome,
+      executionVersion: value.executionVersion, ...outcome, closeoutStatus: r.stage,
+      ...(value.deliveryStatus ? { deliveryStatus: value.deliveryStatus } : {}),
       ...(r.evidenceRef ? { verificationBatchId: r.evidenceRef } : {}),
       ...(value.gitOperationId ? { gitOperationId: value.gitOperationId } : {}),
     });
