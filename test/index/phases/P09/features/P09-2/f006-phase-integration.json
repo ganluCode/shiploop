@@ -2,10 +2,12 @@
   "schema_version": 2,
   "task_id": "F-006",
   "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/delivery/p09-2-push-receipt-phase.test.ts", "all": true, "level": "integration" },
     { "file": "test/modules/delivery/auto-push.test.ts", "all": true, "level": "integration" },
     { "file": "test/modules/delivery/p03-8-f003-controlled-git-commit.test.ts", "all": true, "level": "integration" },
     { "file": "test/modules/delivery/p03-8-f004-git-commit-reconciliation.test.ts", "all": true, "level": "integration" },
     { "file": "test/modules/verification/task-commit-recovery.test.ts", "all": true, "level": "integration" },
-    { "file": "test/modules/verification/task-push-recovery.test.ts", "all": true, "level": "integration" }
+    { "file": "test/modules/verification/task-push-recovery.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/workspace/feature-workspace-cleanup.test.ts", "all": true, "level": "integration" }
   ]}]
 }

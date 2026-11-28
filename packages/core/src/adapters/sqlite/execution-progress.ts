@@ -1,4 +1,5 @@
 import type { SqliteStorageSession } from './session.js';
+import { readGitPushObservationIdentity } from './git-push-observation.js';
 import { notificationIdentity } from './notification-identity.js';
 import { createProgressLogWriter } from '../fs/execution-progress-log.js';
 import { createProgressEmitter } from '../../application/execution-progress-emitter.js';
@@ -8,6 +9,8 @@ import { resolveProgressIdentity } from '../../application/execution-progress-id
 import { projectCommittedProgressEvent } from '../../application/execution-progress-projection.js';
 import { projectVerificationProgress, projectNotificationProgress } from '../../application/execution-progress-operation-facts.js';
 import { projectVerificationReceipt, verificationScope } from '../../application/verification-observation.js';
+import { projectGitPushReceipt } from '../../application/git-push-observation.js';
+import { gitPushObservationId, type GitPushObservationReceipt } from '../../ports/auto-push.js';
 import { verificationObservationId, type VerificationObservationReceipt } from '../../ports/verification-observation.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -23,7 +26,7 @@ type EventRow = { sequence: number; id: string; aggregate_revision?: number; pro
 type AttemptOwner = { id: string; project_id: string; feature_id: string; run_id: string; task_id: string; session_id: string | null };
 type RunOwner = { run: RunRow; taskId?: string; attemptId?: string; sessionId?: string };
 type GitFact = { id: string; project_id: string; feature_id: string; run_id: string; attempt_id: string | null;
-  revision: number; operation_type: string; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null; receipt?: string | null };
+  revision: number; operation_type: string; execution_version?: number; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null; receipt?: string | null };
 type VerificationFact = { id: string; revision: number; feature_id: string; run_id: string; task_id: string; attempt_id: string;
   status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number;
   source_rowid?: number; environment_summary?: string };
@@ -133,7 +136,7 @@ export function createExecutionProgressLog(options: {
   function gitById(projectId: string, operationId: string): GitFact | undefined {
     if (!tableExists('git_operations')) return undefined;
     const columns = new Set((db.prepare('PRAGMA table_info(git_operations)').all() as { name: string }[]).map(c => c.name));
-    const optional = ['status', 'actual_commit', 'duration_ms', 'reason_code', 'receipt'].map(c => columns.has(c) ? c : `NULL AS ${c}`).join(',');
+    const optional = ['status', 'actual_commit', 'duration_ms', 'reason_code', 'receipt', 'execution_version'].map(c => columns.has(c) ? c : `NULL AS ${c}`).join(',');
     return db.prepare(`SELECT id,project_id,feature_id,run_id,attempt_id,revision,operation_type,${optional}
       FROM git_operations WHERE id=? AND project_id=?`).get(operationId, projectId) as GitFact | undefined;
   }
@@ -245,6 +248,46 @@ export function createExecutionProgressLog(options: {
     return { run, ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
       ...(resolved.attemptId ? { attemptId: resolved.attemptId } : {}), ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}) };
   }
+  let pushReceiptCursor = 0;
+  function pushReceipts() {
+    if (!tableExists('attempt_notifications') || !tableExists('git_pushes')) return;
+    try {
+      const rows = db.prepare(`SELECT rowid,project_id,attempt_id,notification_id,request_digest,receipt FROM attempt_notifications
+        WHERE rowid>? AND notification_id LIKE 'git-push-observation:%' ORDER BY rowid LIMIT 257`)
+        .all(pushReceiptCursor) as { rowid: number; project_id: string; attempt_id: string; notification_id: string; request_digest: string; receipt: string }[];
+      if (rows.length > 256) gap('progress_git_push_truncated');
+      for (const row of rows.slice(0, 256)) {
+        try {
+          if (Buffer.byteLength(row.receipt) > 8192 || createHash('sha256').update(row.receipt).digest('hex') !== row.request_digest) throw Error('receipt_invalid');
+          const receipt = JSON.parse(row.receipt) as GitPushObservationReceipt, c = receipt.context;
+          const git = gitById(row.project_id, receipt.operationId);
+          const anchor = attemptById(row.project_id, row.attempt_id);
+          const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE project_id=? AND id=?')
+            .get(row.project_id, c.runId) as RunRow | undefined;
+          const push = db.prepare('SELECT run_id,commit_sha,status FROM git_pushes WHERE project_id=? AND operation_id=?')
+            .get(row.project_id, `${receipt.operationId}:push`) as { run_id: string; commit_sha: string; status: string } | undefined;
+          const gitAttemptId = git?.attempt_id ?? readGitPushObservationIdentity(options.session, row.project_id, receipt.operationId)?.attempt_id;
+          if (row.notification_id !== gitPushObservationId(receipt) || !git || !anchor || !run || !push
+            || c.projectId !== row.project_id || c.attemptId !== row.attempt_id || c.runId !== git.run_id || push.run_id !== git.run_id
+            || gitAttemptId !== anchor.id || anchor.run_id !== run.id || c.taskId !== anchor.task_id
+            || c.executionVersion !== git.execution_version
+            || anchor.feature_id !== run.feature_id || git.feature_id !== run.feature_id || c.featureId !== run.feature_id
+            || c.batchId !== run.batch_id || receipt.commitSha !== git.actual_commit || receipt.commitSha !== push.commit_sha
+            || !['succeeded','no_change'].includes(git.status ?? '')) throw Error('identity_invalid');
+          if ((receipt.outcome === 'succeeded' || receipt.outcome === 'no_change') && push.status !== 'succeeded') throw Error('push_unconfirmed');
+          // An open started receipt is conservatively pending; a completed attempt has its own durable result.
+          if (receipt.phase === 'started' && db.prepare('SELECT 1 FROM attempt_notifications WHERE project_id=? AND attempt_id=? AND notification_id IN (?,?)')
+            .get(row.project_id, row.attempt_id, gitPushObservationId({ ...receipt, phase: 'finished' }), gitPushObservationId({ ...receipt, phase: 'reconciled' }))) continue;
+          const observation = projectGitPushReceipt(receipt, streamId);
+          if (!observation) throw Error('receipt_invalid');
+          emit(run, receipt.occurredAtUtcMs, 'Git push result', `status=${safe(receipt.outcome)} commit=${safe(receipt.commitSha)}`,
+            anchor.task_id, {}, observation);
+        } catch { gap('progress_git_push_receipt_invalid'); }
+        finally { pushReceiptCursor = row.rowid; }
+      }
+    } catch { unavailable('progress_git_push_unavailable'); }
+  }
+
   let verificationReceiptCursor = 0;
   let verificationReceiptHighWater: number | null = null;
   function verificationReceipts() {
@@ -380,6 +423,7 @@ export function createExecutionProgressLog(options: {
         verificationHighWater = (db.prepare('SELECT coalesce(max(rowid),0) value FROM verification_batches').get() as { value: number }).value;
       }
       verificationReceipts();
+      pushReceipts();
       const highWater = (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
       if (cursor > highWater) { gap('progress_event_cursor_drift'); cursor = 0; }
       const columns = new Set((db.prepare('PRAGMA table_info(state_events)').all() as { name: string }[]).map(c => c.name));
@@ -443,7 +487,7 @@ export function createExecutionProgressLog(options: {
             + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
             + ['status','reason','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
               .map(key => ` ${key}=${safe(payload[key])}`).join(''), owner.taskId,
-            { sequence: event.sequence, ...(owner.attemptId ? attemptFields(event.project_id, owner.attemptId, true) : {}),
+            { sequence: event.sequence, ...(owner.attemptId ? event.aggregate_type === 'git_operation' ? { attemptId: owner.attemptId } : attemptFields(event.project_id, owner.attemptId, true) : {}),
               ...(owner.sessionId ? { sessionId: owner.sessionId } : {}),
               ...(event.execution_stage ? { stage: event.execution_stage } : {}),
               ...(typeof payload.status === 'string' ? { status: payload.status } : {}),

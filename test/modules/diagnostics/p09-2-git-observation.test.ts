@@ -26,6 +26,13 @@ it('[case:commit-outcomes] keeps commit no_change, failed and reconcile_required
   })!.eventId).toBe(unknown.eventId);
 });
 
+it('[case:pending-commit] an intent without a settlement stays pending and never invents a commit or elapsed time', () => {
+  const observation = projectCommittedProgressEvent({ ...event, event_type: 'git.operation.registered', aggregate_revision: 1 },
+    { operationId: 'commit-op' }, context, 'root', { id: 'commit-op', revision: 1, operation_type: 'task_commit', status: 'pending' })!;
+  expect(observation).toMatchObject({ status: 'pending_reconciliation', deliveryOutcome: 'reconcile_required', nextAction: 'reconcile' });
+  expect(observation).not.toHaveProperty('commitSha'); expect(observation).not.toHaveProperty('durationMs');
+});
+
 it('[case:commit-redaction] keeps only safe identifiers when Git facts include private material', () => {
   const observation = projectCommittedProgressEvent(event, { status: 'failed', errorCode: 'git_rejected',
     errorText: 'fatal private credentials', remote: 'https://token@example.invalid', diff: 'PRIVATE_SOURCE' }, context, 'root', {

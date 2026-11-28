@@ -15,12 +15,11 @@ export const PROGRESS_NODE_SOURCES = Object.freeze({
   'run.finished': 'state_event', 'execution.waiting_manual': 'state_event', 'execution.failed': 'state_event',
   'execution.retry.scheduled': 'state_event', 'feature.closeout.completed': 'state_event',
   'verification.started': 'verification_batch', 'verification.finished': 'verification_batch',
-  'git.commit.completed': 'git_operation', 'notification.delivered': 'notification_delivery',
+  'git.commit.completed': 'git_operation', 'git.push.completed': 'git_operation', 'notification.delivered': 'notification_delivery',
   'notification.delivery.finished': 'notification_delivery',
   // These lack a sufficient committed source today. Later Tasks add post-commit hooks.
-  // Hook ownership is reserved, not an observation source kind. A future push
-  // hook must still use a real Git operation source as required by F-001.
-  'run.started': 'post_commit_hook', 'execution.preflight.completed': 'post_commit_hook', 'git.push.completed': 'post_commit_hook',
+  // Hook ownership is a collection responsibility, not an observation source kind.
+  'run.started': 'post_commit_hook', 'execution.preflight.completed': 'post_commit_hook',
   'run.paused': 'post_commit_hook', 'run.resumed': 'post_commit_hook',
 } as const);
 
@@ -71,6 +70,11 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
     case 'task.attempt.updated':
       if (payload.status === 'failed') { node = 'execution.failed'; status = 'failed'; }
       else if (payload.status === 'retrying') { node = 'execution.retry.scheduled'; status = 'retrying'; }
+      break;
+    case 'git.operation.registered':
+      if (!git || git.id !== event.aggregate_id || !['task_commit', 'feature_final_commit', 'integration_commit'].includes(git.operation_type)) return undefined;
+      node = 'git.commit.completed'; status = 'pending_reconciliation'; nextAction = 'reconcile';
+      source = { kind: 'git_operation', streamId, operationId: git.id, sequence: 1 };
       break;
     case 'git.operation.settled':
       if (!git || git.id !== event.aggregate_id || !['task_commit', 'feature_final_commit', 'integration_commit'].includes(git.operation_type)

@@ -4,6 +4,9 @@
   "projects": [{
     "id": "shiploop",
     "tests": [
+      { "file": "test/modules/delivery/p09-2-push-observation.test.ts", "all": true },
+      { "file": "test/modules/diagnostics/p09-2-push-receipt-reader.test.ts", "all": true },
+      { "file": "test/modules/recovery/work-resource-renewal.test.ts", "all": true },
       { "file": "test/modules/diagnostics/p09-2-git-observation.test.ts", "all": true },
       { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true },
       { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true },

@@ -17,7 +17,8 @@
 | verification.started / verification.finished | 精确 Project/Run/Task/Attempt 的 verification_batches；started_at 为不可变初始事实，source revision 固定 1；finished 使用终态持久 revision、ended_at 和批次结果。不会选择“任务最新批次” |
 | git.commit.completed | git.operation.settled 的冻结 aggregate_revision/status，加同项目 git_operations 的不可变操作身份；覆盖 task_commit、feature_final_commit、integration_commit。历史核对不使用最新行 revision/status 代替事件修订 |
 | notification.delivered / notification.delivery.finished | notification_delivery_results 的持久 `(delivery_id, attempt)` 和发生时间，通过 delivery → 原始 state_event 核对身份。成功必须有成功结果和回执；排队/发送中不算 delivered；投递 Attempt 与 Work Attempt 分开 |
-| run.started / execution.preflight.completed / git.push.completed / run.paused / run.resumed | 当前持久来源不足以证明这些节点，预留给后续 Task 的提交后受控钩子。`post_commit_hook` 是采集责任标记，不是 F-001 source.kind；未来 push 钩子仍必须提供真实 git_operation 来源 |
+| git.push.completed | F-006 受控 push 边界持久观测回执；同 operation 的每次真实写入独立身份，完成必须核对业务回执，缺起止时间保持未知。见 [Git 观测](p09-2-f006-git-observation.md) |
+| run.started / execution.preflight.completed / run.paused / run.resumed | 后续 Task 的提交后受控钩子。`post_commit_hook` 是采集责任标记，不是 F-001 source.kind |
 
 Git 意图登记、排队、工作区/集成/返工等原文本进度保留，但不会因此制造上述节点的成功。验证节点仅通过精确事件引用或当前活动 Attempt 发现，启动前没有被扫描的整个链路不能据此宣称完整。
 
