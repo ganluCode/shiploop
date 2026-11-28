@@ -52,6 +52,8 @@ export * from './application/git-commit-reconciliation.js';
 export * from './ports/git-integration-reconciliation.js';
 export * from './application/git-integration-reconciliation.js';
 export * from './ports/verification-store.js';
+export * from './ports/verification-observation.js';
+export * from './application/verification-observation.js';
 export * from './ports/feature-verification.js';
 export * from './ports/code-attempt-budget.js';
 export * from './ports/verification-aggregate.js';

@@ -7,6 +7,8 @@ import { projectRunObservation } from '../../application/run-observation.js';
 import { resolveProgressIdentity } from '../../application/execution-progress-identity.js';
 import { projectCommittedProgressEvent } from '../../application/execution-progress-projection.js';
 import { projectVerificationProgress, projectNotificationProgress } from '../../application/execution-progress-operation-facts.js';
+import { projectVerificationReceipt, verificationScope } from '../../application/verification-observation.js';
+import { verificationObservationId, type VerificationObservationReceipt } from '../../ports/verification-observation.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { RunObservationInput } from '../../ports/run-observation.js';
@@ -23,7 +25,8 @@ type RunOwner = { run: RunRow; taskId?: string; attemptId?: string; sessionId?: 
 type GitFact = { id: string; project_id: string; feature_id: string; run_id: string; attempt_id: string | null;
   revision: number; operation_type: string; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null; receipt?: string | null };
 type VerificationFact = { id: string; revision: number; feature_id: string; run_id: string; task_id: string; attempt_id: string;
-  status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number; source_rowid?: number; timed_out?: boolean };
+  status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number;
+  source_rowid?: number; environment_summary?: string };
 type NotificationFact = { result_id: string; result_sequence: number; project_id: string; delivery_id: string;
   attempt: number; outcome: string; occurred_at: number; receipt: string | null; failure_reason: string | null;
   delivery_status: string; channel_id: string; claim_generation: number; event_id: string; event_sequence: number; event_type: string;
@@ -242,31 +245,69 @@ export function createExecutionProgressLog(options: {
     return { run, ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
       ...(resolved.attemptId ? { attemptId: resolved.attemptId } : {}), ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}) };
   }
+  let verificationReceiptCursor = 0;
+  let verificationReceiptHighWater: number | null = null;
+  function verificationReceipts() {
+    if (!tableExists('attempt_notifications') || !tableExists('verification_batches')) return;
+    try {
+      if (verificationReceiptHighWater === null) verificationReceiptHighWater = (db.prepare('SELECT coalesce(max(rowid),0) value FROM attempt_notifications').get() as { value: number }).value;
+      const rows = db.prepare(`SELECT rowid,id,project_id,attempt_id,notification_id,request_digest,receipt FROM attempt_notifications
+        WHERE rowid>? AND notification_id LIKE 'verification-observation:%' ORDER BY rowid LIMIT 257`)
+        .all(verificationReceiptCursor) as { rowid: number; id: string; project_id: string; attempt_id: string; notification_id: string; request_digest: string; receipt: string }[];
+      if (rows.length > 256) gap('progress_verification_truncated');
+      for (const row of rows.slice(0, 256)) {
+        try {
+          if (Buffer.byteLength(row.receipt) > 8192 || createHash('sha256').update(row.receipt).digest('hex') !== row.request_digest) throw Error('receipt_invalid');
+          const receipt = JSON.parse(row.receipt) as VerificationObservationReceipt;
+          if (row.notification_id !== verificationObservationId(receipt)) throw Error('receipt_invalid');
+          const c = receipt.context;
+          const batch = db.prepare('SELECT * FROM verification_batches WHERE project_id=? AND id=?').get(row.project_id, receipt.batchId) as VerificationFact | undefined;
+          const anchor = attemptById(row.project_id, row.attempt_id);
+          const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE project_id=? AND id=?').get(row.project_id, c.runId) as RunRow | undefined;
+          if (!batch || !anchor || !run || c.projectId !== row.project_id || c.attemptId !== row.attempt_id
+            || batch.attempt_id !== anchor.id || batch.task_id !== anchor.task_id || c.taskId !== anchor.task_id
+            || batch.run_id !== anchor.run_id || receipt.anchorRunId !== anchor.run_id
+            || batch.feature_id !== run.feature_id || c.featureId !== run.feature_id || anchor.feature_id !== run.feature_id
+            || batch.execution_version !== c.executionVersion || batch.revision < receipt.batchRevision
+            || receipt.startedAtUtcMs !== batch.started_at || receipt.scope !== verificationScope(batch.operation ?? '')) throw Error('identity_invalid');
+          const environment = JSON.parse(batch.environment_summary ?? '{}') as { verificationControlRunId?: unknown };
+          if (c.runId !== (environment.verificationControlRunId ?? batch.run_id)
+            || receipt.phase === 'started' && receipt.occurredAtUtcMs !== batch.started_at
+            || receipt.phase === 'finished' && receipt.occurredAtUtcMs !== batch.ended_at) throw Error('identity_invalid');
+          const observation = projectVerificationReceipt(receipt, streamId, row.rowid <= verificationReceiptHighWater!);
+          if (observation) emit(run, receipt.occurredAtUtcMs, observation.node === 'verification.started' ? 'Verification started' : 'Verification result',
+            'status=' + safe(observation.status) + ' batch=' + safe(receipt.batchId), c.taskId, {}, observation);
+        } catch { gap('progress_verification_receipt_invalid'); }
+        finally { verificationReceiptCursor = row.rowid; }
+      }
+    } catch { unavailable('progress_verification_unavailable'); }
+  }
+
+  /** Legacy rows have no cancellation or approval history; only persisted facts are read. */
   function verification(run: RunRow, taskId?: string, attemptId?: string) {
     try {
       if (!tableExists('verification_batches')) return;
       const columns = new Set((db.prepare('PRAGMA table_info(verification_batches)').all() as { name: string }[]).map(c => c.name));
-      const extra = `${columns.has('operation') ? 'operation' : 'NULL AS operation'},${columns.has('execution_version') ? 'execution_version' : 'NULL AS execution_version'}`;
-      const batches = db.prepare(`SELECT rowid AS source_rowid,id,revision,feature_id,run_id,task_id,attempt_id,status,started_at,ended_at,${extra}
-        FROM verification_batches WHERE project_id=? AND run_id=? AND (? IS NULL OR (task_id=? AND attempt_id=?)) ORDER BY id LIMIT 257`)
+      const extra = [columns.has('operation') ? 'operation' : 'NULL AS operation', columns.has('execution_version') ? 'execution_version' : 'NULL AS execution_version'].join(',');
+      const batches = db.prepare('SELECT rowid AS source_rowid,id,revision,feature_id,run_id,task_id,attempt_id,status,started_at,ended_at,' + extra +
+        ' FROM verification_batches WHERE project_id=? AND run_id=? AND (? IS NULL OR (task_id=? AND attempt_id=?)) ORDER BY id LIMIT 257')
         .all(run.project_id, run.id, attemptId ?? null, taskId ?? null, attemptId ?? null) as VerificationFact[];
       if (batches.length > 256) gap('progress_verification_truncated');
       for (const batch of batches.slice(0, 256)) {
-        if (batch.feature_id !== run.feature_id) { gap('progress_identity_mismatch'); continue; }
+        if (tableExists('attempt_notifications') && db.prepare('SELECT 1 FROM attempt_notifications WHERE project_id=? AND attempt_id=? AND notification_id IN (?,?,?) LIMIT 1')
+          .get(run.project_id, batch.attempt_id, ...['started', 'finished', 'approval'].map(phase => `verification-observation:${batch.id}:${phase}`))) continue;
         const anchor = attemptById(run.project_id, batch.attempt_id);
-        if (!anchor || anchor.feature_id !== run.feature_id || anchor.run_id !== run.id || anchor.task_id !== batch.task_id) {
-          gap('progress_identity_mismatch'); continue;
-        }
+        if (batch.feature_id !== run.feature_id || !anchor || anchor.feature_id !== run.feature_id || anchor.run_id !== batch.run_id || anchor.task_id !== batch.task_id) { gap('progress_identity_mismatch'); continue; }
         let timedOut = false;
-        if (batch.status !== 'running' && tableExists('check_results')) {
-          const columns = new Set((db.prepare('PRAGMA table_info(check_results)').all() as { name: string }[]).map(c => c.name));
-          if (columns.has('timed_out')) timedOut = Boolean(db.prepare('SELECT 1 FROM check_results WHERE project_id=? AND batch_id=? AND timed_out=1 LIMIT 1').get(run.project_id, batch.id));
+        if (tableExists('check_results')) {
+          const resultColumns = new Set((db.prepare('PRAGMA table_info(check_results)').all() as { name: string }[]).map(c => c.name));
+          if (resultColumns.has('timed_out')) timedOut = Boolean(db.prepare('SELECT 1 FROM check_results WHERE project_id=? AND batch_id=? AND timed_out=1 LIMIT 1').get(run.project_id, batch.id));
         }
         const context = { projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id, taskId: batch.task_id, attemptId: batch.attempt_id };
         for (const observation of projectVerificationProgress({ ...batch, timed_out: timedOut }, context, streamId,
           { historical: verificationHighWater === null || (batch.source_rowid ?? 0) <= verificationHighWater })) {
           emit(run, Date.parse(observation.occurredAt), observation.node === 'verification.started' ? 'Verification started' : 'Verification result',
-            `status=${safe(observation.status)} batch=${safe(batch.id)}`, batch.task_id, {}, observation);
+            'status=' + safe(observation.status) + ' batch=' + safe(batch.id), batch.task_id, {}, observation);
         }
       }
     } catch { unavailable('progress_verification_unavailable'); }
@@ -338,6 +379,7 @@ export function createExecutionProgressLog(options: {
       if (verificationHighWater === null && tableExists('verification_batches')) {
         verificationHighWater = (db.prepare('SELECT coalesce(max(rowid),0) value FROM verification_batches').get() as { value: number }).value;
       }
+      verificationReceipts();
       const highWater = (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
       if (cursor > highWater) { gap('progress_event_cursor_drift'); cursor = 0; }
       const columns = new Set((db.prepare('PRAGMA table_info(state_events)').all() as { name: string }[]).map(c => c.name));
@@ -434,7 +476,8 @@ export function createExecutionProgressLog(options: {
         resumeRequests.delete(key);
         if (observedRunStates.get(key) === state) continue;
         observedRunStates.set(key, state);
-        const nextAction = run.reason === 'approval' ? 'review_approval'
+        const nextAction = run.reason === 'approval' || run.reason?.startsWith('approval_') ? 'review_approval'
+          : ['verification_not_assembled', 'task_check_policy_missing', 'verification_plan_unavailable', 'feature_check_policy_invalid', 'feature_check_scope_missing'].includes(run.reason ?? '') ? 'review_configuration'
           : run.reason === 'user_pause' ? 'request_resume'
           : run.reason?.includes('budget') || run.reason?.includes('exhausted') ? 'review_budget' : 'inspect_failure';
         const observation = projectRunObservation({ schemaVersion: 1, node: 'run.paused', status: 'paused',

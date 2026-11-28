@@ -26,6 +26,16 @@ describe('verification progress boundaries', () => {
     expect(finished).toMatchObject({ status: 'failed', errorCode: 'verification_timeout', nextAction: 'inspect_failure' });
   });
 
+  it.each([
+    [{ ...fact, status: 'error', timed_out_count: 1 }, { status: 'failed', errorCode: 'verification_timeout', nextAction: 'inspect_failure' }],
+    [{ ...fact, status: 'inconclusive', reason_code: 'cancelled', check_count: 1 }, { status: 'cancelled', errorCode: 'verification_cancelled', nextAction: 'request_resume' }],
+    [{ ...fact, status: 'inconclusive', check_count: 0 }, { status: 'pending_reconciliation', errorCode: 'verification_empty', nextAction: 'review_configuration' }],
+    [{ ...fact, status: 'passed', check_count: 1, approval_waiting: true }, { status: 'waiting_manual', nextAction: 'review_approval' }],
+  ])('maps durable verification outcome %#', (input, expected) => {
+    const [finished] = projectVerificationProgress(input, context, 'stream', { historical: true });
+    expect(finished).toMatchObject(expected);
+  });
+
   it('keeps live start and terminal events tied to the same batch and original times', () => {
     const events = projectVerificationProgress({ ...fact, operation: 'TaskVerification.local' }, context, 'stream');
     expect(events).toHaveLength(2);

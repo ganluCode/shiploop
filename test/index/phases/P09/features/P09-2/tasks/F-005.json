@@ -2,6 +2,8 @@
   "schema_version": 2,
   "task_id": "F-005",
   "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-verification-receipt-reader.test.ts", "all": true },
+    { "file": "test/modules/verification/p09-2-verification-lifecycle.test.ts", "all": true },
     { "file": "test/modules/diagnostics/p09-2-verification-progress.test.ts", "all": true },
     { "file": "test/modules/verification/p09-2-verification-consumer.test.ts", "all": true },
     { "file": "test/modules/verification/p03-7-f005-node-task-verification.test.ts", "all": true },
@@ -9,6 +11,7 @@
     { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true },
     { "file": "test/modules/verification/work-task-verification.test.ts", "all": true },
     { "file": "test/modules/delivery/p03-8-f004-feature-verification.test.ts", "all": true },
+    { "file": "test/modules/verification/feature-closeout-verifier.test.ts", "all": true },
     { "file": "test/modules/verification/p03-7-f012-verification-continue.test.ts", "all": true }
   ] }]
 }

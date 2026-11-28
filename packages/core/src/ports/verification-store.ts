@@ -655,6 +655,8 @@ export interface CheckResultMutation {
 
 /** P03-7 / F-002：Verification 访问面（读取 + 同端口下的事务化写入）。 */
 export interface VerificationStore {
+  /** Best-effort operational receipt, isolated from verification and budget authority. */
+  recordObservation?(receipt: import('./verification-observation.js').VerificationObservationReceipt): void;
   /** Persist the supervised identity before acknowledging a check command. */
   confirmCheckProcessInTransaction?(transaction: CommandTransaction, input: {
     readonly projectId: string; readonly batchId: string; readonly checkKey: string;

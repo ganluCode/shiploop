@@ -17,6 +17,7 @@
  * 证据提交，占用保留隔离并拒绝重跑。本入口不运行检查、不启动 Runtime、
  * 不解除人工阻塞，也不建设 P03-9 的通用取消/重启恢复。
  */
+import { verificationReceipt } from './verification-observation.js';
 import { createHash } from 'node:crypto';
 import type { ArtifactPublisher } from './artifact-publish.js';
 import { classifyStoredCodeAttempt } from './code-attempt-budget.js';
@@ -131,6 +132,13 @@ export function createTaskVerificationCompletionService(deps: {
       verificationBatchId: input.verificationBatchId, codeDigest: classified.batch.codeDigest,
       observationDigest: classified.observationDigest, outcome: classified.assessment.outcome,
     }, stopToken ?? undefined);
+    if (receipt.waitingFor === 'approval' && receipt.disposition === 'applied') {
+      try {
+        const batch = deps.verification.getVerificationBatch(identity.projectId, input.verificationBatchId);
+        deps.verification.recordObservation?.({ ...verificationReceipt(batch, 'finished'), phase: 'approval',
+          occurredAtUtcMs: (deps.nowMs ?? Date.now)(), status: 'waiting_manual', nextAction: 'review_approval' });
+      } catch { /* Approval and budget receipts remain authoritative even if observation fails. */ }
+    }
     return { receipt, outcome: classified.assessment.outcome, reason: classified.assessment.reason,
       observationDigest: classified.observationDigest, codeRef, stopConfirmed: receipt.stopConfirmed };
   } };

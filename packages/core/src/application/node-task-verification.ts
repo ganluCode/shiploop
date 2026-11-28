@@ -23,6 +23,7 @@ import { StorageError } from '../ports/errors.js';
 import type { VerificationPlan, VerificationPlanCheck } from './verification-plan.js';
 import type { BaselineEvidence } from './baseline-evidence.js';
 import { BASELINE_OUTPUT_MAX_BYTES, createBaselineEvidenceCollector } from './baseline-evidence.js';
+import { verificationReceipt } from './verification-observation.js';
 import { debugEvent } from './execution-debug.js';
 
 import type { VerificationStopControl } from '../ports/verification-stop.js';
@@ -186,6 +187,7 @@ function protocolFrom(value: unknown): unknown {
 export async function observeNodeCheckProtocol(handle: CommandProcessHandle, expectedTargets: readonly string[]): Promise<{
   readonly handle: CommandProcessHandle;
   readonly report: NodeCheckReport | null;
+  readonly emptyCheck: boolean;
 }> {
   let bytes = 0;
   let line = '';
@@ -212,7 +214,13 @@ export async function observeNodeCheckProtocol(handle: CommandProcessHandle, exp
   };
   const wrapped = { ...handle, output } as CommandProcessHandle;
   // Parsing is complete only after the bounded collector drains the process stream.
-  return { handle: wrapped, get report() { try { return found === undefined ? null : validateNodeCheckReport(found, expectedTargets); } catch { return null; } } };
+  return { handle: wrapped,
+    get report() { try { return found === undefined ? null : validateNodeCheckReport(found, expectedTargets); } catch { return null; } },
+    get emptyCheck() {
+      if (!found || typeof found !== 'object' || (found as Record<string, unknown>).testCount !== 0) return false;
+      try { validateNodeCheckReport({ ...found, testCount: 1 }, expectedTargets); return true; } catch { return false; }
+    },
+  };
 }
 
 export function createNodeTaskVerificationExecutor(options: NodeTaskVerificationOptions) {
@@ -262,11 +270,14 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
     const batchInput = {
       batchId: input.batchId, projectId: input.projectId, featureId: input.featureId, runId: input.runId,
       taskId: input.taskId, attemptId: input.attemptId, executionVersion: input.executionVersion, operation: input.operation,
-      codeDigest: input.codeDigest, policyDigest: input.policyDigest, environmentSummary: input.environmentSummary,
+      codeDigest: input.codeDigest, policyDigest: input.policyDigest, environmentSummary: {
+        ...input.environmentSummary, ...(input.controlRunId ? { verificationControlRunId: input.controlRunId } : {}),
+      },
       checkSnapshot: checks.map(snapshot), selection: { schemaVersion: 1 as const,
         mode: input.selectionMode ?? 'candidates',
         reason: input.plan.status === 'ready' ? 'confirmed verification plan' : 'plan rejected', selectedCheckKeys: checks.map(check => check.checkKey) },
-      startedAtUtcMs: input.startedAtUtcMs ?? now(),
+      startedAtUtcMs: input.plan.status !== 'ready' || checks.length === 0 || input.signal?.aborted
+        || input.deadlineUtcMs !== undefined && now() >= input.deadlineUtcMs ? null : input.startedAtUtcMs ?? now(),
     };
     const mutation = options.atomic.transact('verification.create-batch', tx => {
       let existing;
@@ -290,6 +301,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
     // Another executor may own a running batch even before its first result is
     // saved. Only the existing in-process Promise can be joined safely.
     if (!mutation.created) throw new Error('Verification batch already exists and is still running');
+    if (batch.startedAtUtcMs !== null) observe(batch, 'started', input.controlRunId);
     const registration = options.stopControl?.begin({
       projectId: input.projectId, runId: input.controlRunId ?? input.runId, batchId: input.batchId,
       attemptId: input.attemptId, executionVersion: input.executionVersion, operation: input.operation,
@@ -304,7 +316,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
           registration?.record({ checkKey: check.checkKey, launched: false, stopConfirmed: true,
             exitCode: null, signal: null, forced: null, reason: 'plan_not_ready', gaps: [] });
         }
-        const final = finalize(input, batch.revision, 'inconclusive');
+        const final = finalize(input, batch.revision, 'inconclusive', checks.length === 0 ? 'empty_check_set' : 'plan_not_ready');
         return { batchId: input.batchId, status: final.status as NodeTaskVerificationResult['status'], results: records };
       }
       for (const check of checks) {
@@ -343,17 +355,28 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
         : records.some(item => item.status !== 'passed') ? 'inconclusive' : 'passed';
       const identityStillCurrent = input.assertCurrentIdentity === undefined || await input.assertCurrentIdentity();
       const finalStatus = identityStillCurrent ? status : 'inconclusive';
-      const final = finalize(input, batch.revision, finalStatus as VerificationBatchTerminalStatus);
+      const reasons = records.map(item => item.reason);
+      const reason = reasons.includes('stop_unconfirmed') ? 'stop_unconfirmed'
+        : reasons.find(item => item === 'cancelled' || item === 'timed_out' || item?.endsWith('_deadline_reached'))
+          ?? (identityStillCurrent ? reasons.find(item => item !== null) ?? null : 'source_changed');
+      const final = finalize(input, batch.revision, finalStatus as VerificationBatchTerminalStatus, reason);
       return { batchId: input.batchId, status: final.status as NodeTaskVerificationResult['status'], results: records };
     } finally {
       registration?.complete();
     }
   }
 
-  function finalize(input: NodeTaskVerificationInput, revision: number, status: VerificationBatchTerminalStatus) {
-    return options.atomic.transact('verification.finalize-batch', tx => options.verification.finalizeVerificationBatchInTransaction(tx, {
+  function observe(batch: import('../ports/verification-store.js').VerificationBatchRecord,
+    phase: 'started' | 'finished', controlRunId?: string, reason: string | null = null) {
+    try { options.verification.recordObservation?.(verificationReceipt(batch, phase, controlRunId, reason)); }
+    catch { /* An operational receipt failure never reruns checks or changes their result. */ }
+  }
+  function finalize(input: NodeTaskVerificationInput, revision: number, status: VerificationBatchTerminalStatus, reason: string | null) {
+    const batch = options.atomic.transact('verification.finalize-batch', tx => options.verification.finalizeVerificationBatchInTransaction(tx, {
       projectId: input.projectId, batchId: input.batchId, expectedRevision: revision, status, endedAtUtcMs: now(),
     }));
+    observe(batch, 'finished', input.controlRunId, reason);
+    return batch;
   }
   async function saveNotRun(input: NodeTaskVerificationInput, check: VerificationPlanCheck, reason: string) {
     const resultId = randomUUID();
@@ -418,6 +441,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       }
       else if (resultReason === 'cancelled' || resultReason === 'output_overflow') reason = resultReason;
       else if (!captured.integrity.complete || !captured.output || captured.report === null) reason = 'evidence_incomplete';
+      else if (observed.emptyCheck) reason = 'empty_check_set';
       else if (observed.report === null && await confirmsMissingTest(captured)) {
         status = 'failed';
         reason = 'required_test_missing';

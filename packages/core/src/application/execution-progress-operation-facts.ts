@@ -1,16 +1,25 @@
 import { projectRunObservation } from './run-observation.js';
-import { progressStatus } from './execution-progress-projection.js';
+import { verificationFinishOutcome } from './verification-observation.js';
 import type { RunObservationContext, RunObservationEvent } from '../ports/run-observation.js';
 
 export interface ProgressVerificationFact {
   id: string; revision: number; status: string; started_at: number | null; ended_at: number | null;
   operation?: string; execution_version?: number; timed_out?: boolean;
+  check_count?: number; timed_out_count?: number;
+  reason_code?: string | null; approval_waiting?: boolean;
 }
 export interface ProgressNotificationFact {
   result_id?: string; result_sequence?: number; delivery_id: string; attempt: number; outcome: string;
   occurred_at: number; receipt: string | null; failure_reason?: string | null; delivery_status?: string;
   event_id?: string; channel_id?: string; claim_generation?: number;
 }
+function verificationOutcome(fact: ProgressVerificationFact): Pick<import('../ports/verification-observation.js').VerificationObservationReceipt, 'status' | 'errorCode' | 'nextAction'> {
+  if (fact.approval_waiting && fact.status === 'passed') return { status: 'waiting_manual', nextAction: 'review_approval' };
+  const reason = fact.timed_out || (fact.timed_out_count ?? 0) > 0 ? 'timed_out'
+    : fact.check_count === 0 ? 'empty_check_set' : fact.reason_code ?? null;
+  return verificationFinishOutcome(fact.status, reason);
+}
+
 /** started_at is immutable and belongs to initial revision 1; the terminal revision is durable. */
 export function projectVerificationProgress(fact: ProgressVerificationFact, context: RunObservationContext, streamId: string,
   options: { historical?: boolean } = {}): readonly RunObservationEvent[] {
@@ -29,9 +38,11 @@ export function projectVerificationProgress(fact: ProgressVerificationFact, cont
       if (started.ok) events.push(started.event);
     }
     if (fact.status !== 'running' && fact.ended_at !== null && Number.isSafeInteger(fact.revision) && fact.revision >= 2) {
-      const finished = projectRunObservation({ ...context, ...details, schemaVersion: 1, node: 'verification.finished', status: progressStatus(fact.status),
+      const outcome = verificationOutcome(fact);
+      const finished = projectRunObservation({ ...context, ...details, schemaVersion: 1, node: 'verification.finished', status: outcome.status,
+        ...(outcome.errorCode === undefined ? {} : { errorCode: outcome.errorCode }),
+        ...(outcome.nextAction === undefined ? {} : { nextAction: outcome.nextAction }),
         occurredAt: new Date(fact.ended_at).toISOString(), source: { kind: 'verification_batch', streamId, operationId: fact.id, sequence: fact.revision },
-        ...(fact.status !== 'passed' && fact.timed_out ? { errorCode: 'verification_timeout', nextAction: 'inspect_failure' } : {}),
         ...(fact.started_at !== null && fact.ended_at >= fact.started_at ? { durationMs: fact.ended_at - fact.started_at } : {}),
       });
       if (finished.ok) events.push(finished.event);

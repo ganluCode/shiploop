@@ -19,6 +19,9 @@
  * - 行读取 fail-closed：损坏 JSON 抛 StorageError corrupt，不把原始内容泄漏进错误。
  */
 import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import { verificationObservationId } from '../../ports/verification-observation.js';
+import { projectVerificationReceipt, verificationScope } from '../../application/verification-observation.js';
 import { validateWorkProcessIdentity } from '../../ports/work-resources.js';
 import { StorageError } from '../../ports/errors.js';
 import { validateStableId } from '../../ports/validation.js';
@@ -382,6 +385,36 @@ export function createSqliteVerificationStore(
   }
 
   return {
+    recordObservation(receipt) {
+      assertOpen('VerificationStore.observation');
+      if (!projectVerificationReceipt(receipt, 'validation')) throw new TypeError('Invalid verification observation');
+      atomic.transact('VerificationStore.observation', tx => {
+        const batch = this.getVerificationBatch(receipt.context.projectId, receipt.batchId);
+        const run = tx.getExecutionRun(batch.projectId, receipt.context.runId);
+        if (batch.runId !== receipt.anchorRunId || batch.attemptId !== receipt.context.attemptId || batch.taskId !== receipt.context.taskId
+          || batch.featureId !== receipt.context.featureId || run.featureId !== batch.featureId
+          || batch.executionVersion !== receipt.context.executionVersion || batch.revision !== receipt.batchRevision
+          || receipt.startedAtUtcMs !== batch.startedAtUtcMs || receipt.scope !== verificationScope(batch.operation)
+          || receipt.context.runId !== (batch.environmentSummary.verificationControlRunId ?? batch.runId)
+          || receipt.phase === 'started' && (batch.status !== 'running' || batch.startedAtUtcMs !== receipt.occurredAtUtcMs)
+          || receipt.phase === 'finished' && (batch.status === 'running' || batch.endedAtUtcMs !== receipt.occurredAtUtcMs)
+          || receipt.phase === 'approval' && (batch.status !== 'passed' || receipt.status !== 'waiting_manual' || receipt.nextAction !== 'review_approval')) {
+          throw new StorageError('conflict', 'VerificationStore.observation', 'Verification receipt identity mismatch');
+        }
+        // Reuse the immutable Attempt notification receipt journal, under an
+        // exclusive internal namespace. These rows are never lifecycle commands.
+        const id = verificationObservationId(receipt);
+        const body = JSON.stringify(receipt), digest = createHash('sha256').update(body).digest('hex');
+        const existing = db.prepare('SELECT request_digest FROM attempt_notifications WHERE attempt_id=? AND notification_id=?')
+          .get(batch.attemptId, id) as { request_digest: string } | undefined;
+        if (existing) {
+          if (existing.request_digest !== digest) throw new StorageError('conflict', 'VerificationStore.observation', 'Verification receipt replay conflict');
+          return;
+        }
+        db.prepare('INSERT INTO attempt_notifications (id,project_id,attempt_id,notification_id,request_digest,receipt) VALUES (?,?,?,?,?,?)')
+          .run(randomUUID(), batch.projectId, batch.attemptId, id, digest, body);
+      });
+    },
     confirmCheckProcessInTransaction(_transaction, input) {
       if (!db.inTransaction) throw new TypeError('Verifier confirmation requires a write transaction');
       const batch = this.getVerificationBatch(input.projectId, input.batchId);

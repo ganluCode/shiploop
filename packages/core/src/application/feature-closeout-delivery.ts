@@ -1,3 +1,4 @@
+import { verificationReceipt } from './verification-observation.js';
 import type { FeatureCloseoutKey } from '../ports/feature-closeout.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
 import type { ControlledGitCommitService } from '../ports/controlled-git-commit.js';
@@ -8,7 +9,7 @@ import { createFeatureFinalizationService, type FeatureFinalizationInput, type F
 /** Reuses the business finalization transaction; never repeats successful test commands. */
 export function createFeatureCloseoutDelivery(options: {
   atomic: AtomicCommandStore;
-  verification: Pick<VerificationStore, 'getVerificationBatch' | 'listCheckResults'>;
+  verification: Pick<VerificationStore, 'getVerificationBatch' | 'listCheckResults' | 'recordObservation'>;
   commit: ControlledGitCommitService;
   prepare(key: FeatureCloseoutKey, evidenceRef: string): Promise<{
     inputDigest: string; input: FeatureFinalizationInput; codeDigest: string; policyDigest: string;
@@ -41,6 +42,13 @@ export function createFeatureCloseoutDelivery(options: {
         },
       });
       const result = await finalization.finalize(input);
+      if (result.outcome === 'awaiting_approval') {
+        try {
+          const batch = options.verification.getVerificationBatch(key.projectId, evidenceRef);
+          options.verification.recordObservation?.({ ...verificationReceipt(batch, 'finished', key.runId), phase: 'approval',
+            occurredAtUtcMs: Date.now(), status: 'waiting_manual', nextAction: 'review_approval' });
+        } catch { /* Delivery and approval remain authoritative if diagnostics fail. */ }
+      }
       if (result.outcome === 'completed' && result.deliveryStatus === 'succeeded') return 'completed';
       return result.deliveryStatus === 'pending' ? 'reconcile_required' : 'blocked';
     },
