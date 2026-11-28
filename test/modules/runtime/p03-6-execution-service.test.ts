@@ -168,7 +168,7 @@ describe('P03-6 F-008 ExecutionService', () => {
               projectId: fixture.projectId, attemptId: claimed.receipt.attempt.id, owner: 'owner-1', hostInstanceId: 'host-1',
               executionVersion: claimed.receipt.attempt.executionVersion,
             }, now + 600_000));
-            if (reason === 'run-time') db.prepare('UPDATE runs SET started_at = ?').run(BINDING_NOW);
+            if (reason === 'run-time') db.prepare("UPDATE runs SET started_at = ?, status = 'running'").run(BINDING_NOW);
           }
           if (reason === 'expired-lease') now += 600_000;
           if (reason === 'runtime-budget') db.prepare('UPDATE execution_batches SET runtime_starts = 4').run();

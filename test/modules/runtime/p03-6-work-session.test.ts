@@ -496,8 +496,9 @@ describe('P03-6 F-006 work session store on real SQLite', () => {
       expect(f.db.prepare('SELECT * FROM tasks WHERE id = ?').get('t-1')).toEqual(before.task);
       expect(f.db.prepare('SELECT * FROM execution_batches').all()).toEqual(before.batch);
       expect(f.db.prepare('SELECT * FROM runs').all()).toMatchObject(before.runs.map((row:any)=>{
-        const {status,reason,started_at,revision,updated_at,...identityAndLimits}=row;return identityAndLimits;
+        const {status,reason,started_at,revision,updated_at,active_since,active_time_ms,...identityAndLimits}=row;return identityAndLimits;
       }));
+      expect(f.db.prepare('SELECT active_since, active_time_ms FROM runs WHERE id = ?').get(f.ids.runId)).toEqual({ active_since: NOW, active_time_ms: 0 });
       // Attempt 的业务状态/预算身份不变，仅阶段随执行推进。
       const attempt = f.db.prepare('SELECT status, number, execution_version, owner_id FROM attempts WHERE id = ?').get('attempt-1');
       expect(attempt).toMatchObject({ status: 'preparing', number: 1, execution_version: 1, owner_id: 'owner-1' });
