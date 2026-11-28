@@ -18,7 +18,7 @@ export type RunObservationStage = 'execution' | 'preflight' | 'scheduling' | 'ru
 /** streamId is the trusted data-root namespace, never a file path. No cross-source total order. */
 export type RunObservationSource =
   | { readonly kind: 'state_event'; readonly streamId: string; readonly eventId: string; readonly sequence: number }
-  | { readonly kind: 'git_operation' | 'verification_batch'; readonly streamId: string; readonly operationId: string;
+  | { readonly kind: 'git_operation' | 'verification_batch' | 'feature_closeout'; readonly streamId: string; readonly operationId: string;
       /** Durable operation revision, comparable only within this operation. */ readonly sequence: number }
   | { readonly kind: 'notification_delivery'; readonly streamId: string; readonly operationId: string;
       /** Frozen source state event and channel identity, when the durable delivery row exposes them. */
@@ -89,6 +89,8 @@ export interface RunObservationInput extends RunObservationContext {
   readonly eventId?: string;
   /** Verification subject; a Feature batch can carry an Attempt only as its provenance anchor. */
   readonly verificationScope?: 'task' | 'feature' | 'unknown';
+  readonly verificationBatchId?: string;
+  readonly gitOperationId?: string;
   readonly observationOrigin?: 'live' | 'recovered';
 }
 export interface RunObservationEvent extends RunObservationContext {
@@ -109,6 +111,8 @@ export interface RunObservationEvent extends RunObservationContext {
   readonly stopConfirmed?: boolean;
   readonly executionVersion?: number;
   readonly verificationScope?: 'task' | 'feature' | 'unknown';
+  readonly verificationBatchId?: string;
+  readonly gitOperationId?: string;
   readonly observationOrigin?: 'live' | 'recovered';
 }
 export type RunObservationProjection = { readonly ok: true; readonly event: RunObservationEvent }

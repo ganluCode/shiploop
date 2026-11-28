@@ -1,5 +1,6 @@
 import type { SqliteStorageSession } from './session.js';
 import { readGitPushObservationIdentity } from './git-push-observation.js';
+import { readTaskEvidenceRunIds } from './task-evidence-runs.js';
 import { notificationIdentity } from './notification-identity.js';
 import { createProgressLogWriter } from '../fs/execution-progress-log.js';
 import { createProgressEmitter } from '../../application/execution-progress-emitter.js';
@@ -10,6 +11,7 @@ import { projectCommittedProgressEvent } from '../../application/execution-progr
 import { projectVerificationProgress, projectNotificationProgress } from '../../application/execution-progress-operation-facts.js';
 import { projectVerificationReceipt, verificationScope } from '../../application/verification-observation.js';
 import { projectGitPushReceipt } from '../../application/git-push-observation.js';
+import { closeoutObservationId, projectCloseoutReceipt, type CloseoutObservationReceipt } from '../../application/feature-closeout-observation.js';
 import { gitPushObservationId, type GitPushObservationReceipt } from '../../ports/auto-push.js';
 import { verificationObservationId, type VerificationObservationReceipt } from '../../ports/verification-observation.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -248,6 +250,48 @@ export function createExecutionProgressLog(options: {
     return { run, ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
       ...(resolved.attemptId ? { attemptId: resolved.attemptId } : {}), ...(resolved.sessionId ? { sessionId: resolved.sessionId } : {}) };
   }
+  let closeoutReceiptCursor = 0;
+  function closeoutReceipts() {
+    if (!tableExists('attempt_notifications') || !tableExists('feature_closeouts')) return;
+    try {
+      const rows = db.prepare(`SELECT rowid,project_id,attempt_id,notification_id,request_digest,receipt FROM attempt_notifications
+        WHERE rowid>? AND notification_id LIKE 'feature-closeout-observation:%' ORDER BY rowid LIMIT 257`)
+        .all(closeoutReceiptCursor) as { rowid: number; project_id: string; attempt_id: string; notification_id: string; request_digest: string; receipt: string }[];
+      if (rows.length > 256) gap('progress_closeout_truncated');
+      for (const row of rows.slice(0, 256)) {
+        try {
+          if (Buffer.byteLength(row.receipt) > 8192 || createHash('sha256').update(row.receipt).digest('hex') !== row.request_digest) throw Error('receipt_invalid');
+          const receipt = JSON.parse(row.receipt) as CloseoutObservationReceipt, fact = receipt.record;
+          const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE project_id=? AND id=?')
+            .get(row.project_id, fact.runId) as RunRow | undefined;
+          const anchor = attemptById(row.project_id, row.attempt_id);
+          const ledger = db.prepare('SELECT feature_id,input_digest,revision FROM feature_closeouts WHERE project_id=? AND run_id=?')
+            .get(row.project_id, fact.runId) as { feature_id: string; input_digest: string; revision: number } | undefined;
+          const version = db.prepare('SELECT execution_version FROM attempts WHERE project_id=? AND id=?')
+            .get(row.project_id, row.attempt_id) as { execution_version: number } | undefined;
+          if (row.notification_id !== closeoutObservationId(receipt) || !run || !anchor || !ledger || !version
+            || fact.projectId !== row.project_id || receipt.attemptId !== row.attempt_id
+            || anchor.run_id !== run.id && !readTaskEvidenceRunIds(options.session, fact).has(anchor.run_id)
+            || anchor.feature_id !== run.feature_id || fact.featureId !== run.feature_id || ledger.feature_id !== run.feature_id
+            || fact.inputDigest !== ledger.input_digest || fact.revision > ledger.revision || receipt.batchId !== run.batch_id
+            || receipt.taskId !== anchor.task_id || receipt.executionVersion !== version.execution_version) throw Error('identity_invalid');
+          if (fact.evidenceRef) {
+            const batch = verificationById(row.project_id, fact.evidenceRef);
+            if (!batch || batch.run_id !== run.id || batch.feature_id !== run.feature_id) throw Error('verification_invalid');
+          }
+          if (receipt.gitOperationId) {
+            const git = gitById(row.project_id, receipt.gitOperationId);
+            if (!git || git.run_id !== run.id || git.feature_id !== run.feature_id || git.operation_type !== 'feature_final_commit') throw Error('git_invalid');
+          }
+          const observation = projectCloseoutReceipt(receipt, streamId);
+          if (!observation) throw Error('receipt_invalid');
+          emit(run, receipt.occurredAtUtcMs, 'Feature closeout result', `status=${safe(observation.status)}`, receipt.taskId, {}, observation);
+        } catch { gap('progress_closeout_receipt_invalid'); }
+        finally { closeoutReceiptCursor = row.rowid; }
+      }
+    } catch { unavailable('progress_closeout_unavailable'); }
+  }
+
   let pushReceiptCursor = 0;
   function pushReceipts() {
     if (!tableExists('attempt_notifications') || !tableExists('git_pushes')) return;
@@ -424,6 +468,7 @@ export function createExecutionProgressLog(options: {
       }
       verificationReceipts();
       pushReceipts();
+      closeoutReceipts();
       const highWater = (db.prepare('SELECT coalesce(max(sequence),0) value FROM state_events').get() as { value: number }).value;
       if (cursor > highWater) { gap('progress_event_cursor_drift'); cursor = 0; }
       const columns = new Set((db.prepare('PRAGMA table_info(state_events)').all() as { name: string }[]).map(c => c.name));

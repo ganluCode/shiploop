@@ -11,6 +11,7 @@ import { createFeatureNodeVerificationExecutor } from '../application/node-task-
 import { verifyStoredVerificationOutputs } from '../application/verification-output-evidence.js';
 import { createSqliteFeatureCloseoutContext } from './sqlite/feature-closeout-context.js';
 import { createSqliteFeatureCloseoutStore } from './sqlite/feature-closeout-store.js';
+import { recordCloseoutObservation } from './sqlite/feature-closeout-observation.js';
 import { createSqliteFeatureCloseoutLease } from './sqlite/feature-closeout-lease.js';
 import { createSqliteFeatureCloseoutStopVerifier } from './sqlite/feature-closeout-stop.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
@@ -254,6 +255,12 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
         });
         // The ledger identity survives restart; the separately acquired lease owns live writes.
         const coordinator = createFeatureCloseoutCoordinator({ store: ledger, owner: prior?.owner ?? options.ownerId,
+          onResult: result => {
+            const operation = readDeliveryOperation().sourceOperation;
+            recordCloseoutObservation(session, result, { id: context.anchor.id, taskId: context.anchor.taskId,
+              executionVersion: context.anchor.executionVersion, batchId: context.batch.id,
+              ...(operation ? { operationId: operation.intent.operationId } : {}) }, now);
+          },
           maxRepairs: context.autoFix.status === 'ready' ? context.autoFix.maxRepairs : 0,
           consumers: {
             authorize: async () => { try { assertCurrent(); return { allowed: true, reason: 'authorized' }; }
