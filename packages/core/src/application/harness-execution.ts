@@ -1,8 +1,8 @@
 /** Process-local admission within one trusted scope. No persistence, eviction or automatic retry. */
 import type { HarnessAdapter, HarnessCapabilities, HarnessHandle, HarnessSendReceipt } from '../ports/harness-runtime.js';
 import { assertHarnessRequirements, validateHarnessCapabilities, validateHarnessHandle, validateHarnessSendReceipt } from '../ports/harness-runtime.js';
-import type { RuntimeCancelReceipt, RuntimeExecutionRequest, RuntimeHandle } from '../ports/runtime-execution.js';
-import { isRuntimeError, RuntimeError, validateRuntimeExecutionRequest } from '../ports/runtime-execution.js';
+import type { RuntimeCancelReceipt, RuntimeExecutionRequest, RuntimeHandle, RuntimeUsageReport } from '../ports/runtime-execution.js';
+import { isRuntimeError, RuntimeError, validateRuntimeExecutionRequest, validateRuntimeUsageReport } from '../ports/runtime-execution.js';
 import { stableStringify } from '../ports/feature-plan.js';
 import type { RuntimeAdapterDescriptor } from '../ports/runtime-registry.js';
 import type { RuntimeSession } from './runtime-execution.js';
@@ -17,6 +17,7 @@ export interface HarnessScopeOptions {
 }
 export interface HarnessSession extends RuntimeSession {
   send(): Promise<HarnessSendReceipt>;
+  usage(): Promise<Readonly<RuntimeUsageReport> | null>;
 }
 export interface HarnessExecutionScope {
   start(request: unknown): Promise<HarnessSession>;
@@ -117,7 +118,18 @@ export function createHarnessExecutionScope(
         throw failure('execution_cancelled');
       }
       const session = wrap(request, handle);
+      let finalUsage: RuntimeUsageReport | null | undefined;
+      void session.result.then(value => { finalUsage = value.usage; }, () => undefined);
       const result: HarnessSession = { ...session,
+        async usage() {
+          if (finalUsage !== undefined) return finalUsage === null ? null : freeze(validateRuntimeUsageReport(finalUsage));
+          if (capabilities.usage !== 'supported') return null;
+          try {
+            const value = await handle.usage();
+            if (finalUsage !== undefined) return finalUsage === null ? null : freeze(validateRuntimeUsageReport(finalUsage));
+            return value === null ? null : freeze(validateRuntimeUsageReport(value));
+          } catch (error) { throw adapterFailure(error, 'adapter_usage_failed'); }
+        },
         send: (...args: unknown[]) => send(admission, args),
         cancel: () => cancelHandle(),
       };
