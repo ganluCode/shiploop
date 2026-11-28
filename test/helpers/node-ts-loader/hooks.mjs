@@ -35,7 +35,9 @@ const WORKSPACE_PUBLIC_ENTRY_SOURCES = new Map([
   ['shiploop-core', new URL('index.ts', CORE_SRC_ROOT).href],
   ['shiploop-core/protocol', new URL('protocol.ts', CORE_SRC_ROOT).href],
   ['shiploop-core/assembly', new URL('adapters/composition.ts', CORE_SRC_ROOT).href],
+  ['shiploop-core/logging', new URL('adapters/logging/operational-logging.ts', CORE_SRC_ROOT).href],
   ['shiploop-host', new URL('index.ts', HOST_SRC_ROOT).href],
+  ['shiploop-host/logging', new URL('logging.ts', HOST_SRC_ROOT).href],
 ]);
 
 export async function resolve(specifier, context, next) {

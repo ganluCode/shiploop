@@ -4,6 +4,9 @@
   "projects": [{"id": "shiploop", "tests": [
     {"file": "test/modules/diagnostics/p09-logging-phase-evidence.test.ts", "all": true},
     {"file": "test/modules/diagnostics/p09-evidence-artifacts.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/p09-logging-fixture-contract.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/p09-logging-cli-lifecycle.test.ts", "all": true},
+    {"file": "test/modules/diagnostics/p09-logging-loader.test.js", "all": true},
     {"file": "test/modules/diagnostics/p09-overlap-barrier.test.ts", "all": true}
   ]}]
 }

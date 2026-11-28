@@ -1,0 +1,232 @@
+/** Real Host child; only Runtime behavior and explicitly named fault boundaries are controlled. */
+import { homedir, tmpdir } from 'node:os';
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startHost } from '../../../packages/host/src/runtime/host-startup.ts';
+import type { RunningHost } from '../../../packages/host/src/runtime/host-startup.ts';
+import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src/ports/runtime-capabilities.ts';
+import { validateRuntimeStopEvidence } from '../../../packages/core/src/ports/runtime-execution.ts';
+import { createFakeWorkRuntimeFactory } from '../../../packages/core/src/adapters/testing.ts';
+import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
+import { createExecutionDebug } from '../../../packages/core/src/adapters/fs/execution-debug.ts';
+import { debugEvent } from '../../../packages/core/src/application/execution-debug.ts';
+import type { DebugScope } from '../../../packages/core/src/ports/execution-debug.ts';
+import { createOverlapBarrier } from './overlap-barrier.ts';
+import { projectionFault } from './projection-fault.ts';
+import { fixtureLimits, sentinels, validateFixtureConfig, type LoggingFault } from './scenario-config.ts';
+
+const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string };
+validateFixtureConfig(config);
+if (config.node !== process.version) throw new Error('fixture_node_identity_mismatch');
+const send = (value: object) => { if (process.connected) process.send?.(value); };
+const providers = [{ providerId: 'p09-provider', models: ['p09-script'] }];
+const starts: DebugScope[] = [];
+const stops: { scope: DebugScope; confirmed: boolean; checkedAtUtc: string | null }[] = [];
+const faults: { boundary: string; observed: boolean; code: string }[] = [];
+let host: RunningHost;
+let closing = false;
+let rpc = Promise.resolve();
+let releaseRuntime: (() => void) | undefined;
+const stderrWrite = process.stderr.write.bind(process.stderr);
+const operationalDir = join(config.dataRoot, 'logs', 'operational');
+mkdirSync(operationalDir, { recursive: true });
+const operationalPath = join(operationalDir, 'host.jsonl');
+let operationalBytes = 0;
+let rejectWrite = false;
+// Real operational logger destination. A single controlled failure never writes error text.
+process.stderr.write = ((chunk: unknown, encoding?: unknown, callback?: unknown) => {
+  if (rejectWrite) {
+    rejectWrite = false;
+    const done = typeof encoding === 'function' ? encoding : typeof callback === 'function' ? callback : undefined;
+    faults.push({ boundary: config.fault, observed: true, code: 'log_write_failed' });
+    if (done) queueMicrotask(() => done(new Error('controlled_log_failure')));
+    return false;
+  }
+  const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+  operationalBytes += bytes.length;
+  if (operationalBytes > fixtureLimits.maxFileBytes) throw new Error('host_diagnostic_bound_exceeded');
+  appendFileSync(operationalPath, bytes);
+  return stderrWrite(chunk as string, encoding as BufferEncoding, callback as (() => void) | undefined);
+}) as typeof process.stderr.write;
+
+async function fileFault(scope: DebugScope, rotation: boolean) {
+  // Separate instance of the production writer, same managed layout. It is fully
+  // drained before the Host reads or writes again; no concurrent file owners.
+  await host.core.executionDebug.flush();
+  const writer = createExecutionDebug({ dataRoot: config.dataRoot, maxFileBytes: fixtureLimits.rotationBytes, maxFiles: 3 });
+  await writer.configure({ enabled: true });
+  const base = join(config.dataRoot, 'logs', 'debug', `${scope.batchId}.jsonl`);
+  mkdirSync(join(config.dataRoot, 'logs', 'debug'), { recursive: true });
+  const blocked = rotation ? base + '.2' : base;
+  if (existsSync(base)) rmSync(base);
+  if (rotation) writeFileSync(base, ' '.repeat(fixtureLimits.rotationBytes));
+  mkdirSync(blocked);
+  try {
+    writer.run(scope, () => debugEvent('fixture.fault', { status: 'ready' }));
+    // In the close variant the queued write fails while close drains it.
+    if (config.fault === 'close') await writer.close(); else await writer.flush();
+    const status = writer.status();
+    if (status.writeFailures < 1) throw new Error('log_fault_not_observed');
+    faults.push({ boundary: config.fault, observed: true, code: status.lastError ?? 'unknown' });
+  } finally {
+    await writer.close();
+    rmSync(blocked, { recursive: true, force: true });
+    if (existsSync(base)) rmSync(base);
+  }
+}
+
+host = await startHost({ dataRoot: config.dataRoot, env: process.env,
+  capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers }]),
+  workRecordingMode: 'required',
+  workRuntimeFactory(context) {
+    const factory = createFakeWorkRuntimeFactory({ providers, commandProcess: createCommandProcessAdapter(),
+      toolCommands: { probe: { argv: [process.execPath, '-e', 'process.exitCode=0'], timeoutMs: 5000 } },
+      script: { schemaVersion: 1, steps: [
+        { op: 'read_input', purpose: 'requirements' },
+        { op: 'write_file', path: 'result.txt', content: sentinels.code + '\n' },
+        { op: 'tool_command', name: 'probe' },
+        { op: 'message', role: 'assistant', text: sentinels.output },
+        { op: 'usage', inputTokens: 11, outputTokens: 3, costUsdMicros: null },
+      ], result: { terminal: 'completed', reason: null, exitCode: 0, signal: null, durationMs: 1,
+        usage: { inputTokens: 11, outputTokens: 3, costUsdMicros: null } } },
+    })(context);
+    return { ...factory, entries: factory.entries.map(entry => ({ ...entry, adapter: {
+      async start(request) {
+        if (request.identity.purpose !== 'work') throw new Error('only_work_allowed');
+        const scope: DebugScope = { projectId: request.projectId, featureId: request.featureId,
+          runId: request.identity.runId, taskId: request.identity.taskId, attemptId: request.identity.attemptId,
+          sessionId: request.sessionId };
+        // Production metadata enrichment resolves the authorized Batch identity.
+        starts.push(scope);
+        const released = new Promise<void>(resolve => { releaseRuntime = resolve; });
+        send({ kind: 'runtime_started', identity: scope });
+        await released;
+        if (config.fault === 'write') {
+          rejectWrite = true;
+          host.core.logger.log('warn', 'fixture.write', scope);
+        } else if (config.fault === 'serialization' || config.fault === 'redaction') {
+          const fault = projectionFault(config.fault);
+          host.core.logger.log('info', `fixture.${config.fault}`, fault.fields);
+          if (!fault.observed()) throw new Error('projection_fault_not_observed');
+          faults.push({ boundary: config.fault, observed: true, code: 'log_projection_failed' });
+        }
+        // Do not alter the business request; explicitly probe unknown sensitive fields.
+        host.core.logger.log('info', 'fixture.safe', { ...scope, facts: { prompt: sentinels.prompt,
+          output: sentinels.output, code: sentinels.code, credential: sentinels.credential } });
+        const handle = await entry.adapter.start(request);
+        void handle.stopped.then(stop => {
+          try {
+            const evidence = validateRuntimeStopEvidence(stop);
+            stops.push({ scope, confirmed: evidence.confirmed, checkedAtUtc: evidence.checkedAtUtc });
+          } catch { stops.push({ scope, confirmed: false, checkedAtUtc: null }); }
+        }, () => { stops.push({ scope, confirmed: false, checkedAtUtc: null }); });
+        return handle;
+      },
+    } })) };
+  },
+});
+
+// Recorder fault is injected into the actual publication port and only the first
+// session event chunk. Other evidence/settlement files retain the real publisher.
+if (config.fault === 'recorder-required') {
+  const files = host.core.artifactFileStore;
+  const publish = files.publishStaging.bind(files);
+  let injected = false;
+  files.publishStaging = async (staging, key, ...args) => {
+    const validKey = key as { projectId: string; artifactId: string };
+    const artifact = await host.core.artifactStore.getArtifact(validKey.projectId, validKey.artifactId);
+    if (!injected && artifact.locator.includes('/event-log/')) {
+      injected = true;
+      faults.push({ boundary: 'recorder-required', observed: true, code: 'event_publish_failed' });
+      throw new Error('controlled_recorder_publication_failure');
+    }
+    return publish(staging, key, ...args);
+  };
+}
+
+async function handle(message: Record<string, unknown>) {
+  const id = message.id;
+  if (message.kind === 'close') {
+    if (closing) return;
+    closing = true;
+    releaseRuntime?.();
+    await host.close();
+    send({ kind: 'closed', faults, starts, stops });
+    clearTimeout(watchdog);
+    process.disconnect?.();
+    return;
+  }
+  if (message.kind !== 'control') return;
+  let result: unknown;
+  switch (message.operation) {
+    case 'release-runtime': releaseRuntime?.(); releaseRuntime = undefined; result = { released: true }; break;
+    case 'inspect': result = { starts, stops, faults, debug: host.core.executionDebug.status() }; break;
+    case 'file-fault': {
+      const scope = message.scope as DebugScope;
+      await fileFault(scope, config.fault === 'rotation');
+      result = { faults }; break;
+    }
+    case 'context': {
+      const scopes = message.scopes as DebugScope[];
+      if (scopes.length !== 2 || scopes.some(scope => !starts.some(start => start.runId === scope.runId && start.taskId === scope.taskId))) throw new Error('unknown_work_identity');
+      const readContext = async (scope: DebugScope) => {
+        const records = [];
+        let after = 0;
+        for (let page = 0; page < fixtureLimits.maxPages; page++) {
+          const result = await host.core.executionDebug.read({ runId: scope.runId, taskId: scope.taskId, after, limit: 200 });
+          records.push(...result.records.filter(row => row.event.startsWith('context.')));
+          if (!result.truncated) return { ...result, records };
+          if (result.cursor <= after) throw new Error('context_pagination_stalled');
+          after = result.cursor;
+        }
+        throw new Error('context_pagination_exhausted');
+      };
+      const barrier = createOverlapBarrier(scopes.map(scope => scope.runId!), 5000);
+      const tasks = scopes.map(scope => host.core.executionDebug.run(scope, async () => {
+        debugEvent('context.ready');
+        await barrier.arrive(scope.runId!);
+        debugEvent('context.released');
+      }));
+      for (const task of tasks) void task.catch(() => {});
+      try {
+        await barrier.waitReady();
+        await host.core.executionDebug.flush();
+        const before = await Promise.all(scopes.map(readContext));
+        barrier.release(); await Promise.all(tasks);
+        result = { before, after: await Promise.all(scopes.map(readContext)) };
+      } finally { barrier.dispose(); await Promise.allSettled(tasks); }
+      break;
+    }
+    case 'persistence': {
+      const scope = message.scope as DebugScope;
+      await host.core.executionDebug.flush();
+      const writer = createExecutionDebug({ dataRoot: config.dataRoot, maxFileBytes: fixtureLimits.rotationBytes, maxFiles: 3 });
+      try {
+        await writer.configure({ enabled: true });
+        const path = join(config.dataRoot, 'logs', 'debug', `${scope.batchId}.jsonl`);
+        mkdirSync(join(config.dataRoot, 'logs', 'debug'), { recursive: true });
+        // A genuine old-schema compatible record followed by an incomplete tail.
+        writeFileSync(path, JSON.stringify({ schemaVersion: 1, sequence: 1, time: '2026-01-01T00:00:00.000Z',
+          event: 'legacy.record', phase: 'decision', hostInstanceId: 'old-host', sourceRevision: config.commit, ...scope }) + '\n{"partial":');
+        writer.run(scope, () => debugEvent('persist.first', { count: 0 }));
+        await writer.flush();
+        const first = await writer.read({ batchId: scope.batchId });
+        for (let count = 1; count <= 10; count++) {
+          writer.run(scope, () => debugEvent('persist.record', { count })); await writer.flush();
+        }
+        const page = await writer.read({ batchId: scope.batchId });
+        result = { first, page };
+      } finally { await writer.close(); }
+      break;
+    }
+    default: throw new Error('unknown_control');
+  }
+  send({ kind: `result-${id}`, result });
+}
+
+process.on('message', (message: Record<string, unknown>) => {
+  rpc = rpc.then(() => handle(message)).catch(() => { send({ kind: `result-${message.id}`, error: 'fixture_control_failed' }); });
+});
+process.on('disconnect', () => { if (!closing) void host.close().finally(() => process.exit(1)); });
+const watchdog = setTimeout(() => { void host.close().finally(() => process.exit(9)); }, 240_000);
+send({ kind: 'ready', pid: process.pid, cwd: process.cwd(), home: homedir(), tmpdir: tmpdir() });

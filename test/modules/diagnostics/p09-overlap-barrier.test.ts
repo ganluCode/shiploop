@@ -15,6 +15,16 @@ it('holds both distinct participants until the observer releases them', async ()
   } finally { barrier.dispose(); }
 });
 
+it('rejects unknown arrivals and cancels all pending participants during cleanup', async () => {
+  const barrier = createOverlapBarrier(['run-a', 'run-b'], 1000);
+  const waiting = expect(barrier.arrive('run-a')).rejects.toThrow('disposed');
+  await expect(barrier.arrive('outside')).rejects.toThrow('unknown');
+  const ready = expect(barrier.waitReady()).rejects.toThrow('disposed');
+  barrier.dispose();
+  await Promise.all([waiting, ready]);
+  await expect(barrier.arrive('run-b')).rejects.toThrow('disposed');
+});
+
 it('rejects duplicate identities and incomplete or timed out barriers', async () => {
   expect(() => createOverlapBarrier(['run-a', 'run-a'], 100)).toThrow();
   const barrier = createOverlapBarrier(['run-a', 'run-b'], 20);

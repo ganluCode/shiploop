@@ -1,0 +1,10 @@
+{
+  "schema_version": 2,
+  "task_id": "F-007",
+  "projects": [{"id": "shiploop", "tests": [
+    {"file": "test/modules/diagnostics/p09-logging-normal-query-phase.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/p09-logging-fault-isolation-phase.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/p09-logging-context-overlap-phase.test.ts", "all": true, "level": "integration"},
+    {"file": "test/modules/diagnostics/p09-logging-restart-persistence-phase.test.ts", "all": true, "level": "integration"}
+  ]}]
+}
