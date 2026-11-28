@@ -1,5 +1,5 @@
 import { projectRunObservation } from './run-observation.js';
-import type { RunObservationContext, RunObservationEvent, RunObservationNode, RunObservationSource,
+import type { RunObservationContext, RunObservationEvent, RunObservationNode, RunObservationRuntimeStatus, RunObservationSource,
   RunObservationStatus } from '../ports/run-observation.js';
 
 export interface CommittedProgressEvent {
@@ -38,13 +38,25 @@ export function progressStatus(value: unknown): RunObservationStatus {
 export function projectCommittedProgressEvent(event: CommittedProgressEvent, payload: Readonly<Record<string, unknown>>,
   context: RunObservationContext, streamId: string, git?: ProgressGitFact): RunObservationEvent | undefined {
   let node: RunObservationNode | undefined, status: RunObservationStatus = progressStatus(payload.status);
+  let runtimeStatus: RunObservationRuntimeStatus | undefined;
+  let recordingComplete: boolean | undefined;
+  let stopConfirmed: boolean | undefined;
   let nextAction: import('../ports/run-observation.js').RunObservationNextAction | undefined;
   let source: RunObservationSource = { kind: 'state_event', streamId, eventId: event.id, sequence: event.sequence };
   switch (event.event_type) {
     case 'task.claimed': node = 'task.claimed'; status = 'succeeded'; break;
     case 'work.session.updated':
       if (payload.status === 'started') { node = 'session.started'; status = 'running'; }
-      else if (payload.status === 'ended' || payload.status === 'stopped') { node = 'session.finished'; status = 'unknown'; }
+      else if (payload.status === 'ended' || payload.status === 'stopped') {
+        node = 'session.finished';
+        if (payload.runtimeStatus === 'completed' || payload.runtimeStatus === 'error' || payload.runtimeStatus === 'cancelled' || payload.runtimeStatus === 'unknown') {
+          runtimeStatus = payload.runtimeStatus;
+          status = payload.runtimeStatus === 'completed' ? 'succeeded' : payload.runtimeStatus === 'cancelled' ? 'cancelled'
+            : payload.runtimeStatus === 'error' ? 'failed' : 'unknown';
+        } else status = 'unknown';
+        if (typeof payload.recordingComplete === 'boolean') recordingComplete = payload.recordingComplete;
+        if (typeof payload.stopConfirmed === 'boolean') stopConfirmed = payload.stopConfirmed;
+      }
       break;
     // Existing pause/resume events include command admission. They do not prove
     // process stop or re-entry into execution, even if today's Run has advanced.
@@ -69,8 +81,18 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
   }
   if (!node) return undefined;
   try {
-    const result = projectRunObservation({ ...context, schemaVersion: 1, node, status,
+    const executionVersion = typeof payload.executionVersion === 'number' && Number.isSafeInteger(payload.executionVersion) && payload.executionVersion >= 1
+      ? payload.executionVersion : undefined;
+    const durationMs = typeof payload.durationMs === 'number' && Number.isFinite(payload.durationMs) && payload.durationMs >= 0 ? payload.durationMs : undefined;
+    const errorCode = typeof payload.errorCode === 'string' ? payload.errorCode : context.errorCode;
+    const observation = projectRunObservation({ ...context, schemaVersion: 1, node, status,
+      ...(executionVersion === undefined ? {} : { executionVersion }),
+      ...(durationMs === undefined ? {} : { durationMs }),
+      ...(errorCode === undefined ? {} : { errorCode }),
+      ...(runtimeStatus === undefined ? {} : { runtimeStatus }),
+      ...(recordingComplete === undefined ? {} : { recordingComplete }),
+      ...(stopConfirmed === undefined ? {} : { stopConfirmed }),
       occurredAt: new Date(event.occurred_at).toISOString(), source, ...(nextAction ? { nextAction } : {}) });
-    return result.ok ? result.event : undefined;
+    return observation.ok ? observation.event : undefined;
   } catch { return undefined; }
 }

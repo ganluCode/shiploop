@@ -24,8 +24,12 @@ export type RunObservationSource =
       /** Persistent delivery attempt, not the Work Attempt. */ readonly attempt: number; readonly sequence: number }
   | { readonly kind: 'host_hook'; readonly hostInstanceId: string; readonly sequence: number };
 
+export type RunObservationRuntimeStatus = 'completed' | 'error' | 'cancelled' | 'unknown';
+
 export type RunObservationContext = Pick<LogContext,
-  'projectId' | 'phaseId' | 'featureId' | 'taskId' | 'runId' | 'attemptId' | 'sessionId' | 'batchId' | 'errorCode' | 'durationMs'>;
+  'projectId' | 'phaseId' | 'featureId' | 'taskId' | 'runId' | 'attemptId' | 'sessionId' | 'batchId' | 'errorCode' | 'durationMs'> & {
+    readonly executionVersion?: number;
+  };
 
 const completed = Object.freeze(['succeeded', 'failed', 'cancelled', 'pending_reconciliation', 'waiting_manual', 'unknown'] as const);
 function rule(stage: RunObservationStage, statuses: readonly RunObservationStatus[]) {
@@ -70,7 +74,11 @@ export interface RunObservationInput extends RunObservationContext {
   readonly stage?: RunObservationStage;
   readonly nextAction?: RunObservationNextAction;
   readonly confirmation?: RunObservationConfirmation;
-  /** Optional on fresh projection; if supplied during replay it must match the source identity. */
+  /** Session finish facts are independent of the node status and Task/Feature acceptance. */
+  readonly runtimeStatus?: RunObservationRuntimeStatus;
+  readonly recordingComplete?: boolean;
+  readonly stopConfirmed?: boolean;
+  readonly executionVersion?: number;
   readonly eventId?: string;
 }
 export interface RunObservationEvent extends RunObservationContext {
@@ -84,6 +92,10 @@ export interface RunObservationEvent extends RunObservationContext {
   /** A display hint, never an argv, executable command or authorization. */
   readonly nextAction?: RunObservationNextAction;
   readonly confirmation?: RunObservationConfirmation;
+  readonly runtimeStatus?: RunObservationRuntimeStatus;
+  readonly recordingComplete?: boolean;
+  readonly stopConfirmed?: boolean;
+  readonly executionVersion?: number;
 }
 export type RunObservationProjection = { readonly ok: true; readonly event: RunObservationEvent }
   | { readonly ok: false; readonly code: 'invalid_run_observation' | 'unsupported_run_observation_version' };

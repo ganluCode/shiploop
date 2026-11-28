@@ -214,6 +214,12 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
             expectedRevision: workSession.revision, kind: 'ended', executionStage: targetStatus === 'verifying' ? 'verification' : 'runtime',
             resultRef: valid.kind === 'runtime_settled' ? valid.evidenceRef : null,
             ...(runtime.result?.providerSessionId == null ? {} : { providerSessionId: runtime.result.providerSessionId }),
+            runtimeStatus: runtime.result?.terminal === 'completed' ? 'completed' as const
+              : runtime.result?.terminal === 'cancelled' ? 'cancelled' as const : 'error' as const,
+            recordingComplete: runtime.recording.complete,
+            ...(runtime.stopped === null ? {} : { stopConfirmed: runtime.stopped.confirmed }),
+            ...(runtime.failure === null ? {} : { errorCode: runtime.failure.reason }),
+            ...(runtime.result?.durationMs == null ? {} : { durationMs: runtime.result.durationMs }),
             recordingGaps: recordingGaps.length <= 32 ? recordingGaps : [...recordingGaps.slice(0, 31), 'gaps_overflow'] });
           if (runtime.stopped?.confirmed) sessions.applyWorkSessionProgressInTransaction(transaction, { ...identity,
             sessionId: runtime.sessionId, expectedRevision: ended.session.revision, kind: 'stopped' });

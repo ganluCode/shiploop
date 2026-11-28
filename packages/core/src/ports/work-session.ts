@@ -278,6 +278,7 @@ export function validateWorkSessionCreateInput(
 
 export const WORK_SESSION_PROGRESS_KINDS = ['started', 'ended', 'stopped', 'activity'] as const;
 export type WorkSessionProgressKind = (typeof WORK_SESSION_PROGRESS_KINDS)[number];
+export type WorkSessionRuntimeStatus = 'completed' | 'error' | 'cancelled' | 'unknown';
 
 /** P03-6 / F-006：Session 推进输入（started/ended/stopped/activity + 可选诊断元数据）。 */
 export interface WorkSessionProgressInput extends WorkResourceIdentity {
@@ -290,13 +291,20 @@ export interface WorkSessionProgressInput extends WorkResourceIdentity {
   readonly nativeRef?: WorkSessionNativeRef | null;
   readonly recordingWatermark?: number | null;
   readonly recordingGaps?: readonly string[] | null;
+  /** Frozen diagnostic facts attached only to the ended Session event. */
+  readonly runtimeStatus?: WorkSessionRuntimeStatus | null;
+  readonly recordingComplete?: boolean | null;
+  readonly stopConfirmed?: boolean | null;
+  readonly errorCode?: string | null;
+  readonly durationMs?: number | null;
 }
 
 const PROGRESS_KEYS_BY_KIND: Readonly<Record<WorkSessionProgressKind, readonly string[]>> = {
   started: ['projectId', 'attemptId', 'owner', 'hostInstanceId', 'executionVersion', 'sessionId',
     'expectedRevision', 'kind', 'executionStage', 'providerSessionId', 'nativeRef'],
   ended: ['projectId', 'attemptId', 'owner', 'hostInstanceId', 'executionVersion', 'sessionId',
-    'expectedRevision', 'kind', 'executionStage', 'resultRef', 'recordingWatermark', 'recordingGaps', 'providerSessionId'],
+    'expectedRevision', 'kind', 'executionStage', 'resultRef', 'recordingWatermark', 'recordingGaps', 'providerSessionId',
+    'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'errorCode', 'durationMs'],
   stopped: ['projectId', 'attemptId', 'owner', 'hostInstanceId', 'executionVersion', 'sessionId',
     'expectedRevision', 'kind', 'executionStage', 'recordingWatermark', 'recordingGaps'],
   activity: ['projectId', 'attemptId', 'owner', 'hostInstanceId', 'executionVersion', 'sessionId',
@@ -320,6 +328,20 @@ export function validateWorkSessionProgressInput(
   const executionStage = object.executionStage === undefined || object.executionStage === null
     ? null
     : validateEnum(object.executionStage, ATTEMPT_EXECUTION_STAGES, context, 'executionStage');
+  const runtimeStatus = object.runtimeStatus === undefined ? null
+    : validateEnum(object.runtimeStatus, ['completed', 'error', 'cancelled', 'unknown'] as const, context, 'runtimeStatus');
+  const recordingComplete = object.recordingComplete === undefined ? null
+    : typeof object.recordingComplete === 'boolean' ? object.recordingComplete : (() => { throw validationError(context, 'recordingComplete', '必须是布尔值', object.recordingComplete); })();
+  const stopConfirmed = object.stopConfirmed === undefined ? null
+    : typeof object.stopConfirmed === 'boolean' ? object.stopConfirmed : (() => { throw validationError(context, 'stopConfirmed', '必须是布尔值', object.stopConfirmed); })();
+  const errorCode = object.errorCode === undefined || object.errorCode === null ? null
+    : validateStableId(object.errorCode, context, 'errorCode');
+  const durationMs = object.durationMs === undefined || object.durationMs === null ? null
+    : typeof object.durationMs === 'number' && Number.isFinite(object.durationMs) && object.durationMs >= 0
+      ? object.durationMs : (() => { throw validationError(context, 'durationMs', '必须是非负有限数', object.durationMs); })();
+  if (kind !== 'ended' && [runtimeStatus, recordingComplete, stopConfirmed, errorCode, durationMs].some(value => value !== null)) {
+    throw validationError(context, 'input', 'Runtime 结束事实只能附加到 ended Session', object);
+  }
   return {
     ...identity, sessionId, expectedRevision, kind, executionStage,
     resultRef: object.resultRef === undefined ? null : validateOptionalStableId(object.resultRef, context, 'resultRef'),
@@ -335,6 +357,7 @@ export function validateWorkSessionProgressInput(
     recordingGaps: object.recordingGaps === undefined
       ? null
       : validateOptionalRecordingGaps(object.recordingGaps, context, 'recordingGaps'),
+    runtimeStatus, recordingComplete, stopConfirmed, errorCode, durationMs,
   };
 }
 

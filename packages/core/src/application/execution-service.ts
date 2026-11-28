@@ -369,6 +369,9 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
           expectedRevision: reservedSession.revision,
           kind: 'ended',
           executionStage: 'runtime',
+          runtimeStatus: 'error',
+          recordingComplete: false,
+          ...(isRuntimeError(error) ? { errorCode: error.reason } : {}),
           recordingGaps: [`runtime_start_failed:${isRuntimeError(error) ? error.kind : 'process'}`],
         });
       } catch {

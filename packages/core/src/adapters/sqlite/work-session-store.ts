@@ -122,7 +122,8 @@ export function createSqliteWorkSessionStore(
   }
 
   function appendSessionEvent(input: { projectId: string; attemptId: string }, attempt: AttemptIdentityRow,
-    sessionId: string, revision: number, status: WorkSessionStatus, stage: AttemptExecutionStage, timestamp: number): string {
+    sessionId: string, revision: number, status: WorkSessionStatus, stage: AttemptExecutionStage, timestamp: number,
+    observation?: Pick<WorkSessionProgressInput, 'runtimeStatus' | 'recordingComplete' | 'stopConfirmed' | 'errorCode' | 'durationMs'>): string {
     const eventId = randomUUID();
     const sequence = db.prepare<[], { next: number }>(
       'SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM state_events').get()!.next;
@@ -130,7 +131,13 @@ export function createSqliteWorkSessionStore(
       event_type, aggregate_type, aggregate_id, aggregate_revision, payload, occurred_at, operation_id,
       run_id, attempt_id, execution_stage) VALUES (?, ?, 1, ?, ?, ?, ?, 'session', ?, ?, ?, ?, NULL, ?, ?, ?)`)
       .run(eventId, timestamp, timestamp, input.projectId, sequence, WORK_SESSION_EVENT_TYPE, sessionId,
-        revision, JSON.stringify({ schemaVersion: WORK_SESSION_SCHEMA_VERSION, status, executionStage: stage }),
+        revision, JSON.stringify({ schemaVersion: WORK_SESSION_SCHEMA_VERSION, status, executionStage: stage,
+          executionVersion: attempt.execution_version,
+          ...(observation?.runtimeStatus == null ? {} : { runtimeStatus: observation.runtimeStatus }),
+          ...(observation?.recordingComplete == null ? {} : { recordingComplete: observation.recordingComplete }),
+          ...(observation?.stopConfirmed == null ? {} : { stopConfirmed: observation.stopConfirmed }),
+          ...(observation?.errorCode == null ? {} : { errorCode: observation.errorCode }),
+          ...(observation?.durationMs == null ? {} : { durationMs: observation.durationMs }) }),
         timestamp, attempt.run_id, input.attemptId, stage);
     return eventId;
   }
@@ -268,7 +275,7 @@ export function createSqliteWorkSessionStore(
     }
     // activity 推进只刷新最后活动/水位元数据，不写状态事件。
     const eventId = input.kind === 'activity' ? null
-      : appendSessionEvent(input, attempt, input.sessionId, nextRevision, nextStatus, nextStage, timestamp);
+      : appendSessionEvent(input, attempt, input.sessionId, nextRevision, nextStatus, nextStage, timestamp, input);
     const next = readSessionRow(input.sessionId);
     if (!next) fail('corrupt', operation, 'Work session missing after update', input.sessionId, input.projectId);
     return { session: sessionFromRow(next!), eventId };

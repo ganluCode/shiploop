@@ -3,6 +3,7 @@ import { resolveProgressIdentity } from '../../../packages/core/src/application/
 import type { ProgressIdentityReader } from '../../../packages/core/src/application/execution-progress-identity.ts';
 import { projectCommittedProgressEvent, PROGRESS_NODE_SOURCES } from '../../../packages/core/src/application/execution-progress-projection.ts';
 import { projectVerificationProgress, projectNotificationProgress } from '../../../packages/core/src/application/execution-progress-operation-facts.ts';
+import { runObservationLogFields } from '../../../packages/core/src/application/run-observation.ts';
 import { createProgressEmitter } from '../../../packages/core/src/application/execution-progress-emitter.ts';
 import { createStructuredLogger } from '../../../packages/core/src/application/structured-log.ts';
 import type { StructuredLogRecord } from '../../../packages/core/src/ports/structured-log.ts';
@@ -64,6 +65,27 @@ it('[case:history-replay] keeps stable source identities across duplicates, out-
   expect(projectCommittedProgressEvent({ ...fact }, { status: 'started' }, { ...context, phaseId: 'phase' }, 'root-1')!.eventId).toBe(first.eventId);
   expect(projectCommittedProgressEvent(fact, { status: 'started' }, context, 'root-2')!.eventId).not.toBe(first.eventId);
   expect(JSON.stringify(first)).not.toContain('PRIVATE');
+});
+it('[case:session-finished-facts] projects the frozen Runtime, recording and stop facts without implying Task or Feature success', () => {
+  const projected = projectCommittedProgressEvent(fact, {
+    status: 'ended', runtimeStatus: 'completed', recordingComplete: true,
+    stopConfirmed: false, executionVersion: 3, durationMs: 42,
+  }, context, 'root')!;
+  expect(projected).toMatchObject({ node: 'session.finished', status: 'succeeded', executionVersion: 3,
+    runtimeStatus: 'completed', recordingComplete: true, stopConfirmed: false, durationMs: 42 });
+  expect(projected).not.toHaveProperty('taskPassed');
+  expect(projected).not.toHaveProperty('featureDelivered');
+  expect(runObservationLogFields(projected)).toMatchObject({ facts: { result: {
+    executionVersion: 3, runtimeStatus: 'completed', recordingComplete: true, stopConfirmed: false,
+  } } });
+});
+
+it('[case:session-finished-unknown] keeps missing Runtime facts unknown instead of inferring success', () => {
+  const projected = projectCommittedProgressEvent(fact, { status: 'ended' }, context, 'root')!;
+  expect(projected).toMatchObject({ node: 'session.finished', status: 'unknown' });
+  expect(projected).not.toHaveProperty('runtimeStatus');
+  expect(projected).not.toHaveProperty('recordingComplete');
+  expect(projected).not.toHaveProperty('stopConfirmed');
 });
 it('[case:no-inferred-success] does not infer completion from admission, session end, or missing status', () => {
   expect(projectCommittedProgressEvent({ ...fact, event_type: 'execution.run.dispatched' }, {}, context, 'root')).toBeUndefined();

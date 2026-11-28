@@ -265,7 +265,7 @@ describe('P03-6 F-006 work session store on real SQLite', () => {
       expect(event).toMatchObject({ event_type: WORK_SESSION_EVENT_TYPE, aggregate_type: 'session',
         aggregate_id: 'session-1', aggregate_revision: 1, project_id: f.box.projectId,
         attempt_id: 'attempt-1', run_id: f.ids.runId, execution_stage: 'preflight' });
-      expect(JSON.parse(String(event.payload))).toEqual({ schemaVersion: 1, status: 'reserved', executionStage: 'preflight' });
+      expect(JSON.parse(String(event.payload))).toEqual({ schemaVersion: 1, status: 'reserved', executionStage: 'preflight', executionVersion: 1 });
       // 读取面：按 ID / 按 Attempt 关联读取同一记录；未绑定前为 null。
       expect(store.getWorkSession(f.box.projectId, 'session-1')).toEqual(created.session);
       expect(store.getAttemptWorkSession(f.box.projectId, 'attempt-1')).toEqual(created.session);
@@ -340,7 +340,8 @@ describe('P03-6 F-006 work session store on real SQLite', () => {
       expect(eventCount()).toBe(beforeActivity);
 
       const ended = store.applyWorkSessionProgress(f.progressInput({ kind: 'ended', expectedRevision: 3,
-        resultRef: 'result-1', recordingWatermark: 8, executionStage: 'verification' }));
+        resultRef: 'result-1', recordingWatermark: 8, executionStage: 'verification', runtimeStatus: 'completed',
+        recordingComplete: true, stopConfirmed: false, durationMs: 42 }));
       expect(ended.session).toMatchObject({ status: 'ended', endedAtUtcMs: NOW, resultRef: 'result-1', recordingWatermark: 8, executionStage: 'verification' });
       expect(f.db.prepare('SELECT execution_stage FROM attempts WHERE id = ?').get('attempt-1')).toEqual({ execution_stage: 'verification' });
 
@@ -350,6 +351,8 @@ describe('P03-6 F-006 work session store on real SQLite', () => {
       const events = f.db.prepare("SELECT aggregate_revision, payload FROM state_events WHERE aggregate_type = 'session' ORDER BY sequence").all() as { aggregate_revision: number; payload: string }[];
       expect(events.map(e => e.aggregate_revision)).toEqual([1, 2, 4, 5]);
       expect(events.map(e => JSON.parse(e.payload).status)).toEqual(['reserved', 'started', 'ended', 'stopped']);
+      expect(JSON.parse(events[2]!.payload)).toMatchObject({ executionVersion: 1, runtimeStatus: 'completed',
+        recordingComplete: true, stopConfirmed: false, durationMs: 42 });
     } finally { f.box.close(); }
   });
 

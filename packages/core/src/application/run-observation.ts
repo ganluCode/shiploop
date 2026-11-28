@@ -2,12 +2,13 @@ import { createHash } from 'node:crypto';
 import { projectLogFields } from './structured-log.js';
 import { RUN_OBSERVATION_NEXT_ACTIONS, RUN_OBSERVATION_NODE_RULES, RUN_OBSERVATION_SCHEMA_VERSION } from '../ports/run-observation.js';
 import type { RunObservationContext, RunObservationEvent, RunObservationNextAction, RunObservationNode, RunObservationProjection,
-  RunObservationSource, RunObservationStatus } from '../ports/run-observation.js';
+  RunObservationRuntimeStatus, RunObservationSource, RunObservationStatus } from '../ports/run-observation.js';
 import type { LogFields } from '../ports/structured-log.js';
 
 const contextKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId',
-  'batchId', 'errorCode', 'durationMs'] as const;
-const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation'] as const;
+  'batchId', 'errorCode', 'durationMs', 'executionVersion'] as const;
+const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation',
+  'runtimeStatus', 'recordingComplete', 'stopConfirmed'] as const;
 
 /** Read only allowlisted own data attributes; never run accessors, toJSON or payload traversal. */
 function data(input: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -61,6 +62,14 @@ function requireSemantics(node: RunObservationNode, raw: Record<string, unknown>
   if (node === 'notification.delivered' && raw.confirmation !== 'delivery_confirmed') throw new Error('invalid_run_observation');
   if (raw.confirmation !== undefined && !(node === 'run.started' && raw.confirmation === 'execution_entered')
     && !(node === 'notification.delivered' && raw.confirmation === 'delivery_confirmed')) throw new Error('invalid_run_observation');
+  if (raw.runtimeStatus !== undefined && (node !== 'session.finished' || !['completed', 'error', 'cancelled', 'unknown'].includes(String(raw.runtimeStatus)))) {
+    throw new Error('invalid_run_observation');
+  }
+  if ((raw.recordingComplete !== undefined || raw.stopConfirmed !== undefined) && node !== 'session.finished') {
+    throw new Error('invalid_run_observation');
+  }
+  if (raw.recordingComplete !== undefined && typeof raw.recordingComplete !== 'boolean') throw new Error('invalid_run_observation');
+  if (raw.stopConfirmed !== undefined && typeof raw.stopConfirmed !== 'boolean') throw new Error('invalid_run_observation');
 }
 
 /** Pure, bounded safety boundary. It neither reads facts nor writes/logs/authorizes anything. */
@@ -79,15 +88,24 @@ export function projectRunObservation(input: unknown): RunObservationProjection 
     if (raw.nextAction !== undefined && !RUN_OBSERVATION_NEXT_ACTIONS.includes(raw.nextAction as RunObservationNextAction)) throw new Error('invalid_run_observation');
     const context = data(raw, contextKeys), projected = projectLogFields(context);
     if (!projected.ok) throw new Error('invalid_run_observation');
-    for (const key of Object.keys(context)) if (projected.fields[key as keyof RunObservationContext] !== context[key]) throw new Error('invalid_run_observation');
+    const executionVersion = context.executionVersion;
+    if (executionVersion !== undefined && (typeof executionVersion !== 'number' || !Number.isSafeInteger(executionVersion) || executionVersion < 1)) throw new Error('invalid_run_observation');
+    for (const key of Object.keys(context)) {
+      if (key === 'executionVersion') continue;
+      if ((projected.fields as Readonly<Record<string, unknown>>)[key] !== context[key]) throw new Error('invalid_run_observation');
+    }
     const source = sourceFrom(raw.source), eventId = identity(node, source);
     if (raw.eventId !== undefined && raw.eventId !== eventId) throw new Error('invalid_run_observation');
     requireSemantics(node, raw, source);
     return Object.freeze({ ok: true, event: Object.freeze({ ...projected.fields,
       schemaVersion: RUN_OBSERVATION_SCHEMA_VERSION, eventId, node, occurredAt: raw.occurredAt, source,
       stage: rule.stage, status: status as RunObservationStatus,
+      ...(executionVersion === undefined ? {} : { executionVersion }),
       ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as RunObservationEvent['nextAction'] } : {}),
       ...(raw.confirmation !== undefined ? { confirmation: raw.confirmation as RunObservationEvent['confirmation'] } : {}),
+      ...(raw.runtimeStatus !== undefined ? { runtimeStatus: raw.runtimeStatus as RunObservationRuntimeStatus } : {}),
+      ...(raw.recordingComplete !== undefined ? { recordingComplete: raw.recordingComplete as boolean } : {}),
+      ...(raw.stopConfirmed !== undefined ? { stopConfirmed: raw.stopConfirmed as boolean } : {}),
     }) });
   } catch { return Object.freeze({ ok: false, code: 'invalid_run_observation' }); }
 }
@@ -118,7 +136,15 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
     stage: event.stage, status: event.status, sequence: source.sequence,
     ...(source.kind === 'host_hook' ? { hostInstanceId: source.hostInstanceId } : {}),
     ...('operationId' in source ? { operationId: source.operationId } : {}),
-    ...(event.nextAction ? { facts: { result: { status: event.nextAction } } } : {}),
+    ...(event.nextAction ? { facts: { result: { status: event.nextAction,
+      ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
+      ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
+      ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }) } } } :
+      event.runtimeStatus !== undefined || event.recordingComplete !== undefined || event.stopConfirmed !== undefined
+        ? { facts: { result: { ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
+          ...(event.runtimeStatus === undefined ? {} : { runtimeStatus: event.runtimeStatus }),
+          ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
+          ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }) } } } : {}),
   });
   return fields.ok ? fields.fields : null;
 }

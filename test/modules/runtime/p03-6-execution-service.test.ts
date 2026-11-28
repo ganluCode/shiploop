@@ -115,6 +115,9 @@ describe('P03-6 F-008 ExecutionService', () => {
       held(fixture);
       expect(existsSync(proof(fixture))).toBe(false);
       expect(sessions.getWorkSession(fixture.projectId, 'session-t-1-1')).toMatchObject({ status: 'ended', recordingGaps: ['runtime_start_failed:process'] });
+      const sessionEvents = fixture.session.database.prepare("SELECT payload FROM state_events WHERE aggregate_type = 'session' ORDER BY sequence").all() as { payload: string }[];
+      expect(sessionEvents.map(event => JSON.parse(event.payload).status)).toEqual(['reserved', 'ended']);
+      expect(JSON.parse(sessionEvents[1]!.payload)).toMatchObject({ runtimeStatus: 'error', recordingComplete: false, errorCode: 'injected_start_failure' });
       await expect(service.start(fixture.bindingInput(claimed, { sessionId: 'session-new' }))).rejects.toThrow();
       starts(fixture, 1);
     } finally { fixture.close(); }
