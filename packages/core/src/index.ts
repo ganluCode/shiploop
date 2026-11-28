@@ -272,6 +272,8 @@ export * from './application/execution-preview.js';
 export * from './application/execution-start.js';
 export * from './application/execution-resume.js';
 export * from './application/execution-budget-revise.js';
+export * from './ports/run-observation.js';
+export { projectRunObservation, compareRunObservationSources, runObservationLogFields } from './application/run-observation.js';
 export * from './ports/structured-log.js';
 export { createStructuredLogger, projectLogFields, summarizeLogTokens } from './application/structured-log.js';
 export type { LogProjection } from './application/structured-log.js';

@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "task_id": "F-001",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        { "file": "test/modules/diagnostics/run-observation.test.ts", "all": true, "level": "unit" },
+        { "file": "test/modules/diagnostics/structured-log.test.ts", "all": true, "level": "unit" },
+        { "file": "test/modules/events/events-contract.test.ts", "all": true, "level": "unit" },
+        { "file": "test/modules/runtime/p03-6-runtime-execution-contract.test.ts", "all": true, "level": "unit" }
+      ]
+    }
+  ]
+}

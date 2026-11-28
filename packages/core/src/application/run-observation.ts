@@ -1,0 +1,124 @@
+import { createHash } from 'node:crypto';
+import { projectLogFields } from './structured-log.js';
+import { RUN_OBSERVATION_NEXT_ACTIONS, RUN_OBSERVATION_NODE_RULES, RUN_OBSERVATION_SCHEMA_VERSION } from '../ports/run-observation.js';
+import type { RunObservationContext, RunObservationEvent, RunObservationNextAction, RunObservationNode, RunObservationProjection,
+  RunObservationSource, RunObservationStatus } from '../ports/run-observation.js';
+import type { LogFields } from '../ports/structured-log.js';
+
+const contextKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId',
+  'batchId', 'errorCode', 'durationMs'] as const;
+const envelopeKeys = ['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation'] as const;
+
+/** Read only allowlisted own data attributes; never run accessors, toJSON or payload traversal. */
+function data(input: unknown, keys: readonly string[]): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Reflect.ownKeys(input).length > 64
+    || Object.getOwnPropertyDescriptor(input, 'toJSON')) throw new Error('invalid_run_observation');
+  const result: Record<string, unknown> = Object.create(null);
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(input, key);
+    if (!descriptor) continue;
+    if (!('value' in descriptor)) throw new Error('invalid_run_observation');
+    if (descriptor.value !== undefined) result[key] = descriptor.value;
+  }
+  return result;
+}
+/** Reuse the delivered P09-1 identifier policy rather than creating another sanitizer. */
+function identifier(value: unknown): string {
+  const projected = projectLogFields({ operationId: value });
+  if (!projected.ok || typeof value !== 'string' || projected.fields.operationId !== value) throw new Error('invalid_run_observation');
+  return value;
+}
+function sequence(value: unknown, minimum = 0): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) throw new Error('invalid_run_observation');
+  return value;
+}
+function sourceFrom(input: unknown): RunObservationSource {
+  const raw = data(input, ['kind', 'streamId', 'eventId', 'operationId', 'hostInstanceId', 'sequence', 'attempt']);
+  const seq = sequence(raw.sequence);
+  switch (raw.kind) {
+    case 'host_hook': return Object.freeze({ kind: raw.kind, hostInstanceId: identifier(raw.hostInstanceId), sequence: seq });
+    case 'state_event': return Object.freeze({ kind: raw.kind, streamId: identifier(raw.streamId), eventId: identifier(raw.eventId), sequence: seq });
+    case 'git_operation':
+    case 'verification_batch': return Object.freeze({ kind: raw.kind, streamId: identifier(raw.streamId), operationId: identifier(raw.operationId), sequence: seq });
+    case 'notification_delivery': return Object.freeze({ kind: raw.kind, streamId: identifier(raw.streamId), operationId: identifier(raw.operationId),
+      attempt: sequence(raw.attempt, 1), sequence: seq });
+    default: throw new Error('invalid_run_observation');
+  }
+}
+function identity(node: RunObservationNode, source: RunObservationSource): string {
+  const key = source.kind === 'state_event' ? [source.kind, source.streamId, source.eventId]
+    : source.kind === 'host_hook' ? [source.kind, source.hostInstanceId, source.sequence]
+    : [source.kind, source.streamId, source.operationId,
+      ...(source.kind === 'notification_delivery' ? [source.attempt] : []), source.sequence];
+  // Tuple encoding avoids delimiter collisions; neither time nor optional correlation enrichments change identity.
+  return `runobs_v1_${createHash('sha256').update(JSON.stringify([...key, node])).digest('hex')}`;
+}
+function requireSemantics(node: RunObservationNode, raw: Record<string, unknown>, source: RunObservationSource): void {
+  if (node.startsWith('git.') && source.kind !== 'git_operation'
+    || node.startsWith('verification.') && source.kind !== 'verification_batch'
+    || node.startsWith('notification.') && source.kind !== 'notification_delivery') throw new Error('invalid_run_observation');
+  if (node === 'run.started' && (raw.confirmation !== 'execution_entered' || !raw.runId)) throw new Error('invalid_run_observation');
+  if (node === 'notification.delivered' && raw.confirmation !== 'delivery_confirmed') throw new Error('invalid_run_observation');
+  if (raw.confirmation !== undefined && !(node === 'run.started' && raw.confirmation === 'execution_entered')
+    && !(node === 'notification.delivered' && raw.confirmation === 'delivery_confirmed')) throw new Error('invalid_run_observation');
+}
+
+/** Pure, bounded safety boundary. It neither reads facts nor writes/logs/authorizes anything. */
+export function projectRunObservation(input: unknown): RunObservationProjection {
+  try {
+    const raw = data(input, [...envelopeKeys, ...contextKeys]);
+    if (raw.schemaVersion !== RUN_OBSERVATION_SCHEMA_VERSION) {
+      return Object.freeze({ ok: false, code: 'unsupported_run_observation_version' });
+    }
+    if (typeof raw.node !== 'string' || !Object.hasOwn(RUN_OBSERVATION_NODE_RULES, raw.node)) throw new Error('invalid_run_observation');
+    const node = raw.node as RunObservationNode, rule = RUN_OBSERVATION_NODE_RULES[node];
+    const status = raw.status === undefined ? 'unknown' : raw.status;
+    if (!rule.statuses.includes(status as RunObservationStatus) || raw.stage !== undefined && raw.stage !== rule.stage) throw new Error('invalid_run_observation');
+    if (typeof raw.occurredAt !== 'string' || raw.occurredAt.length !== 24
+      || new Date(raw.occurredAt).toISOString() !== raw.occurredAt) throw new Error('invalid_run_observation');
+    if (raw.nextAction !== undefined && !RUN_OBSERVATION_NEXT_ACTIONS.includes(raw.nextAction as RunObservationNextAction)) throw new Error('invalid_run_observation');
+    const context = data(raw, contextKeys), projected = projectLogFields(context);
+    if (!projected.ok) throw new Error('invalid_run_observation');
+    for (const key of Object.keys(context)) if (projected.fields[key as keyof RunObservationContext] !== context[key]) throw new Error('invalid_run_observation');
+    const source = sourceFrom(raw.source), eventId = identity(node, source);
+    if (raw.eventId !== undefined && raw.eventId !== eventId) throw new Error('invalid_run_observation');
+    requireSemantics(node, raw, source);
+    return Object.freeze({ ok: true, event: Object.freeze({ ...projected.fields,
+      schemaVersion: RUN_OBSERVATION_SCHEMA_VERSION, eventId, node, occurredAt: raw.occurredAt, source,
+      stage: rule.stage, status: status as RunObservationStatus,
+      ...(raw.nextAction !== undefined ? { nextAction: raw.nextAction as RunObservationEvent['nextAction'] } : {}),
+      ...(raw.confirmation !== undefined ? { confirmation: raw.confirmation as RunObservationEvent['confirmation'] } : {}),
+    }) });
+  } catch { return Object.freeze({ ok: false, code: 'invalid_run_observation' }); }
+}
+
+/** Comparable only in the same durable event stream, operation, delivery attempt or Host instance. */
+export function compareRunObservationSources(a: RunObservationSource, b: RunObservationSource): -1 | 0 | 1 | null {
+  if (a.kind !== b.kind) return null;
+  if (a.kind === 'host_hook' && b.kind === 'host_hook') {
+    if (a.hostInstanceId !== b.hostInstanceId) return null;
+  } else if ('streamId' in a && 'streamId' in b) {
+    if (a.streamId !== b.streamId) return null;
+    if ('operationId' in a && 'operationId' in b && a.operationId !== b.operationId) return null;
+    if (a.kind === 'notification_delivery' && b.kind === 'notification_delivery' && a.attempt !== b.attempt) return null;
+  } else return null;
+  return a.sequence === b.sequence ? 0 : a.sequence < b.sequence ? -1 : 1;
+}
+
+/**
+ * Lossy P09-1 log summary, not an event decoder or sink. Log time remains write time;
+ * occurredAt and the independent observation version stay in the observation contract.
+ * P09-1 has no nextAction key: facts.result.status carries the controlled action hint.
+ */
+export function runObservationLogFields(input: RunObservationEvent): Readonly<LogFields> | null {
+  const projection = projectRunObservation(input);
+  if (!projection.ok) return null;
+  const event = projection.event, source = event.source;
+  const fields = projectLogFields({ ...data(event, contextKeys), eventId: event.eventId,
+    stage: event.stage, status: event.status, sequence: source.sequence,
+    ...(source.kind === 'host_hook' ? { hostInstanceId: source.hostInstanceId } : {}),
+    ...('operationId' in source ? { operationId: source.operationId } : {}),
+    ...(event.nextAction ? { facts: { result: { status: event.nextAction } } } : {}),
+  });
+  return fields.ok ? fields.fields : null;
+}
