@@ -1,0 +1,17 @@
+{
+  "schema_version": 2,
+  "task_id": "F-009",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-run-observation-summary.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/host/p09-2-run-observation-client.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/cli/debug-task.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/run-observation.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/diagnostics/execution-debug.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/notifications/execution-progress-log.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/notifications/execution-progress-summary.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/host/execution-debug.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/engineering/client-protocol-boundary.test.ts", "all": true, "level": "unit" }
+  ]}]
+}

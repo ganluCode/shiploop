@@ -668,6 +668,15 @@ export function createExecutionProgressLog(options: {
   }
   return {
     tick,
+    observe(event: import('../../ports/run-observation.js').RunObservationEvent) {
+      try {
+        if (!event.runId) return false;
+        const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE id=?').get(event.runId) as RunRow | undefined;
+        if (!run || run.project_id !== event.projectId || run.feature_id !== event.featureId) { gap('progress_identity_mismatch'); return false; }
+        emit(run, Date.parse(event.occurredAt), 'Preflight completed', `status=${safe(event.status)}`, event.taskId, {}, event);
+        return true;
+      } catch { unavailable('progress_observation_unavailable'); return false; }
+    },
     diagnostics() { return Object.freeze({ cursor, notificationCursor: notificationCursor && Object.freeze({ ...notificationCursor }), gaps: Object.freeze([...gaps]), gapSources: Object.freeze([...gapSources]) }); },
     start() { if (!closed && !timer) { tick(); timer=setInterval(tick,2000); timer.unref(); } },
     close() { if (closed) return; if (cursor !== null) tick(); closed=true; if(timer) clearInterval(timer); timer=undefined; if (output) void output.close(); },

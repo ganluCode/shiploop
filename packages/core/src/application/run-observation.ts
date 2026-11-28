@@ -150,9 +150,9 @@ export function compareRunObservationSources(a: RunObservationSource, b: RunObse
 }
 
 /**
- * Lossy P09-1 log summary, not an event decoder or sink. Log time remains write time;
- * occurredAt and the independent observation version stay in the observation contract.
- * P09-1 has no nextAction key: facts.result.status carries the controlled action hint.
+ * P09-1 log summary. Log time remains write time; source identity and occurrence
+ * time are carried in bounded facts for the controlled Run query. Old records
+ * without these fields cannot be reconstructed and remain partial.
  */
 export function runObservationLogFields(input: RunObservationEvent): Readonly<LogFields> | null {
   const projection = projectRunObservation(input);
@@ -193,5 +193,28 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
           ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
           ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }) } } } : {}),
   });
-  return fields.ok ? fields.fields : null;
+  if (!fields.ok) return null;
+  const existingFacts = fields.fields.facts ?? {};
+  const existingResult = existingFacts.result && typeof existingFacts.result === 'object' && !Array.isArray(existingFacts.result)
+    ? existingFacts.result : {};
+  const enriched = projectLogFields({ ...fields.fields, facts: { ...existingFacts, result: { ...existingResult,
+    observationSourceKind: source.kind, observationOccurredAt: event.occurredAt,
+    ...(source.kind === 'host_hook' ? { hostInstanceId: source.hostInstanceId } : { observationStreamId: source.streamId }),
+    ...(source.kind === 'state_event' ? { observationSourceEventId: source.eventId } : {}),
+    ...('operationId' in source ? { observationSourceOperationId: source.operationId } : {}),
+    ...(source.kind === 'notification_delivery' ? { observationDeliveryAttempt: source.attempt,
+      ...(source.eventId ? { observationSourceEventId: source.eventId } : {}),
+      ...(source.channelId ? { observationChannelId: source.channelId } : {}),
+      ...(source.claimGeneration === undefined ? {} : { observationClaimGeneration: source.claimGeneration }) } : {}),
+    ...(event.confirmation ? { observationConfirmation: event.confirmation } : {}),
+    ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),
+    ...(event.runtimeStatus === undefined ? {} : { runtimeStatus: event.runtimeStatus }),
+    ...(event.recordingComplete === undefined ? {} : { recordingComplete: event.recordingComplete }),
+    ...(event.stopConfirmed === undefined ? {} : { stopConfirmed: event.stopConfirmed }),
+    ...(event.closeoutStatus === undefined ? {} : { closeoutStatus: event.closeoutStatus }),
+    ...(event.deliveryStatus === undefined ? {} : { deliveryStatus: event.deliveryStatus }),
+    ...(event.deliveryOutcome === undefined ? {} : { deliveryOutcome: event.deliveryOutcome }),
+    ...(event.commitSha === undefined ? {} : { commitSha: event.commitSha }),
+  } } });
+  return enriched.ok ? enriched.fields : null;
 }

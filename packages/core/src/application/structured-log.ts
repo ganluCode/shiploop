@@ -11,6 +11,8 @@ const contextKeys = [
   'operationId', 'commandId', 'featureCode', 'taskCode', 'provider', 'model', 'stage', 'status',
   'errorCode', 'phase', 'hostInstanceId', 'sourceRevision', 'executionVersion', 'spanId', 'parentSpanId', 'invocationId', 'requestId', 'eventId',
   'runtimeStatus', 'verificationScope', 'observationOrigin', 'verificationBatchId', 'gitOperationId',
+  'observationSourceKind', 'observationStreamId', 'observationSourceEventId', 'observationSourceOperationId',
+  'observationOccurredAt', 'observationConfirmation', 'observationChannelId',
 ] as const;
 const identifier = (v: unknown): v is string => typeof v === 'string' && v.length <= 256
   && /^[A-Za-z0-9_][A-Za-z0-9_.:/+-]*$/.test(v) && !v.includes('://') && !v.includes('..')
@@ -56,7 +58,8 @@ function visit<T>(input: unknown, state: Budget, depth: number, work: (raw: Reco
   try { return work(raw); } finally { state.ancestors.delete(input); }
 }
 const numericFacts = new Set(['count', 'queued', 'dropped', 'writeFailures', 'repeatCount', 'sequence',
-  'retryAttempts', 'retryLimit', 'timeoutMs', 'limit', 'testCount', 'failed', 'passed', 'executionVersion']);
+  'retryAttempts', 'retryLimit', 'timeoutMs', 'limit', 'testCount', 'failed', 'passed', 'executionVersion',
+  'observationDeliveryAttempt', 'observationClaimGeneration']);
 const booleanFacts = new Set(['allowed', 'confirmed', 'stopConfirmed', 'recordingComplete', 'enabled', 'truncated']);
 const nestedFacts = new Set(['result', 'results', 'checks']);
 const identifierLists = new Set(['reasonCodes', 'featureIds', 'taskIds']);

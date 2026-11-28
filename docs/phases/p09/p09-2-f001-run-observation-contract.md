@@ -65,7 +65,7 @@
 
 - 项目/Phase/Feature/Task/Run/Attempt/Session/Batch、stage/status/errorCode/durationMs 和观测 eventId 逐字段映射；source.sequence 映射日志 sequence，持久 operationId 和 Host 实例映射同名安全字段。
 - P09-1 顶层没有 nextAction；这里明确将受控建议映射为 `facts.result.status`，它只描述建议动作，顶层 status 始终保留节点结果。没有建议就省略该摘要。
-- 日志 event 使用 node；日志 schemaVersion/time 仍由 P09-1 logger 生成，含义分别为日志版本、写入时间。观测 schemaVersion/occurredAt 和完整 source 保留在独立观测事件中，不能从日志摘要反向还原；不挪用已有 sourceRevision 表达数据根，也不把写入时间当成发生时间。
+- 日志 event 使用 node；日志 schemaVersion/time 仍由 P09-1 logger 生成，含义分别为日志版本、写入时间。F-009 起在受控 `facts.result` 中追加来源类型、命名空间、来源 ID、发生时间与受控确认，供新版只读查询重新校验；旧日志没有这些字段时标记缺口，不从写入时间或文件顺序推断来源。
 
 未知 prompt、模型输出、代码、凭据、任意异常 message/stack、请求体、facts 和原始载荷不进入观测事件；仅读取白名单自有数据属性。已知字段 getter、toJSON、Proxy 检查异常、过多字段导致安全失败，未知载荷不递归访问，固定错误码无原文回退。P09-1 安全投影负责共同标量规则，观测层只增加节点和来源的约束。
 

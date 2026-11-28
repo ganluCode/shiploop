@@ -28,7 +28,8 @@ const defaultLimits = { maxFileBytes: 20 * 1024 * 1024, maxFiles: 5, maxTotalByt
 /** No filesystem work while disabled; bounded asynchronous writes outside SQLite transactions. */
 export function createExecutionDebug(options: { dataRoot: string; hostInstanceId?: string; sourceRevision?: string;
   maxFileBytes?: number; maxFiles?: number; maxTotalBytes?: number; retentionDays?: number;
-  enrich?: (scope: DebugScope) => DebugScope; taskBatches?: (taskId: string) => readonly string[] }): ExecutionDebug {
+  enrich?: (scope: DebugScope) => DebugScope; taskBatches?: (taskId: string) => readonly string[];
+  runObservations?: (runId: string, after?: string) => Promise<NonNullable<DebugPage['observation']>> }): ExecutionDebug {
   const limits = { ...defaultLimits, ...Object.fromEntries(Object.entries(options).filter(([key, value]) => key in defaultLimits && value !== undefined)) } as typeof defaultLimits;
   for (const value of Object.values(limits)) if (!Number.isSafeInteger(value) || value < 1) throw new Error('debug_limits_invalid');
   const logsRoot = join(options.dataRoot, 'logs'), logRoot = join(logsRoot, 'debug');
@@ -183,10 +184,11 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
         active: [...active.values()].slice(0, 64).map(({ started, ...scope }) => ({ ...scope, elapsedMs: Date.now() - started })) };
     },
     async read(request): Promise<DebugPage> {
-      if (Object.keys(request).some(key => !['batchId', 'runId', 'taskId', 'after', 'limit'].includes(key))
+      if (Object.keys(request).some(key => !['batchId', 'runId', 'taskId', 'after', 'limit', 'observationAfter'].includes(key))
         || request.batchId !== undefined && !validId(request.batchId) || request.runId !== undefined && !validId(request.runId)
         || request.taskId !== undefined && !validId(request.taskId)
         || request.after !== undefined && (!Number.isSafeInteger(request.after) || request.after < 0)
+        || request.observationAfter !== undefined && (!request.runId || !/^runobs_v1_[0-9a-f]{64}$/.test(request.observationAfter))
         || request.limit !== undefined && (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 200)) throw new Error('debug_read_invalid');
       await service.flush();
       if (!existsSync(logRoot)) return { records: [], cursor: request.after ?? 0, truncated: false, oldestSequence: null };
@@ -238,6 +240,12 @@ export function createExecutionDebug(options: { dataRoot: string; hostInstanceId
     },
     async flush() { await output.flush(); },
     async close() { closed = true; active.clear(); await output.close(); },
+  };
+  const readDebug = service.read.bind(service);
+  service.read = async request => {
+    const page = await readDebug(request);
+    if (!request.runId || !options.runObservations) return page;
+    return { ...page, observation: await options.runObservations(request.runId, request.observationAfter) };
   };
   return service;
 }

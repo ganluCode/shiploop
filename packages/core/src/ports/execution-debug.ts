@@ -21,10 +21,15 @@ export interface DebugRecord extends LogContext {
 }
 export interface DebugReadRequest {
   readonly batchId?: string; readonly runId?: string; readonly taskId?: string; readonly after?: number; readonly limit?: number;
+  readonly observationAfter?: string;
 }
 export interface DebugPage {
   readonly records: readonly DebugRecord[]; readonly cursor: number;
   readonly truncated: boolean; readonly oldestSequence: number | null;
+  /** Optional Run diagnostic projection; separate from the legacy debug cursor. */
+  readonly observation?: ReturnType<typeof import('../application/run-observation-summary.js').summarizeRunObservations> & {
+    readonly observationCursor: string | null; readonly observationTruncated: boolean;
+  };
 }
 export interface DebugStatus extends DebugConfiguration {
   readonly notifications?: NotificationHealth;

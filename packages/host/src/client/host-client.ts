@@ -103,6 +103,23 @@ export interface HostClient extends HostClientApplication {
   close(): void;
 }
 
+const OBSERVATION_KEYS = new Set(['schemaVersion', 'eventId', 'node', 'occurredAt', 'source', 'stage', 'status', 'nextAction', 'confirmation',
+  'projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId', 'batchId', 'errorCode', 'durationMs', 'executionVersion',
+  'deliveryOutcome', 'commitSha', 'runtimeStatus', 'recordingComplete', 'stopConfirmed', 'verificationScope', 'verificationBatchId',
+  'gitOperationId', 'observationOrigin', 'closeoutStatus', 'deliveryStatus']);
+const SOURCE_KEYS = new Set(['kind', 'streamId', 'eventId', 'sequence', 'operationId', 'attempt', 'claimGeneration', 'channelId', 'hostInstanceId']);
+function safeDiagnosticRecord(value: unknown): boolean {
+  if (!isPlainObject(value) || Object.keys(value).some(key => !OBSERVATION_KEYS.has(key)) || value.schemaVersion !== 1
+    || typeof value.eventId !== 'string' || !/^runobs_v1_[0-9a-f]{64}$/.test(value.eventId)
+    || !isPlainObject(value.source) || Object.keys(value.source).some(key => !SOURCE_KEYS.has(key))
+    || !Number.isSafeInteger(value.source.sequence) || Number(value.source.sequence) < 0) return false;
+  const safeValue = (item: unknown) => typeof item === 'boolean' || typeof item === 'number' && Number.isFinite(item) && item >= 0
+    || typeof item === 'string' && item.length <= 256 && /^[A-Za-z0-9_][A-Za-z0-9_.:/+-]*$/.test(item)
+      && !item.includes('://') && !item.includes('..') && !/(?:^|[/:])(?:sk-|ghp_|github_pat_|Bearer|AKIA)/i.test(item);
+  return Object.entries(value).every(([key, item]) => key === 'source' || safeValue(item))
+    && Object.values(value.source).every(safeValue);
+}
+
 interface ResolvedTimeouts {
   readonly connectMs: number;
   readonly handshakeMs: number;
@@ -358,6 +375,27 @@ export async function connectToHost(options: ConnectHostClientOptions): Promise<
         : typeof v.enabled !== 'boolean' || !Number.isSafeInteger(v.writeFailures) || !Array.isArray(v.active))) {
         throw new HostProtocolError('response_malformed', operation, 'Invalid Debug response');
       }
+      if (operation === 'host.debug.logs' && v.observation !== undefined) {
+        const o = v.observation;
+        if (!isPlainObject(o) || Object.keys(o).some(key => !['kind', 'runId', 'state', 'source', 'completeness', 'gaps', 'nodes', 'branches', 'lastSucceeded', 'active', 'nextActions', 'observationCursor', 'observationTruncated'].includes(key))
+          || o.kind !== 'diagnostic_interpretation' || typeof o.runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(o.runId)
+          || !['running', 'completed', 'paused', 'failed', 'waiting_human', 'unknown'].includes(String(o.state))
+          || !['business_snapshot', 'unknown'].includes(String(o.source)) || o.completeness !== 'partial'
+          || !Array.isArray(o.nodes) || o.nodes.length > 100 || !o.nodes.every(node => safeDiagnosticRecord(node) && isPlainObject(node) && node.runId === o.runId)
+          || !Array.isArray(o.branches) || o.branches.length > 512
+          || typeof o.observationTruncated !== 'boolean'
+          || !(o.observationCursor === null || typeof o.observationCursor === 'string' && /^runobs_v1_[0-9a-f]{64}$/.test(o.observationCursor))
+          || !Array.isArray(o.gaps) || !Array.isArray(o.lastSucceeded) || !Array.isArray(o.active) || !Array.isArray(o.nextActions)
+          || ![...o.gaps, ...o.lastSucceeded, ...o.active, ...o.nextActions].every(item => typeof item === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(item))
+          || !o.branches.every(item => isPlainObject(item) && Object.keys(item).every(key => ['taskId', 'status', 'attemptId', 'dependsOn', 'lastSucceeded', 'active'].includes(key))
+            && typeof item.taskId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(item.taskId)
+            && typeof item.status === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(item.status)
+            && (item.attemptId === undefined || typeof item.attemptId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(item.attemptId))
+            && Array.isArray(item.dependsOn) && Array.isArray(item.lastSucceeded) && Array.isArray(item.active)
+            && [...item.dependsOn, ...item.lastSucceeded, ...item.active].every(value => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,256}$/.test(value)))) {
+          throw new HostProtocolError('response_malformed', operation, 'Invalid Run diagnostic response');
+        }
+      }
       if (operation !== 'host.debug.logs' && v.notifications !== undefined) {
         const n = v.notifications;
         const nullableCounter = (value: unknown) => value === null
@@ -380,7 +418,9 @@ export async function connectToHost(options: ConnectHostClientOptions): Promise<
     async configureDebug(value) { return debugRequest('host.debug.configure', '/v1/host/debug/configure', value) as Promise<DebugStatus>; },
     async debugLogs(value = {}) {
       const query = new URLSearchParams(Object.fromEntries(Object.entries(value).map(([key, item]) => [key, String(item)]))).toString();
-      return debugRequest('host.debug.logs', '/v1/host/debug/logs' + (query ? '?' + query : '')) as Promise<DebugPage>;
+      const page = await debugRequest('host.debug.logs', '/v1/host/debug/logs' + (query ? '?' + query : '')) as DebugPage;
+      if (page.observation && page.observation.runId !== value.runId) throw new HostProtocolError('response_malformed', 'host.debug.logs', 'Run identity mismatch');
+      return page;
     },
     hostInstanceId: handshake.hostInstanceId,
     dataRootIdentity: handshake.dataRootIdentity,

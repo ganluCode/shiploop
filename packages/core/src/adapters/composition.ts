@@ -216,6 +216,8 @@ import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../ports/execution-input-pre
 import { createExecutionPreviewService } from '../application/execution-preview.js';
 import { createExecutionPreflight } from './execution-preflight.js';
 import { observeExecutionPreflight } from '../application/execution-preflight-observation.js';
+import { readRunProgress } from './fs/run-progress-query.js';
+import { readRunObservationSnapshot } from './sqlite/run-observation-snapshot.js';
 import { runObservationLogFields } from '../application/run-observation.js';
 import { createLocalOwnerPrincipal } from '../ports/authorization.js';
 import type { ExecutionPreviewPort } from '../application/execution-preview.js';
@@ -839,6 +841,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const executionDebug = createExecutionDebug({ dataRoot: basePathService.dataRoot(),
       hostInstanceId: object.debugHostInstanceId as string | undefined,
       sourceRevision: object.debugSourceRevision as string | undefined,
+      async runObservations(runId, after) {
+        const current = readRunObservationSnapshot(session, runId);
+        return readRunProgress(basePathService.dataRoot(), runId, current?.batchId, current?.snapshot, after);
+      },
       taskBatches(taskId) {
         const rows = session.database.prepare(`SELECT r.batch_id FROM tasks t
           JOIN attempts a ON a.project_id=t.project_id AND a.task_id=t.id
@@ -1176,7 +1182,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
         inspectResources: projectId => projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
       }), { hostInstanceId: randomUUID(), ...(nowUtcMs === undefined ? {} : { now: nowUtcMs }),
-        emit: event => { const fields = runObservationLogFields(event); if (fields) return logger.log('info', 'execution.progress.execution_preflight_completed', fields); },
+        emit: event => {
+          if (event.runId && executionProgress.observe(event)) return;
+          const fields = runObservationLogFields(event);
+          if (fields) return logger.log('info', 'execution.progress.execution_preflight_completed', fields);
+        },
       }) : undefined;
     const executionPreview: ExecutionPreviewPort = executionDebug.instrument('entry', createExecutionPreviewService({
       retainedIntegrationTarget: input => readRetainedIntegrationTarget(session, input),

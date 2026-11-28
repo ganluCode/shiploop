@@ -123,11 +123,14 @@ export function parseDebugLogQuery(rawQuery: string): Record<string, unknown> {
   const params = new URLSearchParams(rawQuery), input: Record<string, unknown> = {};
   if (rawQuery.length > 1024) throw new Error('debug_input_invalid');
   for (const [key, value] of params) {
-    if (!['batchId', 'runId', 'taskId', 'after', 'limit'].includes(key) || key in input) throw new Error('debug_input_invalid');
+    if (!['batchId', 'runId', 'taskId', 'after', 'limit', 'observationAfter'].includes(key) || key in input) throw new Error('debug_input_invalid');
     if (key === 'after' || key === 'limit') {
       if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))
         || (key === 'limit' && (Number(value) < 1 || Number(value) > 200))) throw new Error('debug_input_invalid');
       input[key] = Number(value);
+    } else if (key === 'observationAfter') {
+      if (!/^runobs_v1_[0-9a-f]{64}$/.test(value)) throw new Error('debug_input_invalid');
+      input[key] = value;
     } else {
       if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value)) throw new Error('debug_input_invalid');
       input[key] = value;
