@@ -171,7 +171,7 @@ export interface RuntimeWorkAccessSnapshot {
   readonly invocationId: string;
   readonly executionVersion: number;
   readonly owner: RuntimeExecutionOwner;
-  readonly strategy: { readonly runtime: 'pi'; readonly provider: string; readonly model: string };
+  readonly strategy: { readonly runtime: string; readonly provider: string; readonly model: string };
   readonly permissions: RuntimeExecutionPermissions;
   readonly grantId: string;
   readonly policyDigest: string;
@@ -264,9 +264,8 @@ export function validateRuntimeWorkAccessSnapshot(value: unknown, expected: {
   const snapshotPermissions = permissions(raw.permissions);
   const strategyRaw = requirePlainObject(raw.strategy, requestContext, `${field}.strategy`);
   rejectUnknownKeys(strategyRaw, ['runtime', 'provider', 'model'], requestContext, `${field}.strategy`);
-  if (strategyRaw.runtime !== 'pi') throw validationError(requestContext, `${field}.strategy.runtime`, 'pi_runtime_required');
   const strategy: RuntimeWorkAccessSnapshot['strategy'] = {
-    runtime: 'pi',
+    runtime: validateStableId(strategyRaw.runtime, requestContext, `${field}.strategy.runtime`),
     provider: requireNonEmptyString(strategyRaw.provider, requestContext, `${field}.strategy.provider`),
     model: requireNonEmptyString(strategyRaw.model, requestContext, `${field}.strategy.model`),
   };
