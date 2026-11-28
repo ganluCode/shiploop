@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "task_id": "F-007",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-closeout-observation.test.ts", "all": true },
+    { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true },
+    { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true },
+    { "file": "test/modules/execution/feature-closeout.test.ts", "all": true },
+    { "file": "test/modules/delivery/feature-closeout-delivery.test.ts", "all": true },
+    { "file": "test/modules/recovery/feature-closeout-resume.test.ts", "all": true },
+    { "file": "test/modules/execution/feature-closeout-lease.test.ts", "all": true }
+  ] }]
+}

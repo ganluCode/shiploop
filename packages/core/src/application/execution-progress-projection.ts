@@ -65,8 +65,10 @@ export function projectCommittedProgressEvent(event: CommittedProgressEvent, pay
     case 'execution.run.cancelled': node = 'run.finished'; status = 'cancelled'; nextAction = 'none'; break;
     case 'execution.run.ended': node = 'run.finished'; nextAction = status === 'succeeded' ? 'none' : status === 'failed' ? 'inspect_failure' : 'reconcile'; break;
     case 'task.action_required': node = 'execution.waiting_manual'; status = 'waiting_manual'; nextAction = 'review_approval'; break;
-    case 'feature.finalized': node = 'feature.closeout.completed'; status = 'succeeded'; break;
-    case 'feature.finalization_blocked': node = 'feature.closeout.completed'; status = 'waiting_manual'; break;
+    // Business finalization precedes the durable closeout transition and cannot
+    // establish its result. Closeout observations require their own receipt.
+    case 'feature.finalized':
+    case 'feature.finalization_blocked': return undefined;
     case 'task.attempt.updated':
       if (payload.status === 'failed') { node = 'execution.failed'; status = 'failed'; }
       else if (payload.status === 'retrying') { node = 'execution.retry.scheduled'; status = 'retrying'; }
