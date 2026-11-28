@@ -274,6 +274,8 @@ export * from './application/execution-preview.js';
 export * from './application/execution-start.js';
 export * from './application/execution-resume.js';
 export * from './application/execution-budget-revise.js';
+export * from './ports/trace-observation.js';
+export { projectTraceObservation, createTraceObservationPort, projectTraceExportFields, traceLogCorrelation } from './application/trace-observation.js';
 export * from './ports/run-observation.js';
 export { projectRunObservation, compareRunObservationSources, runObservationLogFields } from './application/run-observation.js';
 export * from './ports/structured-log.js';
