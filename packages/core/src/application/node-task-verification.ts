@@ -19,6 +19,7 @@ import type {
 import { CommandProcessError } from '../ports/command-process.js';
 import type { VerificationStore, VerificationCheckSnapshotEntry, CheckResultStatus, VerificationBatchTerminalStatus } from '../ports/verification-store.js';
 import { CHECK_OUTPUT_TAIL_MAX_CODE_POINTS } from '../ports/verification-store.js';
+import { StorageError } from '../ports/errors.js';
 import type { VerificationPlan, VerificationPlanCheck } from './verification-plan.js';
 import type { BaselineEvidence } from './baseline-evidence.js';
 import { BASELINE_OUTPUT_MAX_BYTES, createBaselineEvidenceCollector } from './baseline-evidence.js';
@@ -130,6 +131,8 @@ export interface NodeTaskVerificationResult {
     readonly resultId: string;
     readonly testCount: number | null;
     readonly evidence: BaselineEvidence | null;
+    /** Durable output reference retained when replaying a finalized batch. */
+    readonly outputArtifactId?: string | null;
   }[];
 }
 
@@ -265,18 +268,28 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
         reason: input.plan.status === 'ready' ? 'confirmed verification plan' : 'plan rejected', selectedCheckKeys: checks.map(check => check.checkKey) },
       startedAtUtcMs: input.startedAtUtcMs ?? now(),
     };
-    const mutation = options.atomic.transact('verification.create-batch', tx => options.verification.createVerificationBatchInTransaction(tx, batchInput));
+    const mutation = options.atomic.transact('verification.create-batch', tx => {
+      let existing;
+      try { existing = options.verification.getVerificationBatch(input.projectId, input.batchId); }
+      catch (error) { if (!(error instanceof StorageError) || error.kind !== 'not_found') throw error; }
+      // When replaying, the original start time belongs to the persisted batch.
+      // An explicit different start still conflicts in the store.
+      const startedAtUtcMs = input.startedAtUtcMs === undefined && existing?.startedAtUtcMs !== undefined
+        ? existing.startedAtUtcMs : batchInput.startedAtUtcMs;
+      return options.verification.createVerificationBatchInTransaction(tx, { ...batchInput, startedAtUtcMs });
+    });
     const records: NodeTaskVerificationResult['results'][number][] = [];
     let batch = options.verification.getVerificationBatch(input.projectId, input.batchId);
     if (!mutation.created && batch.status !== 'running') {
       const historical = options.verification.listCheckResults(input.projectId, input.batchId);
       return { batchId: input.batchId, status: batch.status as NodeTaskVerificationResult['status'], results: historical.map(result => ({
         checkKey: result.checkKey, status: result.status, reason: 'replayed', resultId: result.id, testCount: null, evidence: null,
+        outputArtifactId: result.outputArtifactId,
       })) };
     }
-    if (!mutation.created && options.verification.listCheckResults(input.projectId, input.batchId).length > 0) {
-      throw new Error('Verification batch already has an in-flight result');
-    }
+    // Another executor may own a running batch even before its first result is
+    // saved. Only the existing in-process Promise can be joined safely.
+    if (!mutation.created) throw new Error('Verification batch already exists and is still running');
     const registration = options.stopControl?.begin({
       projectId: input.projectId, runId: input.controlRunId ?? input.runId, batchId: input.batchId,
       attemptId: input.attemptId, executionVersion: input.executionVersion, operation: input.operation,
@@ -479,7 +492,7 @@ export function createFeatureNodeVerificationExecutor(options: NodeTaskVerificat
       return {
         batchId: result.batchId, status: result.status,
         results: result.results.map(item => ({ checkKey: item.checkKey, status: item.status, resultId: item.resultId,
-          outputArtifactId: item.evidence?.output?.artifactId ?? null })),
+          outputArtifactId: item.outputArtifactId ?? item.evidence?.output?.artifactId ?? null })),
       };
     },
   };

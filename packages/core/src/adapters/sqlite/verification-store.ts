@@ -160,7 +160,7 @@ export function createSqliteVerificationStore(
       && JSON.stringify(record.environmentSummary) === JSON.stringify(input.environmentSummary)
       && JSON.stringify(record.checkSnapshot) === JSON.stringify(input.checkSnapshot)
       && JSON.stringify(record.selection) === JSON.stringify(input.selection)
-      && record.status === 'running' && record.startedAtUtcMs === input.startedAtUtcMs;
+      && record.startedAtUtcMs === input.startedAtUtcMs;
   }
 
   function sameResultContent(record: CheckResultRecord, input: CheckResultSaveInput,

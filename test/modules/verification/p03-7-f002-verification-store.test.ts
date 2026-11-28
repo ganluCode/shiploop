@@ -514,6 +514,10 @@ describe('P03-7 F-002 verification store on real SQLite', () => {
         .toThrow(expect.objectContaining({ kind: 'conflict' }));
       const finalized = store.finalizeVerificationBatch({ projectId: f.box.projectId, batchId: 'vbatch-1', expectedRevision: 1, status: 'failed' });
       expect(finalized).toMatchObject({ status: 'failed', revision: 2, endedAtUtcMs: NOW });
+      const replay = store.createVerificationBatch(f.batchInput());
+      expect(replay).toEqual({ created: false, batch: finalized });
+      expect(() => store.createVerificationBatch(f.batchInput({ codeDigest: HASH_C })))
+        .toThrow(expect.objectContaining({ kind: 'conflict' }));
       // 重复定版与 running 回退均拒绝。
       expect(() => store.finalizeVerificationBatch({ projectId: f.box.projectId, batchId: 'vbatch-1', expectedRevision: 2, status: 'failed' }))
         .toThrow(expect.objectContaining({ kind: 'conflict' }));

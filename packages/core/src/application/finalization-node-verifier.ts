@@ -89,7 +89,7 @@ function evidenceFrom(
     checkKey: item.checkKey,
     status: item.status,
     resultId: item.resultId,
-    outputArtifactId: item.evidence?.output?.artifactId ?? null,
+    outputArtifactId: item.outputArtifactId ?? item.evidence?.output?.artifactId ?? null,
     testCount: item.testCount,
   }));
   return {

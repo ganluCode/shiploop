@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   validateNodeCheckReport,
   createNodeTaskVerificationExecutor,
@@ -46,6 +46,47 @@ describe('P03-7 F-005 Node Task verification', () => {
     expect(result.status).toBe('inconclusive');
     expect(starts).toBe(0);
   });
+  it('reuses a finalized batch with its original timestamp and never launches checks', async () => {
+    let launches = 0;
+    const create = vi.fn((_tx: unknown, value: any) => {
+      expect(value.startedAtUtcMs).toBe(100);
+      return { batch: { revision: 2, status: 'passed' }, created: false };
+    });
+    const executor = createNodeTaskVerificationExecutor({
+      processes: { async start() { launches++; throw new Error('must not launch'); } }, artifacts: {} as never, files: {} as never,
+      verification: { createVerificationBatchInTransaction: create,
+        getVerificationBatch: () => ({ revision: 2, status: 'passed', startedAtUtcMs: 100 }),
+        listCheckResults: () => [{ checkKey: 'unit', status: 'passed', id: 'result-1', outputArtifactId: 'artifact-1' }] } as never,
+      atomic: { transact: (_operation: string, callback: (tx: unknown) => unknown) => callback({}) } as never,
+      nowUtcMs: () => 500, resolveCwd: async () => '/tmp/project', resolveEnvironment: () => ({}),
+    });
+    const result = await executor.start({ projectId: 'p', featureId: 'f', runId: 'r', taskId: 't', attemptId: 'a',
+      executionVersion: 1, batchId: 'batch', operation: 'TaskVerification.local', codeDigest: 'a'.repeat(64), policyDigest: 'b'.repeat(64),
+      environmentSummary: {}, plan: { status: 'ready', selectedChecks: [{ checkKey: 'unit', scope: 'task', kind: 'command',
+        argv: ['node', 'check.js'], cwdRef: null, environmentRef: null, timeout: 1000, required: true, requirementRefs: [] }] }, targets: ['unit'] });
+    expect(result).toMatchObject({ batchId: 'batch', status: 'passed', results: [{ resultId: 'result-1', reason: 'replayed', outputArtifactId: 'artifact-1' }] });
+    expect(launches).toBe(0);
+  });
+
+  it('does not relaunch an existing running batch with no saved checks', async () => {
+    let launches = 0;
+    const executor = createNodeTaskVerificationExecutor({
+      processes: { async start() { launches++; throw new Error('must not launch'); } }, artifacts: {} as never, files: {} as never,
+      verification: {
+        createVerificationBatchInTransaction: () => ({ batch: { revision: 1, status: 'running' }, created: false }),
+        getVerificationBatch: () => ({ revision: 1, status: 'running' }), listCheckResults: () => [],
+      } as never,
+      atomic: { transact: (_operation: string, callback: (tx: unknown) => unknown) => callback({}) } as never,
+      resolveCwd: async () => '/tmp/project', resolveEnvironment: () => ({}),
+    });
+    await expect(executor.start({ projectId: 'p', featureId: 'f', runId: 'r', taskId: 't', attemptId: 'a',
+      executionVersion: 1, batchId: 'batch', operation: 'TaskVerification.local', codeDigest: 'a'.repeat(64), policyDigest: 'b'.repeat(64),
+      environmentSummary: {}, plan: { status: 'ready', selectedChecks: [{ checkKey: 'unit', scope: 'task', kind: 'command',
+        argv: ['node', 'check.js'], cwdRef: null, environmentRef: null, timeout: 1000, required: true, requirementRefs: [] }] }, targets: ['unit'] }))
+      .rejects.toThrow('Verification batch already exists and is still running');
+    expect(launches).toBe(0);
+  });
+
   it('coalesces simultaneous requests for the same batch before checks are started', async () => {
     let release!: () => void;
     const barrier = new Promise<void>(resolve => { release = resolve; });
