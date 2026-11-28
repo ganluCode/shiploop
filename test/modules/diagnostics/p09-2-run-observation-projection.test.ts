@@ -72,6 +72,38 @@ it('[case:cross-project] rejects an attempt/run mismatch instead of projecting o
   } finally { log.close(); db.close(); box.cleanup(); }
 });
 
+it('[case:git-missing-receipt] never emits a successful Git node without its matching durable receipt', () => {
+  const box = createTempSandbox('p09-2-git-receipt-');
+  const db = baseDb();
+  db.exec(`ALTER TABLE state_events ADD COLUMN aggregate_revision INTEGER;
+    CREATE TABLE git_operations(id TEXT,project_id TEXT,feature_id TEXT,run_id TEXT,attempt_id TEXT,revision INTEGER,
+      operation_type TEXT,status TEXT,actual_commit TEXT,duration_ms INTEGER,reason_code TEXT,receipt TEXT);
+    INSERT INTO git_operations VALUES('op','p','f','old','old-attempt',2,'task_commit','succeeded',
+      '${'a'.repeat(40)}',20,NULL,NULL)`);
+  const records: StructuredLogRecord[] = [];
+  const logger = createStructuredLogger({ sink: { write: record => { records.push(record); } } });
+  const log = createExecutionProgressLog({ session: { database: db } as any, dataRoot: box.path, logger });
+  try {
+    log.tick();
+    db.prepare(`INSERT INTO state_events(sequence,id,project_id,event_type,aggregate_type,aggregate_id,run_id,attempt_id,
+      execution_stage,payload,occurred_at,aggregate_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(1, 'event-git', 'p', 'git.operation.settled', 'git_operation', 'op', 'old', 'old-attempt', null,
+        '{"operationId":"op","status":"succeeded"}', 3000, 2);
+    log.tick();
+    expect(records.some(record => record.event === 'execution.progress.git_commit_completed')).toBe(false);
+    expect(log.diagnostics().gaps).toContain('progress_git_receipt_unavailable');
+    db.prepare('UPDATE git_operations SET receipt=? WHERE id=?').run(JSON.stringify({ schemaVersion: 1, operationId: 'op', status: 'succeeded',
+      actualCommit: 'a'.repeat(40), durationMs: 20, reasonCode: null }), 'op');
+    db.prepare(`INSERT INTO state_events(sequence,id,project_id,event_type,aggregate_type,aggregate_id,run_id,attempt_id,
+      execution_stage,payload,occurred_at,aggregate_revision) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(2, 'event-git-recovered', 'p', 'git.operation.settled', 'git_operation', 'op', 'old', 'old-attempt', null,
+        '{"operationId":"op","status":"succeeded"}', 3001, 2);
+    log.tick();
+    expect(records.find(record => record.event === 'execution.progress.git_commit_completed')).toMatchObject({
+      runId: 'old', attemptId: 'old-attempt', status: 'succeeded', durationMs: 20 });
+  } finally { log.close(); db.close(); box.cleanup(); }
+});
+
 it('[case:dual-output] keeps the text output available when structured output fails', () => {
   const box = createTempSandbox('p09-2-output-');
   const db = baseDb();

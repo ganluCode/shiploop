@@ -21,7 +21,7 @@ type EventRow = { sequence: number; id: string; aggregate_revision?: number; pro
 type AttemptOwner = { id: string; project_id: string; feature_id: string; run_id: string; task_id: string; session_id: string | null };
 type RunOwner = { run: RunRow; taskId?: string; attemptId?: string; sessionId?: string };
 type GitFact = { id: string; project_id: string; feature_id: string; run_id: string; attempt_id: string | null;
-  revision: number; operation_type: string; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null };
+  revision: number; operation_type: string; status?: string; actual_commit?: string | null; duration_ms?: number | null; reason_code?: string | null; receipt?: string | null };
 type VerificationFact = { id: string; revision: number; feature_id: string; run_id: string; task_id: string; attempt_id: string;
   status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number; source_rowid?: number; timed_out?: boolean };
 type NotificationFact = { result_id: string; result_sequence: number; project_id: string; delivery_id: string;
@@ -129,7 +129,7 @@ export function createExecutionProgressLog(options: {
   function gitById(projectId: string, operationId: string): GitFact | undefined {
     if (!tableExists('git_operations')) return undefined;
     const columns = new Set((db.prepare('PRAGMA table_info(git_operations)').all() as { name: string }[]).map(c => c.name));
-    const optional = ['status', 'actual_commit', 'duration_ms', 'reason_code'].map(c => columns.has(c) ? c : `NULL AS ${c}`).join(',');
+    const optional = ['status', 'actual_commit', 'duration_ms', 'reason_code', 'receipt'].map(c => columns.has(c) ? c : `NULL AS ${c}`).join(',');
     return db.prepare(`SELECT id,project_id,feature_id,run_id,attempt_id,revision,operation_type,${optional}
       FROM git_operations WHERE id=? AND project_id=?`).get(operationId, projectId) as GitFact | undefined;
   }
@@ -141,6 +141,19 @@ export function createExecutionProgressLog(options: {
   function observationFor(event: EventRow, payload: Record<string, unknown>, owner: RunOwner) {
     const git = event.aggregate_type === 'git_operation' ? gitById(owner.run.project_id, event.aggregate_id) : undefined;
     const matched = git !== undefined && git.revision === event.aggregate_revision && git.status === payload.status;
+    if (event.event_type === 'git.operation.settled') {
+      try {
+        const receipt = git?.receipt ? JSON.parse(git.receipt) as Record<string, unknown> : null;
+        if (!matched || !receipt || receipt.schemaVersion !== 1 || receipt.operationId !== git?.id || receipt.status !== payload.status
+          || receipt.actualCommit !== git.actual_commit || receipt.durationMs !== git.duration_ms || receipt.reasonCode !== git.reason_code) {
+          gap('progress_git_receipt_unavailable', { projectId: owner.run.project_id, eventId: event.id, sequence: event.sequence });
+          return undefined;
+        }
+      } catch {
+        gap('progress_git_receipt_unavailable', { projectId: owner.run.project_id, eventId: event.id, sequence: event.sequence });
+        return undefined;
+      }
+    }
     return projectCommittedProgressEvent(event, matched ? { ...payload,
       ...(typeof git?.duration_ms === 'number' ? { durationMs: git.duration_ms } : {}),
       ...(typeof git?.reason_code === 'string' ? { errorCode: git.reason_code } : {}),
