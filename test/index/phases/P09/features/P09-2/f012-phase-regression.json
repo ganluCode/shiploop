@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_id": "F-012",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/recovery/work-resource-renewal.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/scheduling/p03-4-work-resources.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/recovery/p03-9-f005-startup-recovery.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/scheduling/p04-9-f003-execution-slot.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/workspace/p03-10-git-worktree-negatives.test.ts", "all": true, "level": "integration" }
+  ]}]
+}

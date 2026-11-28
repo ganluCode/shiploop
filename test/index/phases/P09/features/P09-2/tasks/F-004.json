@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "task_id": "F-004",
+  "projects": [{
+    "id": "shiploop",
+    "tests": [
+      { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true, "level": "unit" },
+      { "file": "test/modules/diagnostics/p09-2-run-observation-projection.test.ts", "all": true, "level": "integration" },
+      { "file": "test/modules/diagnostics/run-observation.test.ts", "all": true, "level": "unit" },
+      { "file": "test/modules/diagnostics/structured-log.test.ts", "all": true, "level": "unit" },
+      { "file": "test/modules/notifications/execution-progress-summary.test.ts", "all": true, "level": "unit" },
+      { "file": "test/modules/notifications/execution-progress-log.test.ts", "all": true, "level": "integration" },
+      { "file": "test/modules/runtime/p03-6-work-session.test.ts", "all": true, "level": "integration" },
+      { "file": "test/modules/runtime/p03-6-execution-service.test.ts", "all": true, "level": "integration" },
+      { "file": "test/modules/runtime/p03-6-execution-uncertainty.test.ts", "all": true, "level": "integration" },
+      { "file": "test/modules/runtime/p03-6-execution-stopping.test.ts", "all": true, "level": "integration" }
+    ]
+  }]
+}

@@ -59,6 +59,9 @@ shiploop execution runs --project <projectId> --data-root <data-root> --json
 shiploop execution attempts <taskId> --project <projectId> --data-root <data-root> --json
 shiploop task status <taskId> --project <projectId> --data-root <data-root> --json
 shiploop feature report <featureId> --project <projectId> --data-root <data-root> --json
+# Run 链路观测分页；读取状态不改变业务
+shiploop debug logs --run <runId> --limit 100 --data-root <data-root> --json
+shiploop debug logs --run <runId> --observation-after <eventId> --limit 100 --data-root <data-root> --json
 ```
 
 ```console
@@ -89,6 +92,7 @@ shiploop receipt get <commandId> --data-root <data-root> --json
 - accepted 与 completed 分离：accepted 只是提交成功（Run 保持 queued）；尚未执行、
   未验收。`verifying` 是 Runtime 结果待验证，不是验收通过；`business_completed` 只
   表示 Task 受信通过。
+- Run 节点及分页是诊断解释，SQLite 持久业务状态为权威；缺口、重放、来源水位和当前/阻塞节点的限制见 [Run 诊断手册](../engineering/run-debug.md)。日志完整度与业务成功分别判断。
 - 观察中断（Ctrl+C/Abort/观察预算耗尽）退出码 4，error.code=observation_interrupted：
   只结束本次观察，不取消已提交命令、不停止 Host——需要取消时必须显式发起
   （见 stop-control Skill 的 execution cancel）。

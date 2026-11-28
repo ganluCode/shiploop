@@ -12,6 +12,19 @@ shiploop debug off --json
 
 数据根不是默认位置时，每条命令追加 `--data-root /absolute/path`。`debug on` 不传 project 表示全部项目；`debug logs` 不传 Batch/Run 表示 Host 级日志。`--follow --json` 为逐页 JSON 行；非 follow 只返回一页，通过 `--after <cursor>` 获取后续页。Ctrl+C 返回 4，只停止观察，不停止 Host/Run。
 
+## Run 节点查询与缺口
+
+```bash
+shiploop debug logs --run <runId> --limit 100 --json
+shiploop debug logs --run <runId> --observation-after <eventId> --limit 100 --json
+```
+
+响应 `observation` 与 `records`、数字 `cursor` 分开；节点分页使用 `observationCursor` 和 `observationTruncated`，按逻辑 eventId 稳定排序，不是业务发生顺序。分页期间可能新增或轮转，需重新核对。节点为 schemaVersion 1，包含 node、occurredAt、source、eventId、stage、status 及可用的 projectId、phaseId、featureId、batchId、runId、taskId、attemptId、sessionId、executionVersion、errorCode、durationMs 和 nextAction；验证、Git、Session 和收尾另带受控专用字段。nextAction 只是提示，不是授权或命令。
+
+来源映射：认领、Session 和控制等来自持久 state_event；验证来自 verification_batch；提交/推送来自 git_operation；Feature 收尾来自 closeout 回执；通知来自 notification_delivery；启动、预检和确认后的暂停/恢复使用提交后的 host_hook。逻辑 eventId 用于同一来源事实去重；source.sequence 是来源水位，仅同来源可比较，host_hook 还受 hostInstanceId 限定，不能把跨操作、跨来源、跨进程序号排成全局时间线。重放保留原来源身份；身份冲突、旧格式、损坏、截断、轮转或缺失均应作为 gaps 核查，不能从缺事件推断未执行。
+
+摘要 `diagnostic_interpretation` 将 Run 持久状态与各 Task 业务快照、依赖及可比较来源节点结合；不同来源可并列，当前/阻塞节点是保守解释，不以最后一条日志判定 DAG 终态。Task 快照可能包括该 Run 未执行的 Task，多次 SELECT 非原子；节点超过摘要上限仍可分页，但不生成误导性摘要。`observation` 完整度始终为 partial。SQLite 是业务事实权威，日志健康/完整度和业务成功分别判断；Runtime 或 Session 成功、存在节点、日志写入成功都不等于 Task 验收或 Feature 交付。详见 [查询契约](../phases/p09/p09-2-f009-run-query.md)。
+
 ## 存储和健康
 
 - `logs/debug/<batchId>.jsonl`：每个 Batch 一份，不复制成各 Run 文件；用 runId 检索。
