@@ -23,6 +23,16 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
+      - name: Logging regression
+        run: >-
+          node scripts/run-tests.ts
+          test/modules/diagnostics/structured-log.test.ts
+          test/modules/diagnostics/pino-structured-log.test.ts
+          test/modules/diagnostics/execution-debug.test.ts
+          test/modules/diagnostics/execution-debug-bridge.test.ts
+          test/modules/diagnostics/execution-debug-task.test.ts
+          test/modules/diagnostics/operational-logging.test.ts
+          test/modules/notifications/execution-progress-log.test.ts
       - name: Pi and authentication regression
         run: >-
           node scripts/run-tests.ts

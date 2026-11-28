@@ -526,7 +526,7 @@ function checkWorkflowFileSet(listed: readonly string[], workflowDir: string): C
   const allowed = new Set<string>(ALLOWED_WORKFLOW_FILES);
   // Auxiliary workflows have fixed reviewed triggers, commands and minimum permissions.
   const auxiliary: Readonly<Record<string, string>> = {
-    'node-compatibility.yml': 'd0bfa451fabd43ad27791bd8b7f00914b2f888bc804fdc536751d36396ac5e45',
+    'node-compatibility.yml': '41bfa0c5eec48de9a72e986a20cccf1aa0b774a998f6a58f62f563c95b51f802',
     'main-smoke.yml': 'dffd7571549a6430dff2a5f311f99dcc5d5f6bf506cdf695717980b80288bbb4',
   };
   const extra = listed.filter((name) => !allowed.has(name) && !(name in auxiliary));
