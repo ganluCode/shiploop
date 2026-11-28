@@ -215,6 +215,8 @@ import type { ExecutionInputPreparePort } from '../application/execution-input-p
 import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../ports/execution-input-prepare.js';
 import { createExecutionPreviewService } from '../application/execution-preview.js';
 import { createExecutionPreflight } from './execution-preflight.js';
+import { observeExecutionPreflight } from '../application/execution-preflight-observation.js';
+import { runObservationLogFields } from '../application/run-observation.js';
 import { createLocalOwnerPrincipal } from '../ports/authorization.js';
 import type { ExecutionPreviewPort } from '../application/execution-preview.js';
 import { createExecutionStartService } from '../application/execution-start.js';
@@ -1168,11 +1170,13 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 权限面沿用 P03-2 生产缺省空集边界宣告，运行时授权面随后续阶段引入时
     // 替换为真实权威读取并保持同一重核契约）。
     const executionPreflight = typeof object.executionReadiness === 'function'
-      ? createExecutionPreflight({ session, profileStore: projectProfileStore,
+      ? observeExecutionPreflight(createExecutionPreflight({ session, profileStore: projectProfileStore,
         inspect: object.executionReadiness as NonNullable<CoreApplicationOptions['executionReadiness']>,
         readInput: async (projectId, artifactId) => (await createArtifactVerifier({ artifacts: artifactStore,
           files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
         inspectResources: projectId => projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
+      }), { hostInstanceId: randomUUID(), ...(nowUtcMs === undefined ? {} : { now: nowUtcMs }),
+        emit: event => { const fields = runObservationLogFields(event); if (fields) logger.log('info', 'execution.progress.execution_preflight_completed', fields); },
       }) : undefined;
     const executionPreview: ExecutionPreviewPort = executionDebug.instrument('entry', createExecutionPreviewService({
       retainedIntegrationTarget: input => readRetainedIntegrationTarget(session, input),
