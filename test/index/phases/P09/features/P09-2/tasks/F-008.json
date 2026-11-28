@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_id": "F-008",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/modules/diagnostics/p09-2-notification-observation.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/execution-progress-facts.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/diagnostics/run-observation.test.ts", "all": true, "level": "unit" },
+    { "file": "test/modules/notifications/execution-progress-log.test.ts", "all": true, "level": "integration" },
+    { "file": "test/modules/notifications/p07-4-f007-notification-worker.test.ts", "all": true, "level": "integration" }
+  ]}]
+}

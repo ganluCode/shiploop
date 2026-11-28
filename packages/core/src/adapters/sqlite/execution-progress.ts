@@ -25,7 +25,8 @@ type GitFact = { id: string; project_id: string; feature_id: string; run_id: str
 type VerificationFact = { id: string; revision: number; feature_id: string; run_id: string; task_id: string; attempt_id: string;
   status: string; started_at: number | null; ended_at: number | null; operation?: string; execution_version?: number; source_rowid?: number; timed_out?: boolean };
 type NotificationFact = { result_id: string; result_sequence: number; project_id: string; delivery_id: string;
-  attempt: number; outcome: string; occurred_at: number; event_id: string; event_sequence: number; event_type: string;
+  attempt: number; outcome: string; occurred_at: number; receipt: string | null; failure_reason: string | null;
+  delivery_status: string; channel_id: string; claim_generation: number; event_id: string; event_sequence: number; event_type: string;
   aggregate_type: string; aggregate_id: string; run_id: string | null; attempt_id: string | null; execution_stage: string | null; payload: string };
 
 type RunRow = { id: string; project_id: string; feature_id: string; batch_id: string; status: string; reason: string | null };
@@ -290,9 +291,10 @@ export function createExecutionProgressLog(options: {
           gap('progress_notification_cursor_drift'); notificationCursor = { rowid: 0, resultId: null };
         }
       }
-      const results = db.prepare(`SELECT n.rowid result_sequence,n.id result_id,n.project_id,n.delivery_id,n.attempt,n.outcome,n.occurred_at,
-        e.id event_id,e.sequence event_sequence,e.event_type,e.aggregate_type,e.aggregate_id,e.run_id,e.attempt_id,e.execution_stage,e.payload,
-        n.receipt FROM notification_delivery_results n
+      const results = db.prepare(`SELECT n.rowid result_sequence,n.id result_id,n.project_id,n.delivery_id,n.attempt,n.outcome,n.occurred_at,n.receipt,n.failure_reason,
+        d.status delivery_status,d.channel_id,d.claim_generation,
+        e.id event_id,e.sequence event_sequence,e.event_type,e.aggregate_type,e.aggregate_id,e.run_id,e.attempt_id,e.execution_stage,e.payload
+        FROM notification_delivery_results n
         LEFT JOIN notification_deliveries d ON d.id=n.delivery_id AND d.project_id=n.project_id
         LEFT JOIN state_events e ON e.id=d.event_id AND e.project_id=d.project_id
         WHERE n.rowid>? ORDER BY n.rowid LIMIT 257`).all(notificationCursor.rowid) as (NotificationFact & { receipt: string | null })[];
@@ -303,7 +305,9 @@ export function createExecutionProgressLog(options: {
           const event: EventRow = { ...result, id: result.event_id, sequence: result.event_sequence };
           const owner = runFor(event, JSON.parse(result.payload) as Record<string, unknown>);
           if (!owner) continue;
-          const observation = projectNotificationProgress(result, {
+          const observation = projectNotificationProgress({ ...result,
+            event_id: result.event_id, channel_id: result.channel_id, claim_generation: result.claim_generation,
+          }, {
             projectId: result.project_id, featureId: owner.run.feature_id, runId: owner.run.id, batchId: owner.run.batch_id,
             ...(owner.taskId ? { taskId: owner.taskId } : {}), ...(owner.attemptId ? { attemptId: owner.attemptId } : {}),
             ...(owner.sessionId ? { sessionId: owner.sessionId } : {}),

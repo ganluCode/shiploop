@@ -34,7 +34,7 @@ function sequence(value: unknown, minimum = 0): number {
   return value;
 }
 function sourceFrom(input: unknown): RunObservationSource {
-  const raw = data(input, ['kind', 'streamId', 'eventId', 'operationId', 'hostInstanceId', 'sequence', 'attempt']);
+  const raw = data(input, ['kind', 'streamId', 'eventId', 'operationId', 'channelId', 'claimGeneration', 'hostInstanceId', 'sequence', 'attempt']);
   const seq = sequence(raw.sequence);
   switch (raw.kind) {
     case 'host_hook': return Object.freeze({ kind: raw.kind, hostInstanceId: identifier(raw.hostInstanceId), sequence: seq });
@@ -42,7 +42,10 @@ function sourceFrom(input: unknown): RunObservationSource {
     case 'git_operation':
     case 'verification_batch': return Object.freeze({ kind: raw.kind, streamId: identifier(raw.streamId), operationId: identifier(raw.operationId), sequence: seq });
     case 'notification_delivery': return Object.freeze({ kind: raw.kind, streamId: identifier(raw.streamId), operationId: identifier(raw.operationId),
-      attempt: sequence(raw.attempt, 1), sequence: seq });
+      ...(raw.eventId === undefined ? {} : { eventId: identifier(raw.eventId) }),
+      ...(raw.channelId === undefined ? {} : { channelId: identifier(raw.channelId) }),
+      attempt: sequence(raw.attempt, 1),
+      ...(raw.claimGeneration === undefined ? {} : { claimGeneration: sequence(raw.claimGeneration, 1) }), sequence: seq });
     default: throw new Error('invalid_run_observation');
   }
 }
@@ -50,7 +53,7 @@ function identity(node: RunObservationNode, source: RunObservationSource): strin
   const key = source.kind === 'state_event' ? [source.kind, source.streamId, source.eventId]
     : source.kind === 'host_hook' ? [source.kind, source.hostInstanceId, source.sequence]
     : [source.kind, source.streamId, source.operationId,
-      ...(source.kind === 'notification_delivery' ? [source.attempt] : []), source.sequence];
+      ...(source.kind === 'notification_delivery' ? [source.eventId ?? '', source.channelId ?? '', source.attempt, source.claimGeneration ?? ''] : []), source.sequence];
   // Tuple encoding avoids delimiter collisions; neither time nor optional correlation enrichments change identity.
   return `runobs_v1_${createHash('sha256').update(JSON.stringify([...key, node])).digest('hex')}`;
 }
@@ -127,6 +130,8 @@ export function compareRunObservationSources(a: RunObservationSource, b: RunObse
     if (a.streamId !== b.streamId) return null;
     if ('operationId' in a && 'operationId' in b && a.operationId !== b.operationId) return null;
     if (a.kind === 'notification_delivery' && b.kind === 'notification_delivery' && a.attempt !== b.attempt) return null;
+    if (a.kind === 'notification_delivery' && b.kind === 'notification_delivery'
+      && (a.eventId !== b.eventId || a.channelId !== b.channelId || a.claimGeneration !== b.claimGeneration)) return null;
   } else return null;
   return a.sequence === b.sequence ? 0 : a.sequence < b.sequence ? -1 : 1;
 }
@@ -144,9 +149,20 @@ export function runObservationLogFields(input: RunObservationEvent): Readonly<Lo
     stage: event.stage, status: event.status, sequence: source.sequence,
     ...(source.kind === 'host_hook' ? { hostInstanceId: source.hostInstanceId } : {}),
     ...('operationId' in source ? { operationId: source.operationId } : {}),
+    ...(source.kind === 'notification_delivery' ? { facts: { result: {
+      deliveryId: source.operationId, attempt: source.attempt,
+      ...(source.eventId === undefined ? {} : { sourceEventId: source.eventId }),
+      ...(source.channelId === undefined ? {} : { channelId: source.channelId }),
+      ...(source.claimGeneration === undefined ? {} : { claimGeneration: source.claimGeneration }),
+    } } } : {}),
     ...(event.verificationScope ? { verificationScope: event.verificationScope } : {}),
     ...(event.observationOrigin ? { observationOrigin: event.observationOrigin } : {}),
-    ...(event.nextAction ? { facts: { result: { status: event.nextAction,
+    ...(event.nextAction ? { facts: { result: {
+      ...(source.kind === 'notification_delivery' ? { deliveryId: source.operationId, attempt: source.attempt,
+        ...(source.eventId === undefined ? {} : { sourceEventId: source.eventId }),
+        ...(source.channelId === undefined ? {} : { channelId: source.channelId }),
+        ...(source.claimGeneration === undefined ? {} : { claimGeneration: source.claimGeneration }) } : {}),
+      status: event.nextAction,
       ...(event.deliveryOutcome === undefined ? {} : { deliveryOutcome: event.deliveryOutcome }),
       ...(event.commitSha === undefined ? {} : { commitSha: event.commitSha }),
       ...(event.executionVersion === undefined ? {} : { executionVersion: event.executionVersion }),

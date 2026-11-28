@@ -7,7 +7,9 @@ export interface ProgressVerificationFact {
   operation?: string; execution_version?: number; timed_out?: boolean;
 }
 export interface ProgressNotificationFact {
-  delivery_id: string; attempt: number; outcome: string; occurred_at: number; receipt: string | null;
+  result_id?: string; result_sequence?: number; delivery_id: string; attempt: number; outcome: string;
+  occurred_at: number; receipt: string | null; failure_reason?: string | null; delivery_status?: string;
+  event_id?: string; channel_id?: string; claim_generation?: number;
 }
 /** started_at is immutable and belongs to initial revision 1; the terminal revision is durable. */
 export function projectVerificationProgress(fact: ProgressVerificationFact, context: RunObservationContext, streamId: string,
@@ -42,13 +44,30 @@ export function projectVerificationProgress(fact: ProgressVerificationFact, cont
 export function projectNotificationProgress(fact: ProgressNotificationFact, context: RunObservationContext, streamId: string): RunObservationEvent | undefined {
   try {
     if (!['succeeded', 'failed'].includes(fact.outcome)) return undefined;
-    const succeeded = fact.outcome === 'succeeded' && fact.receipt !== null;
+    const succeeded = fact.outcome === 'succeeded' && fact.receipt !== null
+      && (fact.delivery_status === undefined || fact.delivery_status === 'delivered');
+    const nextAction = succeeded ? undefined
+      : fact.outcome === 'failed' && fact.delivery_status === 'retry_scheduled' ? 'request_retry' as const
+        : 'inspect_delivery' as const;
+    const errorCode = fact.outcome === 'failed'
+      ? ({ send_timeout: 'send_timeout', send_timeout_stop_unconfirmed: 'send_timeout_stop_unconfirmed',
+          receipt_persistence_failed: 'receipt_persistence_failed' } as const)[fact.failure_reason ?? ''] ?? 'notification_delivery_failed'
+      : undefined;
+    const source = {
+      kind: 'notification_delivery' as const, streamId, operationId: fact.delivery_id,
+      ...(fact.event_id === undefined ? {} : { eventId: fact.event_id }),
+      ...(fact.channel_id === undefined ? {} : { channelId: fact.channel_id }),
+      attempt: fact.attempt,
+      ...(fact.claim_generation === undefined ? {} : { claimGeneration: fact.claim_generation }),
+      sequence: fact.result_sequence ?? fact.attempt,
+    };
     const result = projectRunObservation({ ...context, schemaVersion: 1,
       node: succeeded ? 'notification.delivered' : 'notification.delivery.finished',
       status: succeeded ? 'succeeded' : fact.outcome === 'failed' ? 'failed' : 'unknown',
-      occurredAt: new Date(fact.occurred_at).toISOString(),
-      source: { kind: 'notification_delivery', streamId, operationId: fact.delivery_id, attempt: fact.attempt, sequence: fact.attempt },
-      ...(succeeded ? { confirmation: 'delivery_confirmed' } : {}),
+      occurredAt: new Date(fact.occurred_at).toISOString(), source,
+      ...(succeeded ? { confirmation: 'delivery_confirmed' as const } : {}),
+      ...(nextAction === undefined ? {} : { nextAction }),
+      ...(errorCode === undefined ? {} : { errorCode }),
     });
     return result.ok ? result.event : undefined;
   } catch { return undefined; }

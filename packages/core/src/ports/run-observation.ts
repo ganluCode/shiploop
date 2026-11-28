@@ -21,7 +21,10 @@ export type RunObservationSource =
   | { readonly kind: 'git_operation' | 'verification_batch'; readonly streamId: string; readonly operationId: string;
       /** Durable operation revision, comparable only within this operation. */ readonly sequence: number }
   | { readonly kind: 'notification_delivery'; readonly streamId: string; readonly operationId: string;
-      /** Persistent delivery attempt, not the Work Attempt. */ readonly attempt: number; readonly sequence: number }
+      /** Frozen source state event and channel identity, when the durable delivery row exposes them. */
+      readonly eventId?: string; readonly channelId?: string;
+      /** Persistent delivery attempt, not the Work Attempt. */
+      readonly attempt: number; readonly claimGeneration?: number; readonly sequence: number }
   | { readonly kind: 'host_hook'; readonly hostInstanceId: string; readonly sequence: number };
 
 export type RunObservationRuntimeStatus = 'completed' | 'error' | 'cancelled' | 'unknown';
