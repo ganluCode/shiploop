@@ -164,6 +164,26 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
           }
           return;
         }
+        if (e.node === 'git.commit.completed' || e.node === 'git.push.completed' || e.node === 'feature.closeout.completed') {
+          const isCloseout = e.node === 'feature.closeout.completed';
+          if (isCloseout ? e.source.kind !== 'feature_closeout' && e.source.kind !== 'state_event' : e.source.kind !== 'git_operation') { gap(); return; }
+          if (e.source.kind !== 'feature_closeout' && e.source.kind !== 'git_operation' && e.source.kind !== 'state_event') return;
+          const sourceId = e.source.kind === 'state_event' ? e.source.eventId : e.source.operationId;
+          const key = JSON.stringify([e.node, e.source.streamId, sourceId, ...(isCloseout ? [e.source.sequence] : [])]);
+          const parentIds = !isCloseout && ids.taskId ? ids : { projectId: ids.projectId, featureId: ids.featureId, runId: ids.runId };
+          const parent = context(parentIds);
+          const startAt = e.durationMs !== undefined && at >= e.durationMs ? at - e.durationMs : at;
+          start(key, root ?? key, ids, startAt, isCloseout ? 'shiploop.closeout' : e.node === 'git.commit.completed' ? 'shiploop.git.commit' : 'shiploop.git.push',
+            { ...projectTraceExportFields(ids), stage: e.stage,
+              ...(isCloseout ? { closeoutId: sourceId } : { gitOperationId: sourceId }),
+              ...(e.durationMs === undefined ? { point: true, partial: true } : {}), ...(!parent ? { partial: true } : {}) }, parent);
+          const entry = active.get(key);
+          if (entry) end(entry, at, { status: e.status, ...(e.deliveryOutcome ? { deliveryOutcome: e.deliveryOutcome } : {}),
+            ...(e.closeoutStatus ? { closeoutStatus: e.closeoutStatus } : {}), ...(e.deliveryStatus ? { deliveryStatus: e.deliveryStatus } : {}),
+            ...(e.nextAction ? { nextAction: e.nextAction } : {}), ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
+            ...(e.durationMs === undefined ? { partial: true } : {}) });
+          return;
+        }
         if (!root) { gap(); return; }
         const rootIds = { projectId: ids.projectId, phaseId: ids.phaseId, featureId: ids.featureId, runId: ids.runId };
         if (e.node === 'run.started' || e.node === 'run.resumed') {
