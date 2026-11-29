@@ -36,8 +36,8 @@ describe('pure XState Run model', () => {
   it.each([
     ['queued', 'preflight', 'preflight'], ['preflight', 'running', 'dispatch'],
     ['queued', 'running', 'dispatch'], ['running', 'pausing', 'pause'],
-    ['pausing', 'paused', 'pause-boundary'], ['paused', 'running', 'resume'],
-    ['interrupted', 'running', 'recover'], ['running', 'stopping', 'stop'],
+    ['pausing', 'paused', 'pause-boundary'], ['paused', 'queued', 'resume'],
+    ['interrupted', 'queued', 'recover'], ['running', 'stopping', 'stop'],
     ['stopping', 'stopped', 'stop-observed'], ['running', 'completed', 'complete'],
     ['running', 'failed', 'fail'],
   ] as const)('allows %s + %s', (source, target, type) => {

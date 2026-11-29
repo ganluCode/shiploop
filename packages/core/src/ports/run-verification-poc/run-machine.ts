@@ -55,10 +55,11 @@ export function createRunMachine() {
       preflight: { on: { dispatch: 'running', pause: 'pausing', stop: 'stopping', 'graceful-shutdown': 'preflight' } },
       running: { on: { pause: 'pausing', stop: 'stopping', complete: 'completed', fail: 'failed', 'graceful-shutdown': 'running' } },
       pausing: { on: { 'pause-boundary': 'paused', stop: 'stopping', 'graceful-shutdown': 'pausing' } },
-      paused: { on: { resume: 'running', stop: 'stopping', 'graceful-shutdown': 'paused' } },
+      // Resume only queues the existing Run; dispatch separately starts work.
+      paused: { on: { resume: 'queued', stop: 'stopping', 'graceful-shutdown': 'paused' } },
       stopping: { on: { 'stop-observed': 'stopped', 'graceful-shutdown': 'stopping' } },
       stopped: { on: { 'retry-final': 'stopped', 'graceful-shutdown': 'stopped' } },
-      interrupted: { on: { recover: 'running', stop: 'stopping', 'graceful-shutdown': 'interrupted' } },
+      interrupted: { on: { recover: 'queued', stop: 'stopping', 'graceful-shutdown': 'interrupted' } },
       failed: { on: { 'retry-final': 'failed', 'graceful-shutdown': 'failed' } },
       completed: { on: { 'retry-final': 'completed', 'graceful-shutdown': 'completed' } },
     },
