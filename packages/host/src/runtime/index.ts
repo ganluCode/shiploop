@@ -175,6 +175,8 @@ export {
 export type {
   ClaudeMappedRecord, ClaudeStreamDecoderOptions, ClaudeStreamMapperOptions, ClaudeStreamRequestIdentity,
 } from './claude-stream-protocol.js';
+export { createClaudeHarnessConnection } from './claude-harness-adapter.js';
+export type { ClaudeHarnessConnectionOptions } from './claude-harness-adapter.js';
 export {
   normalizeClaudeResult, normalizeClaudeUsage,
 } from './claude-result-normalization.js';
