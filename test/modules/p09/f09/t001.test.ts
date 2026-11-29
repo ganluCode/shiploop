@@ -16,7 +16,7 @@ describe('Codex preflight', () => {
     expect(Object.isFrozen(CODEX_PROTOCOL_CAPABILITIES.authentication)).toBe(true);
   });
   it('freezes injected facts and prepared input without executing a process', () => {
-    const mutable = structuredClone(probe);
+    const mutable = structuredClone({ ...probe, capabilities: { ...caps, isolation: { ...caps.isolation } } });
     const preflight = createCodexPreflight(mutable);
     const prepared = preflight.prepare(request);
     mutable.capabilities.isolation.trusted_project = 'unverified' as 'supported';

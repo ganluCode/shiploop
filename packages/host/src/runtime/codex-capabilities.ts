@@ -1,7 +1,7 @@
-import { assertHarnessRequirements, validateHarnessCapabilities } from '../../../core/src/ports/harness-runtime.js';
-import type { HarnessCapabilities, HarnessPreparedExecution, HarnessCapabilityStatus } from '../../../core/src/ports/harness-runtime.js';
-import { RuntimeError, validateRuntimeExecutionRequest } from '../../../core/src/ports/runtime-execution.js';
-import type { RuntimeExecutionRequest } from '../../../core/src/ports/runtime-execution.js';
+import { assertHarnessRequirements, validateHarnessCapabilities } from 'shiploop-core';
+import type { HarnessCapabilities, HarnessPreparedExecution, HarnessCapabilityStatus } from 'shiploop-core';
+import { RuntimeError, validateRuntimeExecutionRequest } from 'shiploop-core';
+import type { RuntimeExecutionRequest } from 'shiploop-core';
 
 /** Trusted, externally supplied observations; preparation never probes or launches a process. */
 export interface CodexProbe {
