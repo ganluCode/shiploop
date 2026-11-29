@@ -32,6 +32,10 @@
     {
       "task_id": "F-007",
       "index": "test/index/phases/P09/features/P09-7/tasks/F-007.json"
+    },
+    {
+      "task_id": "F-010",
+      "index": "test/index/phases/P09/features/P09-7/tasks/F-010.json"
     }
   ]
 }
