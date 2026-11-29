@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "kind": "handoff",
+  "task_id": "F-011",
+  "feature": "P09-9",
+  "requirements_sha256": "75f63dd51018a028d8764978e5d19a4f2e7bcfdf25a3c30565c54ea49f507d6f",
+  "baseline_head": "fde689bc4067edbb6dd942570c39cc21e6847364",
+  "adapter": {
+    "runtime_id": "codex",
+    "contract_version": 2,
+    "adapter_version": "1.0.0",
+    "sdk_version": "0.155.1",
+    "cli_version": "0.155.1"
+  },
+  "status": {
+    "task_local": "executed",
+    "feature_union": "not_run",
+    "phase_real_resources": "not_run",
+    "p09_13_real_cli_model": "not_run",
+    "node_matrix": "not_run",
+    "macos_real_process": "not_run"
+  },
+  "verification_gaps": [
+    "local typecheck exit 1: preexisting codex-work-runtime.ts TS2339/TS2322; not part of F-011 diff"
+  ],
+  "task_local": {
+    "check_key": "p09-f09-t011",
+    "entry": "test/modules/p09/f09/t011.test.ts",
+    "status": "executed",
+    "result": {
+      "exit_code": 0,
+      "test_count": 5,
+      "node": "22.19.0",
+      "platform": "darwin",
+      "arch": "arm64"
+    }
+  },
+  "feature_union": {
+    "index": "test/index/phases/P09/features/P09-9/feature.json",
+    "tests": [
+      "test/modules/p09/f09/t001.test.ts",
+      "test/modules/p09/f09/t002.test.ts",
+      "test/modules/p09/f09/t003.test.ts",
+      "test/modules/p09/f09/t004.test.ts",
+      "test/modules/p09/f09/t005.test.ts",
+      "test/modules/p09/f09/t006.test.ts",
+      "test/modules/p09/f09/t007.test.ts",
+      "test/modules/p09/f09/t008.test.ts",
+      "test/modules/p09/f09/t009.test.ts",
+      "test/modules/p09/f09/t010.test.ts",
+      "test/modules/p09/f09/t011.test.ts"
+    ]
+  },
+  "phase": {
+    "indexes": [
+      "test/index/phases/P09/features/P09-9/f008-phase-integration.json",
+      "test/index/phases/P09/features/P09-9/f009-phase-integration.json",
+      "test/index/phases/P09/features/P09-9/f010-phase-faults.json"
+    ],
+    "groups": [
+      "normal",
+      "security",
+      "audit",
+      "duplicate-command",
+      "timeout-cancel-orphan",
+      "native-resume-boundary"
+    ],
+    "status": "not_run",
+    "requires": [
+      "CommandProcessPort",
+      "temporary git worktree",
+      "SQLite",
+      "Core authorization",
+      "loopback HostClient",
+      "temporary dataRoot"
+    ]
+  },
+  "p09_13": {
+    "entry": null,
+    "status": "not_run",
+    "requires": [
+      "explicit authorization",
+      "real Codex CLI",
+      "real model smoke",
+      "Node 22/24/26 macOS matrix"
+    ]
+  }
+}
