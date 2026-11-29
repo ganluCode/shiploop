@@ -10,15 +10,17 @@ import { createLocalOwnerPrincipal, createStaticRuntimeCapabilityCatalog } from 
 import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
+import { processMatrixBackend } from '../process-matrix.ts';
 
-const config = JSON.parse(process.argv[2]) as { root: string; repositoryPath: string; script: string; counter: string; release: string; mode: string };
+const config = JSON.parse(process.argv[2]) as { root: string; repositoryPath: string; script: string; counter: string; release: string; mode: string; backend?: 'native' | 'execa' };
+const backend = processMatrixBackend(config.backend ?? 'native');
 const send = (message: object) => process.send?.(message);
 let execution: ReturnType<typeof createBaselineExecutionService> | undefined;
 let identity: import('../../../packages/core/src/index.ts').CommandProcessIdentity | undefined;
 const watchdog = setTimeout(() => { process.exit(9); }, 60_000);
 send({ kind: 'ready', pid: process.pid, cwd: process.cwd(), home: process.env.HOME, tmpdir: process.env.TMPDIR });
 await new Promise<void>(resolve => { process.once('message', () => resolve()); });
-const host = await startHost({ dataRoot: config.root, capabilityCatalog: createStaticRuntimeCapabilityCatalog([]), env: {},
+const host = await startHost({ dataRoot: config.root, commandProcessBackend: backend, capabilityCatalog: createStaticRuntimeCapabilityCatalog([]), env: {},
   activityGate: { enterQuiesce: () => execution?.enterQuiesce() ?? { accepted: 0 },
     awaitQuiesce: ms => execution?.awaitQuiesce(ms) ?? Promise.resolve({ confirmed: true, pending: [] }) } });
 const app = host.core;
@@ -31,7 +33,7 @@ const request = { schemaVersion: 5, commandId: randomUUID(), operation: 'baselin
   issuedAt: new Date().toISOString(), payload: { decision: 'authorize', plan, previewDigest: preview.previewDigest } };
 const session = openSqliteStorageSession({ path: app.pathService.databaseFilePath() });
 const atomic = createSqliteAtomicCommandStore(session);
-const real = createCommandProcessAdapter();
+const real = createCommandProcessAdapter({ backend });
 let operationId: string | undefined;
 execution = createBaselineExecutionService({ commands: app.commandService,
   atomicStore: { ...atomic, transact(operation, callback) {

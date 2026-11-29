@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createCommandProcessAdapter } from '../../packages/core/src/adapters/process/command-process.ts';
+import { createCommandProcessAdapter, type CommandProcessAdapterOptions } from '../../packages/core/src/adapters/process/command-process.ts';
 import { createSqliteWorkStartupRecoveryStore } from '../../packages/core/src/adapters/sqlite/work-startup-recovery.ts';
 import { createSqliteWorkRecoveryReconciliationStore } from '../../packages/core/src/adapters/sqlite/work-recovery-reconciliation.ts';
 import { createSqliteWorkResourceAccess } from '../../packages/core/src/adapters/sqlite/work-resources.ts';
@@ -17,9 +17,70 @@ import type { WorkResourceIdentity } from '../../packages/core/src/ports/work-re
 import { BINDING_NOW as NOW, openBindingFixture } from './p03-6/input-binding-fixture.ts';
 import { git } from './git-repo.ts';
 import { matrixFileInventory } from './process-matrix.ts';
+import { redactOutputText } from '../../packages/core/src/application/output-redaction.ts';
+
+export interface RecoveryProcessOptions {
+  readonly backend?: 'native' | 'execa';
+  readonly processes?: CommandProcessPort;
+}
+
+/** One trusted choice for starts, recovery, inspection and Git; no fallback/replay. */
+export function recoveryProcessWiring(options: RecoveryProcessOptions = {},
+  factory: (options: CommandProcessAdapterOptions) => CommandProcessPort = createCommandProcessAdapter) {
+  const backend = options.backend ?? 'native';
+  if (backend !== 'native' && backend !== 'execa') throw new TypeError('Unknown recovery backend');
+  const processes = options.processes ?? factory({ backend, stopConfirmMs: 1_000 });
+  return { backend, processes, inspectorProcesses: processes, gitProcesses: processes };
+}
+
+/** Redact string fields, never serialized JSON delimiters (header redaction consumes line tails). */
+export function redactHostRecoveryEvidence(value: unknown, protectedValues: readonly string[]): unknown {
+  if (typeof value === 'string') return redactOutputText(value, protectedValues);
+  if (Array.isArray(value)) return value.map(item => redactHostRecoveryEvidence(item, protectedValues));
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value)
+    .map(([key, item]) => [key, redactHostRecoveryEvidence(item, protectedValues)]));
+  return value;
+}
+
+const commonFacts = ['hostIdentity', 'attemptIdentity', 'commit', 'sqliteBeforeAfter', 'gitStatus', 'processIdentity', 'cleanupEvidence'];
+const scenarioFacts = {
+  normal: ['exitResult', 'durableBeforeRelease', 'formalArtifactRedacted', 'timeSummary', 'worktreeResult', 'releaseAfterStop'],
+  restart: ['durableWritingBarrier', 'hostKilled', 'freshHostAndConnection', 'oldGroupAbsent', 'attemptInterrupted', 'changesPreserved', 'noReplay'],
+  'identity-mismatch': ['noUnknownSignal', 'occupancyRetained', 'secondStartRejected', 'realEvidenceRestored', 'lateResultFenced'],
+  'census-failure': ['noUnknownSignal', 'occupancyRetained', 'secondStartRejected', 'realEvidenceRestored', 'lateResultFenced'],
+  unauthorized: ['preflightRejected', 'noCommandSideEffect', 'noProcessRelease'],
+  cwd: ['preflightRejected', 'noCommandSideEffect', 'noProcessRelease'],
+  environment: ['preflightRejected', 'noCommandSideEffect', 'noProcessRelease'],
+  redaction: ['formalArtifactRedacted', 'diagnosticsRedacted', 'exitResult'],
+  truncation: ['formalArtifactIncomplete', 'diagnosticsRedacted', 'exitResult'],
+} as const;
+export type HostRecoveryScenario = keyof typeof scenarioFacts;
+export const hostRecoveryScenarios = Object.entries(scenarioFacts).map(([id, facts]) => ({
+  id: id as HostRecoveryScenario, backends: ['execa', 'native'] as const, scope: 'phase' as const, required: true as const,
+  status: 'not_run' as const, entry: 'test/modules/runtime/p09-execa-host-recovery.test.ts',
+  requiredFacts: [...commonFacts, ...facts],
+}));
+export const hostRecoveryRegressions = [
+  'test/modules/onboarding/baseline-host-faults.test.ts',
+  'test/modules/onboarding/baseline-host-recovery.test.ts',
+  'test/modules/onboarding/baseline-execution.test.ts',
+  'test/modules/runtime/p04-8-recovery-recording-fault-matrix.test.ts',
+  'test/modules/recovery/p03-9-f016-host-kill-recovery.test.ts',
+] as const;
+
+export function classifyHostRecoveryEvidence(id: HostRecoveryScenario,
+  evidence?: { facts: Readonly<Record<string, boolean>>; ownedGroupsAbsent: boolean }) {
+  const scenario = hostRecoveryScenarios.find(row => row.id === id);
+  if (!scenario) throw new TypeError('Unknown Host recovery scenario');
+  const missing = scenario.requiredFacts.filter(key => evidence?.facts[key] !== true);
+  const status = !evidence ? 'not_run' : missing.length ? 'failed' : !evidence.ownedGroupsAbsent ? 'unconfirmed' : 'pass';
+  return { status, missing, cleanupAllowed: status === 'pass' };
+}
 
 /** Real Git/SQLite/input authorization. Only the crash/fault facts below are deliberately seeded. */
-export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped') {
+export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped',
+  options: RecoveryProcessOptions = {}) {
+  const wiring = recoveryProcessWiring(options);
   const f = await openBindingFixture({ secondTask: true });
   let now = NOW;
   const claimed = f.claimTask('t-1');
@@ -49,7 +110,7 @@ export async function openProcessRecoveryFixture(launch = true, sessionMode: 'st
     return (await f.publisher.publishArtifact({ projectId: f.projectId, kind: 'workspace_evidence', mediaType: 'application/json',
       expectedHash: createHash('sha256').update(content).digest('hex'), locator: `matrix/${randomUUID()}.json`, content: [content] })).artifact.id;
   }
-  async function recover(process: Pick<CommandProcessPort, 'recoverStop'> = createCommandProcessAdapter({ stopConfirmMs: 1_000 }),
+  async function recover(process: Pick<CommandProcessPort, 'recoverStop'> = wiring.processes,
     beforeFinish?: (evidence: WorkRecoveryReconciliationEvidence) => Promise<void>):
     Promise<{ state: WorkStartupRecoveryState; evidence: WorkRecoveryReconciliationEvidence }> {
     // A fresh Host-side connection and service read the persisted identity, never a live handle.
@@ -60,8 +121,8 @@ export async function openProcessRecoveryFixture(launch = true, sessionMode: 'st
       const confirm = async (id: { launchId: string }) => ({ launchId: id.launchId });
       const reconciler = createWorkRecoveryReconciler({
         store: createSqliteWorkRecoveryReconciliationStore(restarted, { resources, nowUtcMs: () => now }),
-        inspect: (_projectId, baseline) => createWorkspaceInspector({ authorizedRoots: [f.box.root], confirmProcessIdentity: confirm }).inspect(baseline),
-        git: createRecoveryGitReader({ driverFor: () => createGitCommitDriver({ confirmProcessIdentity: confirm }) }),
+        inspect: (_projectId, baseline) => createWorkspaceInspector({ authorizedRoots: [f.box.root], processes: wiring.inspectorProcesses, confirmProcessIdentity: confirm }).inspect(baseline),
+        git: createRecoveryGitReader({ driverFor: () => createGitCommitDriver({ processes: wiring.gitProcesses, confirmProcessIdentity: confirm }) }),
         artifacts: f.verifier, stopVerifier, publishEvidence: async (_projectId, evidence) => {
           const ref = await publish(evidence);
           await beforeFinish?.(evidence);
@@ -78,6 +139,9 @@ export async function openProcessRecoveryFixture(launch = true, sessionMode: 'st
   }
   function snapshot() {
     return {
+      backend: wiring.backend, hostInstanceId: a.hostInstanceId, attemptId: a.id,
+      commit: git(['rev-parse', 'HEAD'], f.workspace.canonicalPath).trim(),
+      gitStatus: git(['status', '--porcelain=v1'], f.workspace.canonicalPath),
       root: f.box.root, database: f.box.dbPath, workspace: f.workspace.canonicalPath, files: matrixFileInventory(f.box.root),
       attempts: f.session.database.prepare('SELECT * FROM attempts').all(),
       leases: f.session.database.prepare('SELECT * FROM workspace_leases').all(),
@@ -87,5 +151,5 @@ export async function openProcessRecoveryFixture(launch = true, sessionMode: 'st
       events: f.session.database.prepare('SELECT * FROM state_events').all(),
     };
   }
-  return { ...f, advance(ms: number) { now += ms; f.advance(ms); }, identity, claimed, publish, recover, snapshot };
+  return { ...f, wiring, advance(ms: number) { now += ms; f.advance(ms); }, identity, claimed, publish, recover, snapshot };
 }
