@@ -88,7 +88,29 @@ export function createSimpleGitCommitDriver(options: SimpleGitCommitDriverOption
     } };
     const session = createGitCommitDriver({ processes: supervised, confirmProcessIdentity, signal, observeStop })
       .open(baseline, () => { admit(); verifyRepository(); });
-    return { ...session, async commit(message, identity) {
+    return { ...session, async stage(paths) {
+      for (const path of paths) {
+        const parts = path.split('/');
+        if (!path || path.includes('\0') || parts.some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git')) {
+          throw new GitCommitProcessError('invalid_stage_path', true);
+        }
+        let current = baseline.canonicalPath;
+        for (let i = 0; i < parts.length; i++) {
+          current = join(current, parts[i]);
+          try {
+            const entry = lstatSync(current);
+            if (i === parts.length - 1 ? entry.isDirectory() : !entry.isDirectory() || entry.isSymbolicLink()) {
+              throw new GitCommitProcessError('invalid_stage_path', true);
+            }
+          } catch (error) {
+            if (error instanceof GitCommitProcessError) throw error;
+            if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+            break; // A deleted tracked file or a removed parent is still an exact path.
+          }
+        }
+      }
+      return session.stage(paths);
+    }, async commit(message, identity) {
       let confirmed;
       try { confirmed = validateConfirmedGitIdentity(identity, { operation: 'SimpleGit.commit' }, 'identity'); }
       catch { throw new GitCommitProcessError('invalid_git_identity', true); }
