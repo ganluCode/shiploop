@@ -7,3 +7,4 @@ export * from './verification-machine.js';
 export * from './transaction-guard.js';
 export * from './fact-adapter.js';
 export * from './stop-adapter.js';
+export * from './model-export.js';
