@@ -1,8 +1,10 @@
 /** Opt-in private launch preparation; no discovery, spawning, config writes or credential copies. */
 import { isAbsolute, normalize } from 'node:path';
-import { createHarnessPreparation, RuntimeError, stableStringify } from 'shiploop-core';
+import { createHarnessPreparation, RuntimeError, stableStringify, validateRuntimeExecutionRequest } from 'shiploop-core';
 import type { HarnessPreparationOptions, HarnessPreparedExecution, HarnessPrivateContext, RuntimeExecutionRequest,
   CommandProcessRequest, HarnessCommandController } from 'shiploop-core';
+import { prepareCodexRecovery } from './codex-recovery.js';
+import type { CodexPreparedRecovery, CodexRecoveryOptions } from './codex-recovery.js';
 import { createCodexPreflight } from './codex-capabilities.js';
 import type { CodexProbe } from './codex-capabilities.js';
 import { createNativeSecurityProjection } from './native-security.js';
@@ -12,6 +14,9 @@ import type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecuri
  * Echoing this value is sufficient only in in-memory tests, never as production evidence.
  */
 export interface CodexNativeBinding {
+  readonly operation: 'exec' | 'resume';
+  readonly cwd: string;
+  readonly recovery: RuntimeExecutionRequest['recovery'];
   readonly executable: string;
   readonly executableIdentity: string;
   readonly version: '0.155.1';
@@ -23,6 +28,7 @@ export interface CodexNativeBinding {
   readonly environmentNames: readonly string[];
 }
 export interface CodexPreparationOptions {
+  readonly recovery?: CodexRecoveryOptions;
   readonly executable: string;
   readonly executableIdentity: string;
   readonly probe: CodexProbe;
@@ -40,6 +46,8 @@ export interface CodexPreparationOptions {
    */
   readonly verifyNative: (binding: Readonly<CodexNativeBinding>) => Promise<{
     readonly binding: unknown;
+    /** Must check the CLI opens the authorized archive digest/ID under the exclusive lease. */
+    readonly recoveryBound?: boolean;
     readonly hookLoaded: boolean;
     readonly configurationIsolated: boolean;
     readonly authenticationBound: boolean;
@@ -65,19 +73,24 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
   const native = { capabilities: freeze(structuredClone(options.native.capabilities)),
     allowedCommands: freeze(structuredClone(options.native.allowedCommands)), controller: options.native.controller };
   const verifyNative = options.verifyNative;
+  const recoveryOptions = options.recovery === undefined ? undefined : { resolve: options.recovery.resolve };
   const preparation = createHarnessPreparation({ capabilities, workspace: options.workspace,
     environmentPolicy: options.environmentPolicy, environmentNames: [], resolve: options.resolve });
   const owned = new WeakSet<HarnessPreparedExecution>();
+  const recoveries = new WeakMap<HarnessPreparedExecution, CodexPreparedRecovery>();
 
   function command(prepared: HarnessPreparedExecution, context: Readonly<HarnessPrivateContext>): CommandProcessRequest {
     const r = prepared.request;
-    // Only the help-inspected new-execution profile. No resume, extra writable roots,
-    // arbitrary config/args, full-auto or sandbox/approval bypass fallback.
-    if (r.strategy.runtime !== 'codex' || r.recovery.mode !== 'new'
+    const recovery = recoveries.get(prepared)!;
+    if (r.strategy.runtime !== 'codex'
       || !['trusted_project', 'read_only'].includes(r.permissions.isolation)
       || !r.workAccess || r.workAccess.authentication.status !== 'ready') reject('codex_profile_unavailable');
-    const argv = Object.freeze([executable, 'exec', '--json', '--ignore-user-config', '--sandbox',
-      r.permissions.isolation === 'read_only' ? 'read-only' : 'workspace-write', '--model', r.strategy.model, '-C', context.cwd, '-']);
+    // resume has a distinct parameter surface. Effective cwd/sandbox/config and archive
+    // selection must be checked by verifyNative; exec flags are not resume evidence.
+    const argv = Object.freeze(recovery.nativeId
+      ? [executable, 'exec', 'resume', '--json', '--ignore-user-config', '--model', r.strategy.model, recovery.nativeId, '-']
+      : [executable, 'exec', '--json', '--ignore-user-config', '--sandbox',
+        r.permissions.isolation === 'read_only' ? 'read-only' : 'workspace-write', '--model', r.strategy.model, '-C', context.cwd, '-']);
     const environment = Object.freeze({ ...context.environment });
     const stdin = new TextEncoder().encode(context.prompt);
     if (Buffer.byteLength(JSON.stringify({ argv, cwd: context.cwd, environment })) + stdin.byteLength > 65536) reject('codex_process_input_limit');
@@ -86,26 +99,33 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
       maxInputBytes: 65536, maxOutputBytes: r.limits.maxOutputBytes });
   }
   async function check(prepared: HarnessPreparedExecution, currentRequest: unknown): Promise<CommandProcessRequest> {
+    await recoveries.get(prepared)!.assertCurrent();
     const context = await preparation.revalidate(prepared, currentRequest);
     const value = command(prepared, context), r = prepared.request;
     const projection = createNativeSecurityProjection({ kind: 'codex', request: r, cwd: context.cwd, ...native });
-    const binding: CodexNativeBinding = freeze({ executable, executableIdentity, version: '0.155.1', argv: value.argv,
+    const resumed = recoveries.get(prepared)!.nativeId !== null;
+    const binding: CodexNativeBinding = freeze({ operation: resumed ? 'resume' : 'exec', cwd: context.cwd,
+      recovery: structuredClone(r.recovery), executable, executableIdentity, version: '0.155.1', argv: value.argv,
       security: projection.configuration, strategy: structuredClone(r.strategy), authentication: structuredClone(r.workAccess!.authentication),
       resources: structuredClone(r.workAccess!.resources), environmentNames: Object.keys(value.environment).sort() });
     try {
       const evidence = await verifyNative(binding);
-      if (!evidence || evidence.configurationIsolated !== true || evidence.authenticationBound !== true
+      if (!evidence || (resumed && evidence.recoveryBound !== true) || evidence.configurationIsolated !== true || evidence.authenticationBound !== true
         || stableStringify(evidence.binding) !== stableStringify(binding)) throw Error();
       projection.verify((evidence.binding as CodexNativeBinding).security, evidence);
     } catch { throw new RuntimeError('permission', 'codex_native_not_verified'); }
     // Recheck revocation and directory identity after asynchronous native inspection.
     await preparation.revalidate(prepared, currentRequest);
+    await recoveries.get(prepared)!.assertCurrent();
     return value;
   }
   return {
-    async prepare(request: RuntimeExecutionRequest): Promise<HarnessPreparedExecution> {
+    async prepare(value: RuntimeExecutionRequest): Promise<HarnessPreparedExecution> {
+      const request = validateRuntimeExecutionRequest(value);
+      const recovery = await prepareCodexRecovery(request, recoveryOptions);
       preflight.prepare(request);
       const prepared = await preparation.prepare(request);
+      recoveries.set(prepared, recovery);
       try { await check(prepared, prepared.request); owned.add(prepared); return prepared; }
       catch (error) { preparation.invalidate(prepared); throw error; }
     },
@@ -113,6 +133,10 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
       if (!owned.has(prepared)) reject('preparation_handle_invalid');
       try { return await check(prepared, currentRequest); }
       catch (error) { owned.delete(prepared); preparation.invalidate(prepared); throw error; }
+    },
+    recovery(prepared: HarnessPreparedExecution): CodexPreparedRecovery {
+      if (!owned.has(prepared)) reject('preparation_handle_invalid');
+      return recoveries.get(prepared)!;
     },
     invalidate(prepared: HarnessPreparedExecution): void { owned.delete(prepared); preparation.invalidate(prepared); },
   };

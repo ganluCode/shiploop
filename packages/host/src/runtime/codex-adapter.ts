@@ -84,6 +84,10 @@ export function createCodexAdapter(options: CodexAdapterOptions): HarnessAdapter
 function connect(prepared: HarnessPreparedExecution, state: Prepared, current: () => void,
   options: { port: CommandProcessPort; confirm: CodexAdapterOptions['confirm']; inspectExecutable: CodexAdapterOptions['inspectExecutable']; now: () => number }): HarnessHandle {
   const r = prepared.request;
+  const recovery = state.preparation.recovery(prepared);
+  const resumed = recovery.nativeId !== null;
+  const inherited = new Set(recovery.inheritedEventIds);
+  const seen = new Map<string, string>();
   const projector = createCodexEventProjector({ request: r, eventIdentityPrefix: `codex.${r.invocationId}` });
   const decoder = new CodexJsonlDecoder({ maxLineBytes: Math.min(16_384, r.limits.maxOutputBytes),
     maxOutputBytes: r.limits.maxOutputBytes, maxEvents: r.limits.maxEvents, queueSize: r.limits.maxEvents });
@@ -113,15 +117,36 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
         if (value.type === 'thread.started') {
           const id = value.thread_id ?? value.threadId;
           if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw failure('codex_native_session_invalid');
+          if (resumed && id !== recovery.nativeId) throw failure('codex_native_session_conflict');
           if (nativeId !== null && nativeId !== id) throw failure('codex_native_session_conflict');
           if (nativeId === id) continue;
           nativeId = id;
+        }
+        if (resumed && value.type !== 'thread.started') {
+          if (nativeId === null) throw failure('codex_recovery_native_identity_missing');
+          const id = value.event_id;
+          if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) throw failure('codex_recovery_event_identity_missing');
+          if (inherited.has(id)) continue;
+          const digest = hash(value), previous = seen.get(id);
+          if (previous !== undefined) {
+            if (previous !== digest) throw failure('codex_recovery_event_identity_conflict');
+            continue;
+          }
+          seen.set(id, digest);
+          if (projector.projectedTerminal()) throw failure('codex_event_after_terminal');
+          if (value.type === 'turn.completed' && recovery.usageScope !== 'current_turn') {
+            // A total without a verified scope/baseline is never a delta.
+            value = { ...value, usage: undefined };
+          }
         }
         if (projector.projectedTerminal() && value.type !== 'turn.completed' && value.type !== 'turn.failed' && value.type !== 'error') {
           throw failure('codex_event_after_terminal');
         }
         for (const projected of projector.project([value])) {
-          const event = normalizePiRunnerEvent(projected.event);
+          const projectedEvent = projected.event;
+          const event = normalizePiRunnerEvent(resumed && recovery.usageScope === 'unknown' && projectedEvent.payload.kind === 'usage'
+            ? { ...projectedEvent, payload: { ...projectedEvent.payload, usage: { ...projectedEvent.payload.usage, coverage: 'unknown' } } }
+            : projectedEvent);
           const { kind: payloadKind, ...payload } = event.payload;
           const wire = { ...event, payload: (payloadKind === 'usage' && event.payload.kind === 'usage' ? event.payload.usage : payload) as RuntimeEvent['payload'] };
           if (!channel.push(wire)) throw failure('codex_event_backpressure');
@@ -193,7 +218,7 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
       void delivery.catch(() => undefined);
       return delivery;
     },
-    result, stopped, events: channel,
+    result, stopped, events: channel, recoveryRecording: Promise.resolve(recovery.recording),
     usage: async () => usage,
     cancel: async () => launched ? { ...await launched.cancel(), reason: null } : { accepted: false, reason: 'codex_not_started' },
     stop: async () => { if (launched) await launched.stop(); return unknownStop(); },

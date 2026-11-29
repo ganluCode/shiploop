@@ -1,4 +1,4 @@
-export { createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES } from './codex-capabilities.js';
+export { createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES, CODEX_RECOVERY_CAPABILITIES } from './codex-capabilities.js';
 export type { CodexProbe } from './codex-capabilities.js';
 
 export { createNativeSecurityProjection } from './native-security.js';
@@ -172,3 +172,4 @@ export type { CodexAdapterOptions } from './codex-adapter.js';
 
 export { createCodexPreparation } from './codex-preparation.js';
 export type { CodexPreparationOptions, CodexNativeBinding } from './codex-preparation.js';
+export type { CodexRecoveryOptions, CodexRecoveryLease } from './codex-recovery.js';

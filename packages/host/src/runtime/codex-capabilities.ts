@@ -1,7 +1,7 @@
 import { assertHarnessRequirements, validateHarnessCapabilities } from 'shiploop-core';
 import type { HarnessCapabilities, HarnessPreparedExecution, HarnessCapabilityStatus } from 'shiploop-core';
 import { RuntimeError, validateRuntimeExecutionRequest } from 'shiploop-core';
-import type { RuntimeExecutionRequest } from 'shiploop-core';
+import type { RuntimeRecoveryCapabilities, RuntimeExecutionRequest } from 'shiploop-core';
 
 /** Trusted, externally supplied observations; preparation never probes or launches a process. */
 export interface CodexProbe {
@@ -33,6 +33,20 @@ export const CODEX_PROTOCOL_CAPABILITIES = freeze({
   cancel: 'unverified', stop: 'unverified', usage: 'unverified',
   recovery: { conversation: 'unverified', checkpoint: 'unsupported' },
 } as const);
+
+/** Core catalog boundary. Offline scripts do not establish production recovery evidence. */
+export const CODEX_RECOVERY_CAPABILITIES: RuntimeRecoveryCapabilities = freeze({
+  schemaVersion: 1, runtimeId: 'codex', adapterVersion: '1.0.0', sdkVersion: '0.155.1',
+  nativeFormats: [{ format: 'codex-rollout', versions: ['0.155.1'] }],
+  limits: ['native_archive_and_event_identity_profile_unverified'],
+  capabilities: {
+    nativeHistory: { status: 'unverified', limits: ['trusted_format_parser_required'] },
+    conversationResume: { status: 'unverified', limits: ['resume_security_and_incremental_boundary_require_P09_13'] },
+    executionRecovery: { status: 'unsupported', limits: ['no_tool_side_effect_checkpoint_replay'] },
+    modelSwitchOnResume: { status: 'unsupported', limits: ['provider_and_model_must_match'] },
+    nativeFork: { status: 'unverified', limits: ['exclusive_native_writer_required'] },
+  },
+});
 
 /** Exact help-inspected version only; other versions require a separate compatibility review. */
 export function createCodexPreflight(probe: CodexProbe): { prepare(request: RuntimeExecutionRequest): HarnessPreparedExecution } {
