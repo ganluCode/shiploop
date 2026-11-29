@@ -3,3 +3,4 @@ export * from './contract.js';
 export * from './compatibility.js';
 export * from './rejections.js';
 export * from './run-machine.js';
+export * from './verification-machine.js';
