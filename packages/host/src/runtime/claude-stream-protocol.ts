@@ -108,7 +108,7 @@ export class ClaudeStreamMapper {
       const id = token(value.session_id, 'session_id');
       if (this.nativeSessionId !== null && id !== this.nativeSessionId) throw protocol('claude_session_identity_conflict');
       this.nativeSessionId = id;
-      return { events: [this.event('diagnostic', { code: 'claude.session_started', message: 'native session started' })], result: null };
+      return { events: [this.event('diagnostic', { kind: 'diagnostic', code: 'claude.session_started', message: 'native session started' })], result: null };
     }
     if (this.nativeSessionId === null) throw protocol('claude_session_missing');
     if (value.session_id !== undefined && value.session_id !== this.nativeSessionId) throw protocol('claude_session_identity_conflict');
@@ -118,12 +118,12 @@ export class ClaudeStreamMapper {
     if (type === 'permission' || type === 'permission_request' || type === 'permission_response') {
       const decision = value.decision ?? value.permission_decision;
       if (decision !== 'allow' && decision !== 'deny' && decision !== 'ask') throw protocol('claude_permission_field_invalid');
-      return { events: [this.event('diagnostic', { code: `claude.permission.${decision}`, message: `permission ${decision}` })], result: null };
+      return { events: [this.event('diagnostic', { kind: 'diagnostic', code: `claude.permission.${decision}`, message: `permission ${decision}` })], result: null };
     }
     if (type === 'stream_event' || type === 'rate_limit_event' || type === 'status') return { events: [], result: null };
     if (type === 'error' || type === 'result_error') throw protocol('claude_unknown_terminal');
     // Unknown non-terminal records are bounded diagnostics and never expose body.
-    return { events: [this.event('diagnostic', { code: 'claude.unknown_event', message: 'unknown non-terminal event' })], result: null };
+    return { events: [this.event('diagnostic', { kind: 'diagnostic', code: 'claude.unknown_event', message: 'unknown non-terminal event' })], result: null };
   }
   private assistantRecord(value: Record<string, unknown>): ClaudeMappedRecord {
     const message = object(value.message) ? value.message : value;
@@ -138,10 +138,10 @@ export class ClaudeStreamMapper {
       if (item.type === 'tool_use') {
         const toolId = token(item.id, 'tool_id'); const name = token(item.name, 'tool_name');
         this.seenTools.add(toolId);
-        events.push(this.event('tool_started', { toolCallId: toolId, toolName: name, input: JSON.stringify(item.input ?? {}) }));
+        events.push(this.event('tool_started', { kind: 'tool_started', toolCallId: toolId, toolName: name, input: JSON.stringify(item.input ?? {}) }));
       }
     }
-    if (textBody.length > 0) events.unshift(this.event('message', { messageId: id, role, preview: textBody.slice(0, 200), text: textBody }));
+    if (textBody.length > 0) events.unshift(this.event('message', { kind: 'message', messageId: id, role, preview: textBody.slice(0, 200), text: textBody }));
     return { events: this.account(events), result: null };
   }
   private userRecord(value: Record<string, unknown>): ClaudeMappedRecord {
@@ -150,7 +150,7 @@ export class ClaudeStreamMapper {
     for (const item of content) if (object(item) && item.type === 'tool_result') {
       const id = token(item.tool_use_id, 'tool_id'); if (!this.seenTools.has(id)) throw protocol('claude_tool_identity_unknown');
       const failed = item.is_error === true; const output = typeof item.content === 'string' ? item.content : JSON.stringify(item.content ?? '');
-      events.push(this.event('tool_finished', { toolCallId: id, exitCode: failed ? 1 : 0, signal: null, reason: failed ? 'tool_failed' : null, output: output.slice(0, 65_536) }));
+      events.push(this.event('tool_finished', { kind: 'tool_finished', toolCallId: id, exitCode: failed ? 1 : 0, signal: null, reason: failed ? 'tool_failed' : null, output: output.slice(0, 65_536) }));
     }
     return { events: this.account(events), result: null };
   }
@@ -160,10 +160,10 @@ export class ClaudeStreamMapper {
     if (typeof value.result !== 'string') throw protocol('claude_terminal_requires_result');
     const terminal = value.subtype === 'success' ? 'completed' : value.subtype === 'cancelled' ? 'cancelled' : 'failed';
     this.terminal = { schemaVersion: 1, terminal, reason: terminal === 'completed' ? null : 'claude_native_result_error', exitCode: typeof value.exit_code === 'number' ? value.exit_code : null, signal: null, durationMs: typeof value.duration_ms === 'number' ? value.duration_ms : null, usage: null, lastEventSequence: this.sequence, providerSessionId: this.nativeSessionId };
-    return { events: [this.event('diagnostic', { code: `claude.lifecycle.${terminal}`, message: 'native terminal observed' })], result: this.terminal };
+    return { events: [this.event('diagnostic', { kind: 'diagnostic', code: `claude.lifecycle.${terminal}`, message: 'native terminal observed' })], result: this.terminal };
   }
   private account(events: RuntimeEvent[]): RuntimeEvent[] { for (const event of events) { this.bytes += Buffer.byteLength(JSON.stringify(event), 'utf8'); if (this.bytes > this.maxOutputBytes) throw protocol('claude_output_overflow'); } return events; }
-  private event(kind: RuntimeEvent['kind'], payload: RuntimeEvent['payload']): RuntimeEvent { if (this.sequence >= this.maxEvents) throw protocol('claude_event_limit'); this.sequence += 1; return { schemaVersion: 1, eventId: `${this.prefix}.${this.sequence}`, kind, sequence: this.sequence, occurredAtUtc: new Date().toISOString(), payload }; }
+  private event<K extends RuntimeEvent['kind']>(kind: K, payload: Extract<RuntimeEvent['payload'], { readonly kind: K }>): RuntimeEvent { if (this.sequence >= this.maxEvents) throw protocol('claude_event_limit'); this.sequence += 1; const normalized = payload; return { schemaVersion: 1, eventId: `${this.prefix}.${this.sequence}`, kind, sequence: this.sequence, occurredAtUtc: new Date().toISOString(), payload: normalized }; }
   finish(): RuntimeExecutionResult | null { return this.terminal; }
 }
 
