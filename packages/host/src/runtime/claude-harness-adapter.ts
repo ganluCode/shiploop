@@ -28,14 +28,17 @@ export async function createClaudeHarnessConnection(options: ClaudeHarnessConnec
   const mapper = new ClaudeStreamMapper({ request, eventIdentityPrefix: options.eventIdentityPrefix, maxEvents: request.limits.maxEvents, maxOutputBytes: request.limits.maxOutputBytes });
   const queue: RuntimeEvent[] = [], waiters: Array<(value: IteratorResult<RuntimeEvent>) => void> = [];
   let closed = false, launched: Promise<ClaudeProcess> | undefined, cancelled = false, terminal = false, usage: RuntimeUsageReport | null = null;
+  let protocolFailure: RuntimeError | null = null;
   let delivery: Promise<{ accepted: true; reason: null }> | undefined;
   let resolveResult!: (value: RuntimeExecutionResult) => void, rejectResult!: (reason: unknown) => void;
   const result = new Promise<RuntimeExecutionResult>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
   void result.catch(() => undefined);
   let resolveStopped!: (value: RuntimeStopEvidence) => void;
   const stopped = new Promise<RuntimeStopEvidence>(resolve => { resolveStopped = resolve; });
+  let stopPromise: Promise<{ readonly confirmed: boolean }> | undefined;
   const close = () => { if (closed) return; closed = true; while (waiters.length) waiters.shift()!({ done: true, value: undefined }); };
   const emit = (event: RuntimeEvent) => { const waiter = waiters.shift(); waiter ? waiter({ done: false, value: event }) : queue.push(event); };
+  const stopProcess = async (started: ClaudeProcess): Promise<{ readonly confirmed: boolean }> => stopPromise ??= Promise.resolve().then(() => started.stop()).catch(() => ({ confirmed: false }));
   const events: AsyncIterable<RuntimeEvent> = { [Symbol.asyncIterator]() { return {
     next: async () => { const event = queue.shift(); if (event) return { done: false, value: event }; if (closed) return { done: true, value: undefined }; return new Promise<IteratorResult<RuntimeEvent>>(resolve => waiters.push(resolve)); },
     return: async () => { close(); return { done: true, value: undefined }; },
@@ -46,17 +49,23 @@ export async function createClaudeHarnessConnection(options: ClaudeHarnessConnec
       maxOutputBytes: request.limits.maxOutputBytes, stdin: Buffer.from(options.context.prompt), signal: options.signal,
       onOutput: async output => {
         if (output.stream === 'stderr') return;
-        for (const record of decoder.push(output.bytes)) {
-          const mapped = mapper.accept(record); for (const event of mapped.events) emit(event); if (mapped.result) usage = mapped.result.usage;
+        try {
+          for (const record of decoder.push(output.bytes)) {
+            const mapped = mapper.accept(record); for (const event of mapped.events) emit(event); if (mapped.result) usage = mapped.result.usage;
+          }
+        } catch (cause) {
+          if (protocolFailure === null) protocolFailure = cause instanceof RuntimeError ? cause : failure('claude_protocol_failed', 'protocol');
+          throw protocolFailure;
         }
       },
     });
     return started as ClaudeProcess;
   });
   const settle = async (started: ClaudeProcess) => {
-    const [facts, stopFacts] = await Promise.all([started.result, started.outputDone, started.stopped]).then(([processFacts, _output, stopEvidence]) => [processFacts, stopEvidence] as const);
+    const [facts, outputFacts, stopFacts] = await Promise.all([started.result, started.outputDone, started.stopped]);
+    if (protocolFailure !== null || mapper.failure !== null || outputFacts.reason !== null) await stopProcess(started);
     resolveStopped({ schemaVersion: 1, confirmed: stopFacts.confirmed, checkedAtUtc: new Date().toISOString(), detail: stopFacts.confirmed ? null : 'claude_process_stop_unconfirmed' });
-    const native = mapper.failure ? null : mapper.finish();
+    const native = protocolFailure === null && mapper.failure === null ? mapper.finish() : null;
     const normalized = await normalizeClaudeResult({ sessionId: request.sessionId,
       native: native ? { sessionId: native.providerSessionId ?? request.sessionId, terminal: native.terminal, reason: native.reason, text: null, usage: native.usage, exitCode: native.exitCode, signal: native.signal, durationMs: native.durationMs } : null,
       process: { exitCode: facts.exitCode, signal: facts.signal, durationMs: null, timedOut: facts.reason === 'timed_out', cancelRequested: cancelled },
@@ -67,7 +76,7 @@ export async function createClaudeHarnessConnection(options: ClaudeHarnessConnec
   const cancel = async (): Promise<RuntimeCancelReceipt> => {
     if (terminal) return { accepted: false, reason: 'claude_execution_terminal' };
     cancelled = true;
-    if (!launched) { terminal = true; resolveResult({ schemaVersion: 1, terminal: 'cancelled', reason: 'claude_cancelled', exitCode: null, signal: null, durationMs: null, usage, lastEventSequence: mapper.watermark, providerSessionId: null }); close(); return { accepted: true, reason: null }; }
+    if (!launched) { terminal = true; const evidence = { schemaVersion: 1 as const, confirmed: false, checkedAtUtc: new Date().toISOString(), detail: 'claude_not_started' }; resolveStopped(evidence); resolveResult({ schemaVersion: 1, terminal: 'cancelled', reason: 'claude_cancelled', exitCode: null, signal: null, durationMs: null, usage, lastEventSequence: mapper.watermark, providerSessionId: null }); close(); return { accepted: true, reason: null }; }
     const receipt = await (await launched).cancel(); return { accepted: receipt.accepted, reason: receipt.accepted ? null : 'claude_cancel_rejected' };
   };
   const stop = async (): Promise<RuntimeStopEvidence> => {
