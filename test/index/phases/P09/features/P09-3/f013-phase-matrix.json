@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "phase": "P09",
+  "feature": "P09-3",
+  "tasks": [
+    {
+      "task_id": "F-010",
+      "status": "not_run",
+      "tests": [
+        { "file": "test/modules/diagnostics/p09-3-trace-push-enabled-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-3-trace-push-disabled-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-3-trace-no-change-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-3-trace-preflight-rejected-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-3-trace-verification-failed-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-3-trace-manual-gate-phase.test.ts", "all": true, "level": "integration" }
+      ]
+    },
+    {
+      "task_id": "F-011",
+      "status": "not_run",
+      "tests": [
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-none-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-node-write-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-serialization-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-cursor-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-close-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-fault-recorder-required-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-restart-before-node-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-restart-before-cursor-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-restart-notification-receipt-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-pause-resume-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-new-attempt-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-finalization-only-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-git-receipt-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-notification-missing-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-recovery-late-result-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-concurrency-independent-tasks-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-concurrency-feature-runs-phase.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/diagnostics/p09-2-resilience-concurrency-feature-failure-phase.test.ts", "all": true, "level": "integration" }
+      ]
+    },
+    {
+      "task_id": "F-012",
+      "status": "not_run",
+      "tests": [
+        { "file": "test/modules/recovery/work-resource-renewal.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/scheduling/p03-4-work-resources.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/recovery/p03-9-f005-startup-recovery.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/scheduling/p04-9-f003-execution-slot.test.ts", "all": true, "level": "integration" },
+        { "file": "test/modules/workspace/p03-10-git-worktree-negatives.test.ts", "all": true, "level": "integration" }
+      ]
+    }
+  ],
+  "matrix": [
+    { "node": "22.19.0", "npm": "10.9.3", "platform": "darwin", "status": "not_run", "scope": "Feature/Phase 定向矩阵" },
+    { "node": "24.14.1", "npm": "10.9.3", "platform": "darwin", "status": "not_run", "scope": "Feature/Phase 定向矩阵" },
+    { "node": "26.7.0", "npm": "10.9.3", "platform": "darwin", "status": "not_run", "scope": "Feature/Phase 定向矩阵" }
+  ],
+  "evidence": {
+    "commit": "921121d41042d54fe3b5a04dca7af3f3f85600ae",
+    "lockfile": "package-lock.json",
+    "lockfile_sha256": "ed8306ef127bd172b4a1f9129fe450a603df8b7c1e79b6413af867a156fcf06c",
+    "phase_status": "not_run",
+    "feature_gate_status": "not_run"
+  }
+}
