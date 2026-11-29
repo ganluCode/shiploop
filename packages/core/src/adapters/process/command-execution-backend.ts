@@ -14,8 +14,12 @@ export interface CommandExecutionOutcome {
   readonly signal: string | null;
   readonly reason: Extract<CommandProcessReason, 'missing_command' | 'permission_denied' | 'spawn_failed'> | null;
 }
+export type CommandExecutionChild = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr'> & {
+  /** Cooperative backend cancellation; group escalation remains authoritative. */
+  readonly stop?: () => void;
+};
 export type CommandExecutionBackend = (input: CommandExecutionInput,
-  complete: (outcome: CommandExecutionOutcome) => void) => Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr'>;
+  complete: (outcome: CommandExecutionOutcome) => void) => CommandExecutionChild;
 
 /** Project errors are never copied into diagnostics. */
 export function commandSpawnReason(error: unknown): NonNullable<CommandExecutionOutcome['reason']> {

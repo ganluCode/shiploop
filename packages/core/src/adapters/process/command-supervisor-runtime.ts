@@ -30,6 +30,7 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
   let poll: NodeJS.Timeout | undefined;
   let escalation: NodeJS.Timeout | undefined;
   let pendingExecaInput: Writable | undefined;
+  let pendingExecaStop: (() => void) | undefined;
 
   function send(message: object): void {
     if (process.connected) process.send?.({ ...message, launchId }, (error) => { if (error) stop(); });
@@ -43,6 +44,7 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
       process.exitCode = 1;
       return;
     }
+    try { pendingExecaStop?.(); } catch { /* Group escalation remains authoritative. */ }
     pendingExecaInput?.destroy();
     // SIGTERM handler below keeps the supervisor alive while command children stop.
     try { process.kill(-process.pid, 'SIGTERM'); } catch { /* Host independently verifies absence. */ }
@@ -104,7 +106,10 @@ export function runCommandSupervisor(process: Pick<NodeJS.Process,
         completed = true;
         void checkGroup();
       });
-      if (m.backend === 'execa') pendingExecaInput = child.stdin;
+      if (m.backend === 'execa') {
+        pendingExecaInput = child.stdin;
+        pendingExecaStop = child.stop;
+      }
       child.stdout.pipe(process.stdout);
       child.stderr.pipe(process.stderr);
       process.stdin.pipe(child.stdin);

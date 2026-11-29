@@ -6,7 +6,7 @@ import { commandSpawnReason } from './command-execution-backend.js';
 type ExecaOptions = { cwd: string; env: Readonly<Record<string, string>>; extendEnv: false; shell: false;
   preferLocal: false; detached: false; cleanup: false; buffer: false; stripFinalNewline: false;
   stdin: 'pipe'; stdout: 'pipe'; stderr: 'pipe' };
-type ExecaChild = PromiseLike<unknown> & { stdin: Writable; stdout: Readable; stderr: Readable };
+type ExecaChild = { stdin: Writable; stdout: Readable; stderr: Readable; kill?: () => unknown };
 type ExecaRunner = (file: string, args: readonly string[], options: ExecaOptions) => ExecaChild;
 
 function normalize(value: unknown, rejected: boolean): CommandExecutionOutcome {
@@ -18,16 +18,26 @@ function normalize(value: unknown, rejected: boolean): CommandExecutionOutcome {
 }
 
 /** Execa 9.6.0 is ESM and supports Node ^18.19.0 || >=20.5.0, including Core's 22/24/26. */
-export function createExecaCommandBackend(load: () => Promise<ExecaRunner> = async () => (await import('execa')).execa): CommandExecutionBackend {
+export function createExecaCommandBackend(load: () => Promise<ExecaRunner> = async () => {
+  const { execa } = await import('execa');
+  return (file, args, options) => execa(file, [...args], options);
+}): CommandExecutionBackend {
   return (input, complete) => {
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const stderr = new PassThrough();
+    let child: ExecaChild | undefined;
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      try { child?.kill?.(); } catch { /* The supervisor still escalates the whole group. */ }
+      stdin.destroy();
+    };
     void (async () => {
       try {
         const run = await load();
-        if (stdin.destroyed) throw new Error('backend_stopped');
-        const child = run(input.argv[0]!, input.argv.slice(1), {
+        if (stopped || stdin.destroyed) throw new Error('backend_stopped');
+        child = run(input.argv[0]!, input.argv.slice(1), {
           cwd: input.cwd, env: input.environment, extendEnv: false, shell: false, preferLocal: false,
           detached: false, cleanup: false, buffer: false, stripFinalNewline: false,
           stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
@@ -43,7 +53,7 @@ export function createExecaCommandBackend(load: () => Promise<ExecaRunner> = asy
         complete({ exitCode: null, signal: null, reason: commandSpawnReason(error) });
       }
     })();
-    return { stdin, stdout, stderr };
+    return { stdin, stdout, stderr, stop };
   };
 }
 
