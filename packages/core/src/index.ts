@@ -100,6 +100,9 @@ export * from './ports/harness-runtime.js';
 export { createLegacyHarnessBridge } from './application/legacy-harness-bridge.js';
 export type { LegacyHarnessBridgeOptions } from './application/legacy-harness-bridge.js';
 export { createHarnessPreparation, createWorkspaceBoundHarness } from './application/harness-preparation.js';
+export { createHarnessCommandController, createCommandControlledHarness, decideHarnessCommand } from './application/harness-commands.js';
+export type { HarnessCommand, HarnessCommandRule, HarnessCommandPolicy, HarnessCommandOptions,
+  HarnessCommandController, HarnessCommandRegistration } from './application/harness-commands.js';
 export type { HarnessWorkspaceOptions, HarnessWorkspaceInspection } from './application/harness-workspace.js';
 export type { HarnessPreparation, HarnessPreparationOptions, HarnessPrivateContext } from './application/harness-preparation.js';
 export * from './ports/usage-diagnostics.js';
