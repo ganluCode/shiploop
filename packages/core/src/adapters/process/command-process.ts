@@ -126,7 +126,13 @@ export const realStopProbe: StopEscalationProbe = {
       // ps -p exits nonzero for an absent PID; a successful full census distinguishes
       // absence from a failed probe without treating either failure as an empty group.
       const rows = await ps(['-axo', 'pid=,pgid=,stat=,lstart=,command=']);
-      const line = rows.split('\n').find(line => Number(line.trim().split(/\s+/)[0]) === pid);
+      if (!rows.trim()) return undefined;
+      const lines = rows.trim().split('\n');
+      if (lines.some(line => {
+        const fields = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+        return fields === null || parseSupervisorRow(`${fields[1]} ${fields[2]} ${fields[4]}`, Number(fields[1])) === null;
+      })) return undefined;
+      const line = lines.find(line => Number(line.trim().split(/\s+/)[0]) === pid);
       if (line === undefined) return null;
       const fields = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
       if (fields === null) return undefined;
@@ -145,10 +151,12 @@ export const realStopProbe: StopEscalationProbe = {
   async listGroupMembers(processGroupId) {
     try {
       const rows = await ps(['-axo', 'pid=,pgid=']);
+      if (!rows.trim()) return undefined;
       const members: number[] = [];
       for (const row of rows.trim().split('\n')) {
-        const columns = row.trim().split(/\s+/);
-        if (columns.length >= 2 && Number(columns[1]) === processGroupId) members.push(Number(columns[0]));
+        const match = row.trim().match(/^(\d+)\s+(\d+)$/);
+        if (!match) return undefined;
+        if (Number(match[2]) === processGroupId) members.push(Number(match[1]));
       }
       return members;
     } catch {

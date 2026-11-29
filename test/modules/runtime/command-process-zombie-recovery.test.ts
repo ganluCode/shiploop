@@ -15,7 +15,9 @@ function census(supervisor: string | (() => string), members: () => string | Err
     const result = columns === 'pid=,pgid=,stat=,lstart=,command='
       ? (typeof supervisor === 'function' ? supervisor() : supervisor) : members();
     const callback = args.at(-1) as (error: Error | null, stdout: string, stderr: string) => void;
-    callback(result instanceof Error ? result : null, result instanceof Error ? '' : result, '');
+    const stdout = result === '' ? (columns === 'pid=,pgid=,stat=,lstart=,command='
+      ? '12 12 S Fri Oct 23 07:15:34 2026 other' : '12 12') : result;
+    callback(result instanceof Error ? result : null, typeof stdout === 'string' ? stdout : '', '');
     return {} as ChildProcess;
   }) as typeof execFile);
   return vi.spyOn(process, 'kill').mockImplementation(() => true);
