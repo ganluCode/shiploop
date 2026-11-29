@@ -128,6 +128,22 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
           if (span) safe(() => span.end(at, { status: e.status }));
           return;
         }
+        if (e.node === 'notification.delivered' || e.node === 'notification.delivery.finished') {
+          if (e.source.kind !== 'notification_delivery') { gap(); return; }
+          const key = JSON.stringify(['notification', e.source.streamId, e.source.operationId, e.source.channelId ?? '', e.source.attempt]);
+          const parent = context({ projectId: ids.projectId, featureId: ids.featureId, runId: ids.runId });
+          const startAt = e.durationMs !== undefined && at >= e.durationMs ? at - e.durationMs : at;
+          start(key, root ?? key, ids, startAt, 'shiploop.notification', {
+            ...projectTraceExportFields(ids), deliveryId: e.source.operationId,
+            ...(e.source.channelId ? { channelId: e.source.channelId } : {}), attempt: e.source.attempt,
+            ...(e.durationMs === undefined ? { point: true, partial: true } : {}), ...(!parent ? { partial: true } : {}),
+          }, parent);
+          const entry = active.get(key);
+          if (entry) end(entry, at, { status: e.status,
+            ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
+            ...(e.nextAction ? { nextAction: e.nextAction } : {}), ...(e.durationMs === undefined ? { partial: true } : {}) });
+          return;
+        }
         if (e.node === 'verification.started' || e.node === 'verification.finished') {
           if (e.source.kind !== 'verification_batch') { gap(); return; }
           const key = JSON.stringify(['verification', e.source.streamId, e.source.operationId]);
