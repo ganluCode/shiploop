@@ -9,7 +9,8 @@
  * 不解除人工阻塞；迟到成功与重复继续经 commandId 回执与观察幂等吸收，
  * 不产生重复副作用。
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { decideVerificationTransition } from '../ports/run-verification-poc/verification-machine.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import { CODE_ATTEMPT_SETTLEMENT_PREFIX } from '../ports/code-attempt-budget.js';
 import type { AttemptStore } from '../ports/attempt-store.js';
@@ -106,7 +107,35 @@ export function submitTaskVerificationContinue(identity: {
   stopEvidence?: unknown): CommandReceipt {
   const projectId = envelope.scope.projectId;
   const payload = envelope.payload;
-  const { attempt } = validateTaskVerificationContinue(envelope, transaction, deps);
+  const { attempt, batch } = validateTaskVerificationContinue(envelope, transaction, deps);
+  // Verification 模型只表达复用 passed 证据的拓扑；停止事实和人工批准仍由
+  // 当前事务及既有生命周期原语重核，模型不会清除阻塞或写批次结果。
+  const modelDecision = decideVerificationTransition('manual_approval_required', {
+    type: 'continue-passed', verificationBatchId: payload.verificationBatchId,
+    observationDigest: payload.observationDigest,
+  }, {
+    identity: {
+      projectId, runId: attempt.runId, attemptId: attempt.id, owner: attempt.owner,
+      hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion,
+      verificationBatchId: batch.id,
+    },
+    currentIdentity: {
+      projectId, runId: batch.runId, attemptId: batch.attemptId, owner: attempt.owner,
+      hostInstanceId: attempt.hostInstanceId, executionVersion: batch.executionVersion,
+      verificationBatchId: batch.id,
+    },
+    machine: {
+      schemaVersion: 1, status: 'passed', machinePassed: true, category: 'passed', reason: 'passed_evidence_reused',
+      evidenceRefs: [], checkedCodeIdentity: { headCommit: '', codeDigest: batch.codeDigest },
+      runtime: { result: null, stopped: null }, diagnostic: false, checkStatuses: {},
+    },
+    classification: 'passed', evidence: 'current', approval: 'allowed', repair: 'denied',
+    stop: stopEvidence === undefined ? 'unknown' : 'confirmed', observationDigest: payload.observationDigest,
+  });
+  if (modelDecision.kind === 'rejected') {
+    throw new PublicError('conflict', TASK_VERIFICATION_CONTINUE_OPERATION, undefined,
+      { details: { reason: modelDecision.reason } });
+  }
   // 复用既有放行：批准仍缺失/新增阻塞时保持等待（不重复扣预算/写事件）；
   // 批准有效时 CAS 完成 Attempt/Task；迟到/过期身份由 submitVerification 拒绝。
   const submission = deps.lifecycle.submitVerificationInTransaction(transaction, {
