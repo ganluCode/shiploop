@@ -1,5 +1,7 @@
 export { createNativeSecurityProjection } from './native-security.js';
 export type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityOptions, NativeSecurityConfiguration } from './native-security.js';
+export { createClaudePreToolUse } from './claude-pretooluse.js';
+export type { ClaudeHookAssembly } from './claude-pretooluse.js';
 
 /**
  * F-006 runtime 面公共出口（纯 re-export；import 无副作用）。

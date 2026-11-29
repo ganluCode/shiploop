@@ -6,12 +6,14 @@ import type { HarnessAdapter, HarnessCapabilities, HarnessPreparedExecution, Har
   RuntimeExecutionRequest, CommandProcessHandle } from 'shiploop-core';
 import { createProcessBackedHarness } from 'shiploop-core/assembly';
 import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
+import { createClaudePreToolUse } from './claude-pretooluse.js';
 import { createNativeSecurityProjection } from './native-security.js';
 import type { NativeSecurityCapabilities, NativeSecurityConfiguration, NativeCommandRestriction } from './native-security.js';
 
 type ProcessOptions = Parameters<typeof createProcessBackedHarness>[0];
 export interface SecureHarnessTools {
   readonly configuration: NativeSecurityConfiguration;
+  readonly createClaudeHook: () => ReturnType<typeof createClaudePreToolUse>;
   /** No raw process port, owner client, environment resolver or Git service crosses this facade. */
   executeProcess(command: unknown): ReturnType<ReturnType<typeof createHarnessCommandController>['executeProcess']>;
 }
@@ -92,6 +94,13 @@ export function createSecureHarnessWorkRuntimeFactory(options: SecureHarnessFact
           projection.verify(verified.configuration, verified);
           await beforeTool();
           const tools: SecureHarnessTools = Object.freeze({ configuration: projection.configuration,
+            createClaudeHook: () => {
+              if (native.kind !== 'claude') throw new RuntimeError('configuration', 'claude_hook_runtime_mismatch');
+              return createClaudePreToolUse({ ...native, request: prepared.request, cwd: privateContext.cwd,
+                controller, requiredTools: ['Bash'], nativeSessionId: prepared.request.sessionId, timeoutMs: commands.timeoutMs,
+                assertCurrent: async () => { await beforeTool(); return { configuration: projection.configuration, hookLoaded: true }; },
+                publish: registration.commands.audit.publish, requestStop: async () => { lifetime.abort(); if (handle) await handle.stop(); } });
+            },
             executeProcess: (command: unknown) => projection.executeProcess(command, async approved => {
               const toolContext = await beforeTool();
               const handle = await toolStart(approved, toolContext);

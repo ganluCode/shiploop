@@ -215,6 +215,9 @@ export function createHarnessCommandController(options: HarnessCommandOptions) {
     return run(command);
   }
   return {
+    authorize(value: unknown): Promise<Readonly<HarnessCommand>> {
+      return execute(value, async command => command);
+    },
     execute<T>(value: unknown, run: (command: Readonly<HarnessCommand>) => Promise<T>): Promise<T> {
       if (audit) return Promise.reject(new RuntimeError('configuration', 'command_audit_process_required'));
       return execute(value, run);
