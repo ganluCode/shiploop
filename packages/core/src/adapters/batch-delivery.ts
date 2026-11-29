@@ -1,3 +1,5 @@
+import { selectTrustedGitAdapters } from './fs/git-adapter-selection.js';
+import type { TrustedGitAdapters } from './fs/git-adapter-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -26,11 +28,8 @@ import { createSqliteVerificationStore } from './sqlite/verification-store.js';
 import { createSqliteGitIntegrationJournal } from './sqlite/git-integration-journal.js';
 import { createSqliteFeatureResourceAccess } from './sqlite/feature-resources.js';
 import type { SqliteStorageSession } from './sqlite/session.js';
-import { createGitCommitDriver } from './fs/git-commit-driver.js';
-import { createIntegrationGitWorkspace } from './fs/integration-git-workspace.js';
 import { createIntegrationGitRecoveryReader } from './fs/recovery-git-reader.js';
 import { createPassiveStopCensus, observeCommandProcessStopped } from './process/command-process.js';
-import { createWorkspaceInspector } from './fs/workspace-inspector.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { prepareIntegrationDependencies } from './fs/integration-dependencies.js';
 import { createNodeIntegrationVerificationExecutor } from './integration-verification.js';
@@ -46,12 +45,14 @@ import type { ProductionGitAgentRuntimeFactory } from '../ports/git-agent-produc
 
 /** Default production leaf delivery: real Git and checks, no new coding Run or model. */
 export function assembleBatchDelivery(options: {
+  gitAdapters?: TrustedGitAdapters;
   session: SqliteStorageSession; dataRoot: string; artifacts: ArtifactStore; files: ArtifactFileStore;
   publisher: ArtifactPublisher; processes: CommandProcessPort; lock: GitPublicMetadataLock;
   capabilityCatalog: RuntimeCapabilityCatalog;
   runtimeFactory?: ProductionGitAgentRuntimeFactory;
   assertCanDispatch(): void; nowUtcMs?: () => number;
 }) {
+  const gitAdapters = options.gitAdapters ?? selectTrustedGitAdapters();
   const { session } = options, db = session.database, now = options.nowUtcMs ?? Date.now;
   const context = createSqliteBatchDeliveryContext(session);
   let activeTransaction: CommandTransaction | undefined;
@@ -118,7 +119,7 @@ export function assembleBatchDelivery(options: {
     return { processes, stopped };
   }
   async function prove(current: ReturnType<typeof context.snapshot>): Promise<BatchFinalizationLeafEvidence[]> {
-    const git = createGitCommitDriver({ processes: options.processes, signal: shutdown.signal,
+    const git = gitAdapters.createGitCommitDriver({ processes: options.processes, signal: shutdown.signal,
       confirmProcessIdentity: confirm(current.batch.projectId) }).open({ repositoryBindingId: current.binding.id,
       repositoryBindingRevision: current.binding.bindingRevision, repoIdentity: current.binding.repoIdentity,
       canonicalPath: current.binding.canonicalPath, gitCommonDir: current.binding.gitCommonDir!, branch: '', baseCommit: current.snapshot.targetBaseline }, outside);
@@ -174,7 +175,7 @@ export function assembleBatchDelivery(options: {
     const baseline = { repositoryBindingId: fresh.binding.id, repositoryBindingRevision: fresh.binding.bindingRevision,
       repoIdentity: fresh.binding.repoIdentity, canonicalPath: operation.intent.worktreePath,
       gitCommonDir: fresh.binding.gitCommonDir!, branch: 'HEAD', baseCommit: candidate.targetBaseline };
-    const inspected = await createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
+    const inspected = await gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
       processes: options.processes, confirmProcessIdentity: confirm(projectId) }).inspect(baseline);
     if (inspected.repository.headCommit !== integration.commitSha || inspected.statusPorcelainBase64 !== '') return null;
     return atomic.transact('BatchDelivery.replayVerification', tx => {
@@ -264,7 +265,7 @@ export function assembleBatchDelivery(options: {
           authorize();
           const acknowledge = async (identity: import('../ports/command-process.js').CommandProcessIdentity) => ({ launchId: identity.launchId });
           const recovered = await createGitIntegrationReconciliationService({ atomic, journal, nowUtcMs: now,
-            reader: createIntegrationGitRecoveryReader({ driverFor: () => createGitCommitDriver({ processes, signal: shutdown.signal,
+            reader: createIntegrationGitRecoveryReader({ driverFor: () => gitAdapters.createGitCommitDriver({ processes, signal: shutdown.signal,
               confirmProcessIdentity: acknowledge }) }),
             readAuthorization: (_input, tx) => tx ? authorizeInTransaction(tx) : authorize(),
             verifyWriterStopped: () => stopped(true),
@@ -278,7 +279,7 @@ export function assembleBatchDelivery(options: {
           });
           if (observed.outcome === 'merging') {
             const worktree = observed.workspace;
-            const workspace = createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock,
+            const workspace = gitAdapters.createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock,
               confirmProcessIdentity: acknowledge });
             const resumed = await workspace.resume!({ plan, integrationPath: intent.worktreePath, owner, gitIdentity: intent.gitIdentity,
               signal: shutdown.signal, beforeWrite: () => { authorize(); },
@@ -355,7 +356,7 @@ export function assembleBatchDelivery(options: {
           return { intent, approvalCurrent: true, budgetAllowed: true, ownerVersion: 1, resourceSet, leases, writerIdentity: { operationId: plan.integrationId } };
         };
         const { processes, stopped } = integrationProcesses(request.projectId, plan.integrationId, authorize);
-        const workspace = createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock,
+        const workspace = gitAdapters.createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock,
           confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
         const observed = await createDeterministicIntegrationService({ atomic, journal, workspace, nowUtcMs: now,
           batchFinalization: { candidateId: candidate.candidateId, batchRevision: fresh.batch.revision },
@@ -399,8 +400,8 @@ export function assembleBatchDelivery(options: {
         });
         const executor = createNodeIntegrationVerificationExecutor({ processes,
           artifacts: options.artifacts, files: options.files, publisher: options.publisher,
-          driverFor: () => createGitCommitDriver({ processes, signal: shutdown.signal, confirmProcessIdentity: confirm(request.projectId) }),
-          inspector: createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
+          driverFor: () => gitAdapters.createGitCommitDriver({ processes, signal: shutdown.signal, confirmProcessIdentity: confirm(request.projectId) }),
+          inspector: gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
             processes, confirmProcessIdentity: confirm(request.projectId) }),
           authorize: async () => { const fresh = assertCurrent(); return { deadlineUtcMs: fresh.batch.deadlineAtUtcMs,
             bindingId: fresh.binding.id, bindingRevision: fresh.binding.bindingRevision }; },
@@ -440,9 +441,9 @@ export function assembleBatchDelivery(options: {
         .finally(() => pending.delete(key)); pending.set(key,work); return work;
     },
   };
-  const repairExecution=createBatchRepairExecution({...options,nowUtcMs:now,signal:shutdown.signal,
+  const repairExecution=createBatchRepairExecution({...options,gitAdapters,nowUtcMs:now,signal:shutdown.signal,
     prepare:request=>finalization.prepare(request),prove});
-  const reverification = createBatchReverification({ ...options, nowUtcMs: now, signal: shutdown.signal,
+  const reverification = createBatchReverification({ ...options,gitAdapters, nowUtcMs: now, signal: shutdown.signal,
     prepare: request => finalization.prepare(request), prove });
   const approvalSnapshots = new Map<string, { material: string; leaves: BatchFinalizationLeafEvidence[] }>();
   const approvalService = createPhaseDeliveryApprovalService({ approvals: createSqlitePhaseDeliveryApprovalStore(session,{nowUtcMs:now}), nowUtcMs:now,
@@ -484,11 +485,11 @@ export function assembleBatchDelivery(options: {
     const baseline={repositoryBindingId:fresh.binding.id,repositoryBindingRevision:fresh.binding.bindingRevision,
       repoIdentity:fresh.binding.repoIdentity,canonicalPath:operation.intent.worktreePath,gitCommonDir:fresh.binding.gitCommonDir!,
       branch:'HEAD',baseCommit:candidate.targetBaseline};
-    const integrated=createGitCommitDriver({processes:options.processes,signal:shutdown.signal,confirmProcessIdentity:confirm(request.projectId)}).open(baseline,outside);
+    const integrated=gitAdapters.createGitCommitDriver({processes:options.processes,signal:shutdown.signal,confirmProcessIdentity:confirm(request.projectId)}).open(baseline,outside);
     const facts=await integrated.facts();
     if(facts.head!==candidate.integration?.commitSha || facts.tree!==candidate.integration?.treeSha)fail('integration_head_drift');
     for(const leaf of leaves)if(!await integrated.isAncestor(leaf.commitSha!,facts.head))fail('ancestor_not_verified');
-    const inspected=await createWorkspaceInspector({authorizedRoots:[options.dataRoot],integrationRepair:true,processes:options.processes,
+    const inspected=await gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],integrationRepair:true,processes:options.processes,
       confirmProcessIdentity:confirm(request.projectId)}).inspect(baseline);
     if(inspected.repository.headCommit!==facts.head || inspected.statusPorcelainBase64!=='')fail('integration_workspace_changed');
     const verifier = createArtifactVerifier({artifacts:options.artifacts,files:options.files,limits:{maxReadBytes:16_000_000}});
@@ -505,7 +506,7 @@ export function assembleBatchDelivery(options: {
   } };
   const repairAuthorization=createBatchRepairAuthorization({session,context,prove,nowUtcMs:now,
     capabilityCatalog:options.capabilityCatalog,assertCanDispatch:options.assertCanDispatch,
-    inspector:createWorkspaceInspector({authorizedRoots:[options.dataRoot],integrationRepair:true,processes:options.processes,
+    inspector:gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],integrationRepair:true,processes:options.processes,
       confirmProcessIdentity:async identity=>({launchId:identity.launchId})})});
   return { finalization, approval, repairAuthorization,
     async recoverRecordedVerification(projectId: string, batchId: string, commandId: string) {

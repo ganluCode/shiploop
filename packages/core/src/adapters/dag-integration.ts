@@ -1,3 +1,5 @@
+import { selectTrustedGitAdapters } from './fs/git-adapter-selection.js';
+import type { TrustedGitAdapters } from './fs/git-adapter-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, readFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
@@ -21,11 +23,8 @@ import { createDeterministicIntegrationService } from '../application/determinis
 import { createGitIntegrationReconciliationService } from '../application/git-integration-reconciliation.js';
 import { createIntegrationVerificationService, validateExecutionResult, oldIntegrationResult } from '../application/integration-verification.js';
 import { createSqliteIntegrationReverificationStore } from './sqlite/integration-reverification-store.js';
-import { createIntegrationGitWorkspace } from './fs/integration-git-workspace.js';
 import { createIntegrationGitRecoveryReader } from './fs/recovery-git-reader.js';
-import { createGitCommitDriver } from './fs/git-commit-driver.js';
 import { createProbeProcessAdapter } from './process/probe-process.js';
-import { createWorkspaceInspector } from './fs/workspace-inspector.js';
 import { createNodeIntegrationVerificationExecutor } from './integration-verification.js';
 import { createArtifactVerifier } from '../application/artifact-verify.js';
 import { verifyStoredVerificationOutputs } from '../application/verification-output-evidence.js';
@@ -59,12 +58,14 @@ import { prepareIntegrationDependencies } from './fs/integration-dependencies.js
 import { completedIntegrationRepairStep } from './sqlite/integration-repair-retry.js';
 
 export function assembleDagIntegration(options: {
+  gitAdapters?: TrustedGitAdapters;
   session: SqliteStorageSession; dataRoot: string; artifacts: ArtifactStore; files: ArtifactFileStore;
   publisher: ArtifactPublisher; processes: CommandProcessPort; lock: GitPublicMetadataLock;
   runtimeFactory?: ProductionGitAgentRuntimeFactory;
   capabilityCatalog?: RuntimeCapabilityCatalog;
   assertCanDispatch(): void; wake(): void; nowUtcMs?: () => number;
 }) {
+  const gitAdapters = options.gitAdapters ?? selectTrustedGitAdapters();
   const { session } = options, db = session.database, now = options.nowUtcMs ?? Date.now;
   if (typeof options.processes.recoverStop !== 'function') throw new TypeError('Integration requires supervised process recovery');
   const context = createSqliteDagIntegrationContext(session, { nowUtcMs: now }), atomic = context.atomic;
@@ -110,7 +111,7 @@ export function assembleDagIntegration(options: {
     const processes = processPort(projectId,operationId);
     return createIntegrationRepairContextService({session,dataRoot:options.dataRoot,artifacts:options.artifacts,files:options.files,
       publisher:options.publisher,nowUtcMs:now,capabilityCatalog:options.capabilityCatalog ?? createStaticRuntimeCapabilityCatalog([]),
-      inspector:createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes,integrationRepair:true,
+      inspector:gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes,integrationRepair:true,
         confirmProcessIdentity:async identity=>({launchId:identity.launchId})}),
       facts(tx,requestedProject,requestedRepair) {
         options.assertCanDispatch();
@@ -180,7 +181,7 @@ export function assembleDagIntegration(options: {
       const authorization = atomic.transact('DagIntegration.retryScope',tx=>repairAuthorizations.read(tx,projectId,previousRepair.repair_id));
       if (completedIntegrationRepairStep(session,authorization.request)) continue;
       const before = await repairContextService(projectId,previousRepair.repair_id).read(projectId,previousRepair.repair_id);
-      const inspector = createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
+      const inspector = gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
         integrationRepair:true,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
       const current = await inspector.inspect(before.baseline);
       assertIntegrationRepairRetryWorkspace(before.before,current,authorization.request.writablePaths);
@@ -262,7 +263,7 @@ export function assembleDagIntegration(options: {
   async function verifyDeliveries(current:ReturnType<typeof context.snapshot>) {
     outside();
     const processes = createProbeProcessAdapter({ dataRoot: options.dataRoot, processes: options.processes });
-    const git=createGitCommitDriver({processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})}).open({repositoryBindingId:current.binding.id,
+    const git=gitAdapters.createGitCommitDriver({processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})}).open({repositoryBindingId:current.binding.id,
       repositoryBindingRevision:current.binding.bindingRevision,repoIdentity:current.binding.repoIdentity,
       canonicalPath:current.binding.canonicalPath,gitCommonDir:current.binding.gitCommonDir!,branch:'',baseCommit:current.auth.targetBaseline},()=>outside());
     // The source checkout may advance while this authorized DAG is running.
@@ -392,8 +393,8 @@ export function assembleDagIntegration(options: {
     const operationId=admission.intent.operationId;
     const processes=processPort(projectId,operationId);
     const confirm=async(identity:CommandProcessIdentity)=>({launchId:identity.launchId});
-    const driverFor=()=>createGitCommitDriver({processes,confirmProcessIdentity:confirm});
-    const workspace=createIntegrationGitWorkspace({commandProcess:processes,confirmProcessIdentity:confirm,metadataLock:options.lock});
+    const driverFor=()=>gitAdapters.createGitCommitDriver({processes,confirmProcessIdentity:confirm});
+    const workspace=gitAdapters.createIntegrationGitWorkspace({commandProcess:processes,confirmProcessIdentity:confirm,metadataLock:options.lock});
     const authorize=(tx:CommandTransaction)=>context.authorize(tx,projectId,operationId);
     let observation:IntegrationExecutionObservation|null=null;
     if(admission.fresh) {
@@ -434,7 +435,7 @@ export function assembleDagIntegration(options: {
     }
     if(!await stopped(projectId,operationId)){quarantine(projectId,operationId,'stop_unconfirmed');return;}
     const verifier=createNodeIntegrationVerificationExecutor({processes,artifacts:options.artifacts,files:options.files,publisher:options.publisher,
-      driverFor,inspector:createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes,confirmProcessIdentity:confirm,integrationRepair:true}),
+      driverFor,inspector:gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes,confirmProcessIdentity:confirm,integrationRepair:true}),
       authorize:async input=>{
         await prepareCheckEnvironment(projectId, operationId);
         const auth=readAuth(projectId,operationId);
@@ -599,7 +600,7 @@ export function assembleDagIntegration(options: {
         if (resolution!.retryVerification) {
           if (!workspace || observed?.outcome !== 'pending_verification' || workspace.currentHead !== resolution!.expectedHead
             || workspace.facts.unresolvedPaths.length || resolution!.files.length) integrationFailure('verification_retry_not_safe');
-          const inspector = createWorkspaceInspector({ authorizedRoots: [options.dataRoot], processes: processPort(projectId, operationId),
+          const inspector = gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], processes: processPort(projectId, operationId),
             integrationRepair: true, confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
           const baseline = { repositoryBindingId: initial.current.binding.id, repositoryBindingRevision: initial.current.binding.bindingRevision,
             repoIdentity: initial.intent.repoIdentity, canonicalPath: workspace.path, gitCommonDir: workspace.gitCommonDir,
@@ -611,7 +612,7 @@ export function assembleDagIntegration(options: {
             || !await stopped(projectId, operationId)) integrationFailure('verification_retry_not_safe');
           if (candidateCommit !== undefined) {
             if (!initial.row.verification_result || !inspected.complete) integrationFailure('verification_retry_not_safe');
-            const git = createGitCommitDriver({ processes: processPort(projectId, operationId),
+            const git = gitAdapters.createGitCommitDriver({ processes: processPort(projectId, operationId),
               confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) })
               .open(baseline, () => { readAuth(projectId, operationId); });
             const facts = await git.facts();
@@ -653,7 +654,7 @@ export function assembleDagIntegration(options: {
             });
             const verifier = createNodeIntegrationVerificationExecutor({ processes: processPort(projectId, operationId),
               artifacts: options.artifacts, files: options.files, publisher: options.publisher,
-              driverFor: () => createGitCommitDriver({ processes: processPort(projectId, operationId),
+              driverFor: () => gitAdapters.createGitCommitDriver({ processes: processPort(projectId, operationId),
                 confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) }),
               inspector, assertOutsideTransaction: outside, nowUtcMs: now,
               authorize: async () => {
@@ -731,7 +732,7 @@ export function assembleDagIntegration(options: {
           gitCommonDir: plan.target.gitCommonDir, operationId: randomUUID() });
         let stopConfirmed = true;
         try {
-          const driver = createGitCommitDriver({ processes: processPort(projectId, operationId),
+          const driver = gitAdapters.createGitCommitDriver({ processes: processPort(projectId, operationId),
             confirmProcessIdentity: async identity => ({ launchId: identity.launchId }),
             observeStop: receipt => { if (!receipt.stopConfirmed) stopConfirmed = false; } });
           const git = driver.open({ repositoryBindingId: initial.current.binding.id, repositoryBindingRevision: initial.current.binding.bindingRevision,
@@ -798,7 +799,7 @@ export function assembleDagIntegration(options: {
       const attempts = createSqliteIntegrationRepairAttempts(session,{nowUtcMs:now});
       const baseline = await contexts.read(projectId,repairId);
       const sourceOperationId = atomic.transact('DagIntegration.repairSource',tx=>repairAuthorizations.read(tx,projectId,repairId).receipt.operationId);
-      const inspector = createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
+      const inspector = gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
         integrationRepair:true,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
       const authority = createIntegrationRepairRuntimeAuthority({atomic,claim,contexts,attempts,publisher:options.publisher,inspector});
       if (!options.runtimeFactory) integrationFailure('git_agent_driver_unavailable');
@@ -824,7 +825,7 @@ export function assembleDagIntegration(options: {
             const source = atomic.transact('DagIntegration.repairVerificationSource',tx=>tx.getGitOperation(projectId,sourceOperationId));
             const plan = source.intent.integrationPlan;
             if (!plan) integrationFailure('integration_plan_missing');
-            const verificationInspector = createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
+            const verificationInspector = gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
               integrationRepair:true,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
             const candidateBefore = await verificationInspector.inspect(current.baseline);
             if (!candidateBefore.complete || candidateBefore.conflictMarkerPaths === undefined || candidateBefore.conflictMarkerPaths.length !== 0) {
@@ -846,7 +847,7 @@ export function assembleDagIntegration(options: {
                 resolution:{expectedHead:current.before.repository.headCommit,files}});
               return;
             }
-            const git = createGitCommitDriver({processes:options.processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
+            const git = gitAdapters.createGitCommitDriver({processes:options.processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
             const facts = await git.open(current.baseline,()=>outside()).facts();
             const verificationInput: IntegrationVerificationExecutionInput = {
               projectId,operationId:sourceOperationId,sourcePlanId:String(source.intent.budgetSnapshot?.sourcePlanId ?? plan.integrationId),
@@ -893,9 +894,9 @@ export function assembleDagIntegration(options: {
             const finalizationRepair = repairCandidates.read(projectId,repairId);
             const finalizationSource = atomic.transact('DagIntegration.repairFinalizationSource',tx=>tx.getGitOperation(projectId,sourceOperationId));
             const finalizationPlan = gitAgentIntegrationCommitPlan(finalizationRepair,finalizationSource.intent.integrationPlan!);
-            const finalizationInspector = createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
+            const finalizationInspector = gitAdapters.createWorkspaceInspector({authorizedRoots:[options.dataRoot],processes:options.processes,
               integrationRepair:true,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
-            const finalizationDriver = createGitCommitDriver({processes:options.processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
+            const finalizationDriver = gitAdapters.createGitCommitDriver({processes:options.processes,confirmProcessIdentity:async identity=>({launchId:identity.launchId})});
             const finalizationResources = {
               read: () => { throw new Error('repair integration must use IntegrationCommitResourceFence'); },
             };
