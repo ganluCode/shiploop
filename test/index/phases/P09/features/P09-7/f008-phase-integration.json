@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "task_id": "F-008",
+  "phase_status": "not_run",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/modules/runtime/p04-1-pi-composition.test.ts",
+          "cases": [
+            "factory-admission",
+            "factory-runner-crash"
+          ],
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/runtime/p04-1-pi-stopping.test.ts",
+          "cases": [
+            "runner-independent-stop-proof",
+            "core-retains-unknown-pi-stop"
+          ],
+          "level": "integration"
+        }
+      ]
+    }
+  ]
+}

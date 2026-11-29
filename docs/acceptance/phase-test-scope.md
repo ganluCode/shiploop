@@ -32,4 +32,6 @@ P09-1 日志范围与去重规则见 `docs/phases/p09/p09-1-f008-logging-deliver
 
 P09-2 的 Task、Feature 并集及独立 Phase 场景与受影响基础回归候选见 `docs/phases/p09/p09-2-f012-verification-delivery.md`。F-010/F-011 真实集成资产未运行时为 not_run；负责人须审阅最终 diff 和范围并独立签署。
 
+P09-7 Harness 契约迁移、Node/macOS 矩阵与 Phase 场景去重清单见 `docs/phases/p09/p09-7-f012-migration-acceptance.md`。Task 门禁为 F-001～F-012 的配置并集；F-010 的四个 Phase 资产尚未交付，F-011 的真实故障入口存在但未运行；所有 Phase 场景、Node 22/24/26 真实矩阵与全仓历史回归未执行时记 not_run，不以 Task 局部通过替代。
+
 P07 默认范围由 `scripts/acceptance/p07-test-scope.ts` 显式列出：完整校验 P07-1～P07-5 的 Feature/Task 索引后，P07 文件全部纳入默认范围并逐项登记 recovery、Git 公共元数据锁、Recorder、迁移与结果查询所需底层回归；历史文件逐项 deferred/not_run，`--full-regression` 才执行完整可信并集。恢复场景文件由 `scripts/acceptance/p07-plan.ts` 绑定冻结检查 ID（含 F-012 公开闭环恢复演示对 `P07-FR1-RECOVERY-CLOSURE` 的绑定）；无参数 `npm run verify` 未执行时如实记录 not_run。负责人操作与证据核对见 `docs/acceptance/p07-owner-walkthrough.md`。

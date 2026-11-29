@@ -10,6 +10,8 @@ Task 局部入口是 `test/modules/p09/f07/t010.test.ts`，只加载纯数据辅
 
 Phase 必需入口分别是：
 
+> 当前基线不存在上述四个文件；`f010-phase-integration.json` 只登记目标路径，Phase 不得把未交付文件当作可运行入口或通过证据。该缺口同时记录在 F-012 的迁移/验收文档与证据索引。
+
 - `test/phase/p09/harness-normal-execution.test.ts`：经公开 Core/Host 授权链、临时 `dataRoot`、真实 SQLite、loopback HostClient、Fake 或脚本化 Runner，核对 Session/Attempt、状态事件、制品哈希、水位、启动预算、Git 和获准 fixture 文件。
 - `test/phase/p09/harness-result-usage.test.ts`：通过 Host Session/报告读取结果引用和用量，复核 artifact hash/size、作用域、事件水位和重复结算拒绝。
 - `test/phase/p09/harness-sensitive-observation.test.ts`：把秘密标记放入 prompt、env、模型正文、工具输出和错误，核对只有获准正文制品含原文；普通日志和节点事件只含摘要或引用。

@@ -8,6 +8,7 @@ F-011 / `26114385-f411-5e0d-b120-6583982a6d56`。
 Task 入口为 `test/modules/p09/f07/t011.test.ts`，只检查场景参数、命名屏障、预算/fencing/隔离和清理证据辅助器。
 Phase 入口为 `test/phase/p09/harness-faults.test.ts`，经实际 `stopping-fixture` → `openBindingFixture` 授权链、
 Harness v2 注册项、显式 v1 桥接、ExecutionService、Recorder、SQLite 和 CommandProcessPort 执行。
+该入口的 Phase 索引登记为 `test/index/phases/P09/features/P09-7/f011-phase-integration.json`；本轮未执行。
 临时 Host 使用相同 fixture 的临时 `dataRoot`，loopback HostClient 查询持久 Session。
 所有场景均离线；真实模型、Codex/Claude 生产路由和正式 Host 不在本次范围内。
 
