@@ -126,6 +126,44 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
           if (span) safe(() => span.end(at, { status: e.status }));
           return;
         }
+        if (e.node === 'verification.started' || e.node === 'verification.finished') {
+          if (e.source.kind !== 'verification_batch') { gap(); return; }
+          const key = JSON.stringify(['verification', e.source.streamId, e.source.operationId]);
+          const scope = e.verificationScope ?? 'unknown';
+          const parentIds = scope === 'task' && ids.taskId && ids.attemptId ? ids : scope === 'feature'
+            ? { projectId: ids.projectId, featureId: ids.featureId, runId: ids.runId } : undefined;
+          const parent = parentIds ? context(parentIds) : undefined;
+          const attrs = { ...projectTraceExportFields(ids), verificationBatchId: e.source.operationId,
+            verificationScope: scope, ...(!parent ? { partial: true } : {}) };
+          if (e.node === 'verification.started') {
+            if (e.observationOrigin !== 'recovered') start(key, root ?? key, ids, at, 'shiploop.verification', attrs, parent);
+            return;
+          }
+          if (ended.has(key) || dedup.has(`ended:${key}`)) {
+            // A later approval receipt is a gate fact, not another verification batch.
+            if (e.status === 'waiting_manual' && parentIds) {
+              const parentKey = identityKey(parentIds), parentEntry = parentKey ? active.get(parentKey) : undefined;
+              if (parentEntry && matches(parentEntry.ids, parentIds)) point(parentEntry, 'verification.waiting_manual', at,
+                { status: e.status, verificationBatchId: e.source.operationId, nextAction: 'review_approval' });
+              else gap();
+            }
+            return;
+          }
+          let entry = active.get(key);
+          if (!entry) {
+            const startAt = e.durationMs !== undefined && at >= e.durationMs ? at - e.durationMs : at;
+            start(key, root ?? key, ids, startAt, 'shiploop.verification',
+              { ...attrs, ...(e.durationMs === undefined ? { point: true, partial: true } : {}),
+                ...(e.observationOrigin === 'recovered' ? { recovery_fragment: true } : {}) }, parent);
+            entry = active.get(key);
+          }
+          if (entry) {
+            if (at < entry.at || !matches(entry.ids, ids)) { gap(); return; }
+            end(entry, at, { status: e.status, ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
+              ...(e.nextAction ? { nextAction: e.nextAction } : {}), ...(e.durationMs === undefined ? { partial: true } : {}) });
+          }
+          return;
+        }
         if (!root) { gap(); return; }
         const rootIds = { projectId: ids.projectId, phaseId: ids.phaseId, featureId: ids.featureId, runId: ids.runId };
         if (e.node === 'run.started' || e.node === 'run.resumed') {
