@@ -41,3 +41,5 @@ F-009 必需 Phase 集成登记：在临时 Git/worktree 和临时 dataRoot Host
 P07 默认范围由 `scripts/acceptance/p07-test-scope.ts` 显式列出：完整校验 P07-1～P07-5 的 Feature/Task 索引后，P07 文件全部纳入默认范围并逐项登记 recovery、Git 公共元数据锁、Recorder、迁移与结果查询所需底层回归；历史文件逐项 deferred/not_run，`--full-regression` 才执行完整可信并集。恢复场景文件由 `scripts/acceptance/p07-plan.ts` 绑定冻结检查 ID（含 F-012 公开闭环恢复演示对 `P07-FR1-RECOVERY-CLOSURE` 的绑定）；无参数 `npm run verify` 未执行时如实记录 not_run。负责人操作与证据核对见 `docs/acceptance/p07-owner-walkthrough.md`。
 
 P09-8 F-008 可信安全装配、实际局部分组索引、P09-9/P09-10 接入边界及 Node/macOS not_run 矩阵见 `docs/phases/p09/p09-8-f008-security-assembly.md` 与 `scripts/acceptance/p09-8-security-scope.ts`。Phase F009/F010 场景文件仅在实际交付后登记；局部检查不替代真实资源与原生 CLI 验收。
+
+P09-8 F-010 已交付四个独立 Phase 入口：`test/phase/p09/harness-recovery-timeout.test.ts`、`test/phase/p09/harness-recovery-orphan.test.ts`、`test/phase/p09/harness-recovery-lease.test.ts`、`test/phase/p09/harness-recovery-git.test.ts`，由 `P09_8_RECOVERY_PHASE_ENTRIES` 登记。触发屏障、真实组件、证据引用、P09-7 去重与原适用基础回归见 `docs/phases/p09/p09-8-f010-recovery-matrix.md`。Task 局部入口仅为 `test/modules/p09/f08/t010.test.ts`；四组真实矩阵及 macOS Node `^22.19.0 || ^24.14.1 || ^26.7.0` 维度仍全部为 `not_run`，不得以辅助器单测或类型检查代替 Phase 签署。

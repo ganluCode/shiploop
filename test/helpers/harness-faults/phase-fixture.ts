@@ -44,7 +44,7 @@ function signal() {
 }
 
 /** No fake cancellation/exit observation is admitted as final cleanup evidence. */
-export async function runFaultScenario(scenario: FaultScenario): Promise<void> {
+export async function runFaultScenario(scenario: FaultScenario): Promise<string> {
   const report = { ...initialFaultReport(scenario.id), node: process.version, platform: process.platform,
     testSha: git(['rev-parse', 'HEAD'], process.cwd()).trim(), scenario, error: null as string | null,
     retainedRoot: null as string | null };
@@ -346,4 +346,5 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<void> {
     save(); process.stdout.write(`Harness fault evidence: ${join(evidenceRoot, 'report.json')}\n`);
   }
   if (failure !== undefined) throw failure;
+  return join(evidenceRoot, 'report.json');
 }
