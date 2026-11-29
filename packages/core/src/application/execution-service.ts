@@ -5,6 +5,7 @@
  * 短事务只负责 beginLaunch、预算账本和 reserved Session。Runtime adapter 在
  * 事务提交后才被调用，因此拒绝或预算冲突不会产生进程/文件副作用。
  */
+import { observeRunShutdown } from '../ports/run-verification-poc/stop-adapter.js';
 import type { TaskClaimReceipt } from '../ports/task-claim.js';
 import {
   EXECUTION_INPUT_BINDING_SCHEMA_VERSION,
@@ -84,6 +85,7 @@ export interface ExecutionServiceDeps {
   /** F-010 trusted lifecycle policy; mandatory when assembling a managed Work runner. */
   readonly supervision?: ExecutionSupervisionOptions;
   /** Re-observe an ended Attempt's external resources during Host shutdown. */
+  readonly runStopModel?: boolean;
   readonly shutdownSafeProbe?: (identity: WorkResourceIdentity) => Promise<boolean>;
   /** Trusted event identity rule supplied by the adapter assembly. */
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;
@@ -196,6 +198,17 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
     },
     async close() {
       closing = true;
+      if (deps.runStopModel) {
+        for (const entry of contexts.values()) {
+          if (entry.safe || entry.shutdownSafe) continue;
+          const request = entry.context.request;
+          if (request.identity.purpose !== 'work') continue;
+          const run = deps.dag.readTaskDagView(request.projectId, request.identity.runId).run;
+          // cancelled needs durable stop proof to project stopped. Shutdown itself does
+          // not provide it; delegate this ended Run to the unchanged drain/recovery path.
+          if (run.status !== 'cancelled') observeRunShutdown({ phase: 'persisted', run }, (deps.nowUtcMs ?? Date.now)());
+        }
+      }
       const waitMs = deps.supervision?.closeWaitMs ?? 1_000;
       // Mark closing before observing launches; newly returned handles stop on admission.
       for (const entry of contexts.values()) entry.stop?.('service_close');

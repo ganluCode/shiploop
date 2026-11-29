@@ -6,3 +6,4 @@ export * from './run-machine.js';
 export * from './verification-machine.js';
 export * from './transaction-guard.js';
 export * from './fact-adapter.js';
+export * from './stop-adapter.js';
