@@ -168,3 +168,10 @@ export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarn
 
 export { CLAUDE_CLI_PROFILE, negotiateClaudeCli, mapClaudeCliFailure, createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js';
 export type { ClaudeCliProbe, ClaudeCliProbeInput } from './claude-cli-contract.js';
+export {
+  ClaudeStreamDecoder, ClaudeStreamMapper, mapClaudeStderr,
+  CLAUDE_STREAM_MAX_EVENTS, CLAUDE_STREAM_MAX_OUTPUT_BYTES, CLAUDE_STREAM_MAX_RECORD_BYTES,
+} from './claude-stream-protocol.js';
+export type {
+  ClaudeMappedRecord, ClaudeStreamDecoderOptions, ClaudeStreamMapperOptions, ClaudeStreamRequestIdentity,
+} from './claude-stream-protocol.js';
