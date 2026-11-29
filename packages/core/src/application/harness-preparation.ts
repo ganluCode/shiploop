@@ -5,8 +5,10 @@ import { stableStringify } from '../ports/feature-plan.js';
 import { RuntimeError, validateRuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { assertHarnessRequirements, validateHarnessCapabilities } from '../ports/harness-runtime.js';
-import type { HarnessCapabilities, HarnessPreparedExecution } from '../ports/harness-runtime.js';
+import type { HarnessAdapter, HarnessCapabilities, HarnessHandle, HarnessPreparedExecution } from '../ports/harness-runtime.js';
 import { isPlainObject } from '../ports/validation.js';
+import { createHarnessWorkspaceGuard } from './harness-workspace.js';
+import type { HarnessWorkspaceOptions } from './harness-workspace.js';
 
 /** Only trusted adapter assembly receives this value; never serialize it to recording/logs. */
 export interface HarnessPrivateContext {
@@ -17,6 +19,8 @@ export interface HarnessPrivateContext {
   readonly environment: Readonly<Record<string, string>>;
 }
 export interface HarnessPreparationOptions {
+  /** Required for workspace-bound production Harness; omitted by pure in-memory fixtures. */
+  readonly workspace?: HarnessWorkspaceOptions;
   readonly capabilities: HarnessCapabilities;
   /** Exact required allowlist, copied at construction. Empty means no environment. */
   readonly environmentNames: readonly string[];
@@ -32,6 +36,8 @@ export interface HarnessPreparation {
   prepare(request: unknown): Promise<HarnessPreparedExecution>;
   /** Adapter start must supply the current authorized request, not an unverified echo. */
   context(prepared: HarnessPreparedExecution, currentRequest: unknown): Readonly<HarnessPrivateContext>;
+  /** Recheck before start and every tool permission decision; failures invalidate this handle. */
+  revalidate(prepared: HarnessPreparedExecution, currentRequest: unknown): Promise<Readonly<HarnessPrivateContext>>;
   invalidate(prepared: HarnessPreparedExecution): void;
 }
 function freeze<T>(value: T): T {
@@ -73,11 +79,14 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
   }
   const names = [...options.environmentNames];
   const resolve = options.resolve;
+  const workspace = options.workspace === undefined ? undefined : createHarnessWorkspaceGuard(options.workspace);
   const contexts = new WeakMap<HarnessPreparedExecution, { input: string; context: Readonly<HarnessPrivateContext> }>();
   return {
     async prepare(value) {
       const request = approvedRequest(value);
       assertHarnessRequirements(request, capabilities);
+      // Establish directory identity before awaiting input resolution, then recheck afterwards.
+      if (workspace) await workspace.check(request, workspace.cwd);
       let resolved: Awaited<ReturnType<typeof resolve>>;
       try { resolved = await resolve(request); }
       // Resolver errors may contain credentials, owner tokens or database paths.
@@ -102,8 +111,10 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
         if (totalBytes > MAX_ENV_BYTES) reject('preparation_environment_invalid');
         environment[name] = entry;
       }
+      const cwd = resolved.cwd;
+      if (workspace) await workspace.check(request, cwd);
       const prepared = freeze({ request, capabilities });
-      const context = freeze({ prompt, inputManifest, cwd: resolved.cwd, environment });
+      const context = freeze({ prompt, inputManifest, cwd, environment });
       contexts.set(prepared, { input: stableStringify(request), context });
       return prepared;
     },
@@ -115,6 +126,57 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
       } catch { reject('preparation_identity_drift'); }
       return entry.context;
     },
+    async revalidate(prepared, currentRequest) {
+      const entry = contexts.get(prepared);
+      if (!entry) reject('preparation_handle_invalid');
+      try {
+        const request = approvedRequest(currentRequest);
+        if (stableStringify(request) !== entry.input) reject('preparation_identity_drift');
+        if (workspace) await workspace.check(request, entry.context.cwd);
+        if (contexts.get(prepared) !== entry) reject('preparation_handle_invalid');
+        return entry.context;
+      } catch (error) { contexts.delete(prepared); throw error; }
+    },
     invalidate(prepared) { contexts.delete(prepared); },
   };
+}
+
+/** Trusted registration entry: start/send and tool callbacks share the same workspace guard.
+ * The launch callback belongs to the adapter, never project configuration or model input.
+ */
+export function createWorkspaceBoundHarness(options: HarnessPreparationOptions & {
+  readonly workspace: HarnessWorkspaceOptions;
+  readonly start: (prepared: HarnessPreparedExecution, context: Readonly<HarnessPrivateContext>,
+    beforeTool: () => Promise<Readonly<HarnessPrivateContext>>) => Promise<HarnessHandle>;
+}): { readonly adapter: HarnessAdapter; readonly preparation: HarnessPreparation } {
+  if (!options.workspace || typeof options.start !== 'function') reject('preparation_configuration_invalid');
+  const preparation = createHarnessPreparation(options);
+  const launch = options.start;
+  const starts = new WeakMap<HarnessPreparedExecution, Promise<HarnessHandle>>();
+  const adapter: HarnessAdapter = {
+    prepare: request => preparation.prepare(request),
+    async start(prepared) {
+      const check = () => preparation.revalidate(prepared, prepared.request);
+      const context = await check();
+      let started = starts.get(prepared);
+      if (!started) {
+        // Memoize before calling adapter code, including rejected launches.
+        started = Promise.resolve().then(async () => {
+          await check();
+          const handle = await launch(prepared, context, check);
+          return {
+            async send() { await check(); return handle.send(); },
+            cancel: () => handle.cancel(), stop: () => handle.stop(), usage: () => handle.usage(),
+            get events() { return handle.events; }, get result() { return handle.result; },
+            get stopped() { return handle.stopped; },
+            get nativeSession() { return handle.nativeSession; },
+            get recoveryRecording() { return handle.recoveryRecording; },
+          };
+        });
+        starts.set(prepared, started);
+      }
+      return started;
+    },
+  };
+  return { adapter, preparation };
 }

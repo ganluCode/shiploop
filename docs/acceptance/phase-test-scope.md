@@ -34,4 +34,8 @@ P09-2 的 Task、Feature 并集及独立 Phase 场景与受影响基础回归候
 
 P09-7 Harness 契约迁移、Node/macOS 矩阵与 Phase 场景去重清单见 `docs/phases/p09/p09-7-f012-migration-acceptance.md`。Task 门禁为 F-001～F-012 的配置并集；F-010 的四个 Phase 资产尚未交付，F-011 的真实故障入口存在但未运行；所有 Phase 场景、Node 22/24/26 真实矩阵与全仓历史回归未执行时记 not_run，不以 Task 局部通过替代。
 
+P09-8 F-001 局部入口为 `test/modules/p09/f08/t001.test.ts`，以注入检查器验证固定 cwd、仓库/目录/分支漂移、准备身份冻结及 `createWorkspaceBoundHarness` 的 start/send/tool 复核接线。它复用 P09-7 版本化准备与 Core workspace/resource 身份，不建立持久事实源。
+
+F-009 必需 Phase 集成登记：在临时 Git/worktree 和临时 dataRoot Host 上，以准备/启动屏障验证目录替换、符号链接漂移、分支切换、同根相邻目录、跨项目、权限撤销拒绝；核对拒绝目标无副作用，原 tracked/untracked 成果保留，正常源码编辑和 HEAD 前进可继续。F-010 必需 Phase 集成登记：恢复后重新核对目录身份、仓库绑定、当前授权和 executionVersion，保留停止未知与恢复现场。对应真实场景文件由 F-009/F-010 交付时登记；当前均为 `not_run`。受影响基础回归保留 `test/modules/scheduling/p03-4-work-resources.test.ts`、`test/modules/runtime/p03-6-execution-input-binding.test.ts` 及其 `test/helpers/p03-6/input-binding-fixture.ts`；Task 不执行这些真实资源矩阵。macOS Node `^22.19.0 || ^24.14.1 || ^26.7.0` 的真实 Git/worktree/恢复矩阵均为 `not_run`，不以局部注入检查替代。
+
 P07 默认范围由 `scripts/acceptance/p07-test-scope.ts` 显式列出：完整校验 P07-1～P07-5 的 Feature/Task 索引后，P07 文件全部纳入默认范围并逐项登记 recovery、Git 公共元数据锁、Recorder、迁移与结果查询所需底层回归；历史文件逐项 deferred/not_run，`--full-regression` 才执行完整可信并集。恢复场景文件由 `scripts/acceptance/p07-plan.ts` 绑定冻结检查 ID（含 F-012 公开闭环恢复演示对 `P07-FR1-RECOVERY-CLOSURE` 的绑定）；无参数 `npm run verify` 未执行时如实记录 not_run。负责人操作与证据核对见 `docs/acceptance/p07-owner-walkthrough.md`。
