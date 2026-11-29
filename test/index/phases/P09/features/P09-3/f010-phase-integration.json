@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "task_id": "F-010",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-push-enabled-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-push-disabled-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-no-change-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-preflight-rejected-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-verification-failed-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/diagnostics/p09-3-trace-manual-gate-phase.test.ts",
+          "all": true,
+          "level": "integration"
+        }
+      ]
+    }
+  ]
+}

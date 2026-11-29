@@ -117,9 +117,12 @@ const ALLOWED_OPTION_KEYS = [
   'baselineStopPolicy',
   'quiesceBudgetMs',
   'logLevel',
+  'runTraceSink',
 ] as const;
 
 export interface HostStartOptions {
+  /** Trusted instance sink only; never accepted from CLI, env or business requests. */
+  readonly runTraceSink?: CoreApplicationOptions['runTraceSink'];
   readonly logLevel?: CoreApplicationOptions['logLevel'];
   /** Trusted live Work/policy lookup; never populated from CLI, HTTP, env or native session data. */
   readonly workToolAuthority?: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>;
@@ -233,6 +236,9 @@ function validateStartOptions(options: HostStartOptions): void {
     if (!(ALLOWED_OPTION_KEYS as readonly string[]).includes(key)) {
       throw invalidInput('unknown_option_key', { field: key });
     }
+  }
+  if (options.runTraceSink !== undefined && (options.runTraceSink === null || typeof options.runTraceSink !== 'object' || typeof options.runTraceSink.start !== 'function')) {
+    throw invalidInput('trusted_trace_sink_required', { field: 'runTraceSink' });
   }
   if (options.logLevel !== undefined && !LOG_LEVELS.includes(options.logLevel)) {
     throw invalidInput('invalid_log_level', { field: 'logLevel' });
@@ -417,6 +423,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
   const locked = await openLockedWriter<CoreApplication>(lockOptions, () =>
     openCoreApplication({
       dataRoot: canonicalRoot,
+      ...(options.runTraceSink === undefined ? {} : { runTraceSink: options.runTraceSink }),
       debugHostInstanceId: hostInstanceId,
       ...(options.logLevel === undefined ? {} : { logLevel: options.logLevel }),
       debugSourceRevision: (() => {

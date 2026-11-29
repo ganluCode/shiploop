@@ -1,3 +1,5 @@
+import { createHostTelemetry } from '../../../packages/host/src/runtime/host-telemetry.ts';
+import { createRunTraceSink } from '../../../packages/host/src/runtime/run-trace-sink.ts';
 /** Real Host child; only Runtime behavior and explicitly named fault boundaries are controlled. */
 import { homedir, tmpdir } from 'node:os';
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,7 +24,7 @@ import { openSqliteStorageSession } from '../../../packages/core/src/adapters/sq
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 
 const config = JSON.parse(process.argv[2]) as { dataRoot: string; fault: LoggingFault; group: string; commit: string; node: string;
-  runScenario?: RunScenarioId; resilience?: ResilienceId; restarting?: boolean };
+  runScenario?: RunScenarioId; resilience?: ResilienceId; restarting?: boolean; traceCollectorUrl?: string };
 const resilience = config.resilience ? validateResilienceScenario(config.resilience) : undefined;
 const boundary = resilience && !config.restarting ? installObservationBoundary(config.dataRoot, resilience) : undefined;
 const runScenario = config.runScenario ? validateRunScenario(config.runScenario) : undefined;
@@ -89,7 +91,13 @@ async function fileFault(scope: DebugScope, rotation: boolean) {
   }
 }
 
-host = await startHost({ dataRoot: config.dataRoot, env: process.env,
+// Test-only trusted assembly. The production defaults and runtime routes are unchanged.
+if (config.traceCollectorUrl && !/^http:\/\/127\.0\.0\.1:\d+\/v1\/traces$/.test(config.traceCollectorUrl)) throw Error('loopback_collector_required');
+const telemetry = config.traceCollectorUrl ? createHostTelemetry({ enabled: true, collectorUrl: config.traceCollectorUrl,
+  headers: { authorization: sentinels.credential }, sampleRatio: 1, maxQueueSize: 1024, maxExportBatchSize: 64,
+  scheduledDelayMs: 100, exportTimeoutMs: 1000, shutdownTimeoutMs: 2000 }) : undefined;
+if (telemetry && !telemetry.enabled) throw Error('trace_sdk_not_enabled');
+host = await startHost({ ...(telemetry ? { runTraceSink: createRunTraceSink(telemetry.tracer) } : {}), dataRoot: config.dataRoot, env: process.env,
   capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers }]),
   workRecordingMode: 'required',
   ...(runScenario ? { executionReadiness: async ({ sourceRoot }) => {
@@ -144,7 +152,8 @@ host = await startHost({ dataRoot: config.dataRoot, env: process.env,
           faults.push({ boundary: config.fault, observed: true, code: 'log_projection_failed' });
         }
         // Do not alter the business request; explicitly probe unknown sensitive fields.
-        host.core.logger.log('info', 'fixture.safe', { ...scope, facts: { prompt: sentinels.prompt,
+        const otel = telemetry ? host.core.runTrace.context({ ...scope, sessionId: undefined }) : undefined;
+        host.core.logger.log('info', 'fixture.safe', { ...scope, ...(otel ? { traceId: otel.traceId, otelSpanId: otel.spanId } : {}), facts: { prompt: sentinels.prompt,
           output: sentinels.output, code: sentinels.code, credential: sentinels.credential } });
         const adapter = runScenario || resilience ? makeFactory(request.identity.taskId).entries[0].adapter : entry.adapter;
         const handle = await adapter.start(request);
@@ -221,7 +230,11 @@ async function handle(message: Record<string, unknown>) {
     closing = true;
     for (const release of runtimeGates.values()) release(); runtimeGates.clear();
     releaseGit?.();
-    try { await host.close(); } finally { boundary?.restore(); }
+    try { await host.close(); } finally {
+      await telemetry?.shutdown();
+      if (telemetry) appendFileSync(join(operationalDir, 'telemetry.jsonl'), JSON.stringify({ event: 'fixture.telemetry.closed', commit: config.commit, platform: process.platform, node: process.version, enabled: telemetry.enabled, ...telemetry.status() }) + '\n');
+      boundary?.restore();
+    }
     send({ kind: 'closed', faults, starts, stops });
     clearTimeout(watchdog);
     process.disconnect?.();
