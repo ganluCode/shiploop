@@ -2,7 +2,9 @@
 
 `t001.test.ts` 是 Task 局部单元入口，使用受控进程、IPC 事件、原生 spawn 调用边界和 Core confirm 屏障。它验证真实适配器的 ready → OS identity → confirm → release 顺序、输入副本、后端静态注册、启动失败归一化及失败时零后端调用。默认和显式 `native` 使用同一监督链，后端标识仅存在于可信适配器选项和私有 release 消息中。
 
-以下场景属于受管设计 F-007/F-008 的 Phase 必需集成，本 Task 状态均为 `not_run`；本文件登记交接要求，不代表未来场景代码已经存在或集成已经通过。
+以下场景属于受管设计 F-007/F-008 的 Phase 必需集成，本 Task 状态均为 `not_run`；现有场景并未覆盖全部要求，不代表集成已经通过。
+
+F-007 已有的双后端父子孙正常停止、取消、超时和主命令先退出场景入口：`test/modules/runtime/p04-7-process-fault-matrix.test.ts`（`backend native`、`backend execa` 分组）。确认故障、输出矩阵、冻结监督者及完整双后端 Port 对照仍需补齐。
 
 | 归属 | 必需场景 | 既有参考 |
 | --- | --- | --- |
