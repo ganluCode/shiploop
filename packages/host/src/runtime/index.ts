@@ -1,3 +1,6 @@
+export { createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES } from './codex-capabilities.js';
+export type { CodexProbe } from './codex-capabilities.js';
+
 export { createNativeSecurityProjection } from './native-security.js';
 export type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityOptions, NativeSecurityConfiguration } from './native-security.js';
 
