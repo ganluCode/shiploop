@@ -112,7 +112,8 @@ export function createHarnessProcessLauncher(options: HarnessProcessOptions) {
 /** Adapter registration for trusted native protocol modules. They own decoding/send, not
  * spawn, signals, budgets or durable identity. Tools inherit the supervisor group; separate
  * groups must use the existing trusted managed-process registry and Core stop verifier.
- * The protocol's stopped evidence must include that verifier, never just Runner exit.
+ * Core derives stopped from the supervised group plus that independent verifier.
+ * Positive protocol stopped is not trusted as resource proof or a prerequisite.
  */
 export function createProcessBackedHarness(options: HarnessPreparationOptions & {
   readonly workspace: HarnessWorkspaceOptions;
@@ -133,6 +134,8 @@ export function createProcessBackedHarness(options: HarnessPreparationOptions & 
   return createWorkspaceBoundHarness({ ...options, start: async (prepared, context, beforeTool) => {
     const deadline = getDeadline(prepared);
     let launched: Promise<HarnessProcess> | undefined;
+    let observeLaunch!: (value: HarnessProcess) => void;
+    const launchReady = new Promise<HarnessProcess>(resolve => { observeLaunch = resolve; });
     const handle = await connect(prepared, context, {
       start: input => {
         if (launched) return launched;
@@ -149,11 +152,17 @@ export function createProcessBackedHarness(options: HarnessPreparationOptions & 
             await beforeTool();
             return committed;
           } });
-          return scoped.start(input);
+          const process = await scoped.start(input);
+          observeLaunch(process);
+          return process;
         });
         return launched;
       },
-    }, beforeTool);
+    }, beforeTool).catch(() => {
+      // A protocol failure after launch must not abandon the supervised group.
+      if (launched) void launched.then(process => process.stop(), () => undefined);
+      throw new RuntimeError('process', 'harness_protocol_connect_failed');
+    });
     let stopping: Promise<RuntimeStopEvidence> | undefined;
     const unknown = (): RuntimeStopEvidence => ({ schemaVersion: 1, confirmed: false,
       checkedAtUtc: new Date().toISOString(), detail: 'harness_resources_stop_unknown' });
@@ -174,8 +183,27 @@ export function createProcessBackedHarness(options: HarnessPreparationOptions & 
     };
     let proof: Promise<RuntimeStopEvidence> | undefined;
     const prove = () => proof ??= harnessWithin(verify(), HARNESS_CONTROL_WAIT_MS, 'stop_wait_timeout').catch(unknown);
-    const stopped = harnessWithin(handle.stopped, Math.max(0, deadline - Date.now()) + HARNESS_CONTROL_WAIT_MS,
-      'stop_wait_timeout').then(prove, unknown);
+    // The protocol may itself wait for Core resource verification. A positive
+    // protocol stopped promise must never gate that same verification (cycle).
+    // Observe the actual supervised process and run the independent Core verifier.
+    const protocolFailure = handle.stopped.then(value => value.confirmed
+      ? new Promise<RuntimeStopEvidence>(() => {}) : unknown(), unknown);
+    const stopped = harnessWithin(Promise.race([launchReady.then(async process => {
+      if (!(await process.stopped).confirmed) return unknown();
+      return prove();
+    }), protocolFailure]), Math.max(0, deadline - Date.now()) + HARNESS_CONTROL_WAIT_MS,
+      'stop_wait_timeout').catch(unknown);
+    const result = handle.result.then(async value => {
+      if (value.terminal === 'completed') {
+        const evidence = await stopped;
+        if (!evidence.confirmed) throw new RuntimeError('process', 'harness_resources_stop_unknown');
+        if (!launched || (await (await launched).outputDone).reason !== null) {
+          throw new RuntimeError('process', 'harness_output_incomplete');
+        }
+      }
+      return value;
+    });
+    void result.catch(() => undefined);
     const stop = () => stopping ??= (async () => {
       // One shared wait window, regardless of Runtime stop or transport cancel outcome.
       if (launched) void launched.then(process => process.stop(), () => undefined);
@@ -183,7 +211,7 @@ export function createProcessBackedHarness(options: HarnessPreparationOptions & 
       return prove();
     })();
     return { ...handle, send: () => handle.send(), cancel: () => handle.cancel(), usage: () => handle.usage(),
-      get events() { return handle.events; }, get result() { return handle.result; },
+      get events() { return handle.events; }, result,
       get nativeSession() { return handle.nativeSession; }, get recoveryRecording() { return handle.recoveryRecording; }, stop, stopped };
   } });
 }

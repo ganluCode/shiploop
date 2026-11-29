@@ -20,3 +20,5 @@ cancel accepted、process.result、stopped 含义独立。重复 cancel/close/st
 局部入口：`test/modules/p09/f08/t005.test.ts`。使用 CommandProcessPort 替身、可控时钟、真实注册入口和现有停止决策/验证器；不创建真实进程、Host、Git 或 SQLite。
 
 保留 F-005 设计中的 Phase 回归范围：`test/modules/runtime/supervised-command-process.test.ts`、`test/modules/runtime/supervised-process-stopping.test.ts`、`test/modules/runtime/probe-process-evidence.test.ts` 及 `test/helpers/command-process-host-loss.ts`。真实父子进程、孤儿、Host 丢失、OS 身份与恢复重探由 F-010/Phase 检查，当前均为 `not_run`；Node 24/26 和生产原生 CLI 能力亦为 `not_run`。本变更没有修改公共进程基础实现及其冻结预算。
+
+F-008 修正：Core 的 stopped 从实际监督进程停止和完整资源 verifier 组合产生，不以协议 stopped 的正向结果为前置条件，避免协议等待 Core 时循环。协议 completed 还必须等待停止已核实及输出完整；未知停止或输出失败不得成功收尾。连接失败后已启动的监督进程经既有 stop 路径请求停止，不推断资源可释放。

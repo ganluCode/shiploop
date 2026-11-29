@@ -160,3 +160,6 @@ export type { HostWorkToolAccess, HostWorkToolAuthentication } from './work-tool
 // P05-1 / F-006：规划候选受限提交的 Pi 自定义工具桥（可信装配注入）。
 export { createPlanningCandidateSubmitTool, PLANNING_SUBMIT_TOOL_NAME } from './work-submission-tools.js';
 export type { PlanningCandidateSubmitToolOptions } from './work-submission-tools.js';
+
+export { createSecureHarnessWorkRuntimeFactory } from './secure-harness.js';
+export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarnessTools } from './secure-harness.js';

@@ -1,6 +1,6 @@
 import { isAbsolute, normalize } from 'node:path';
 import { RuntimeError } from 'shiploop-core';
-import type { HarnessCommand, HarnessCommandController, RuntimeExecutionRequest } from 'shiploop-core';
+import type { HarnessCommand, HarnessCommandController, RuntimeExecutionRequest, CommandProcessHandle } from 'shiploop-core';
 
 /** Native facts must be verified by trusted adapter code for the actual executable/version.
  * A declaration is not evidence that a production CLI has been checked. */
@@ -68,6 +68,15 @@ export function createNativeSecurityProjection(options: NativeSecurityOptions) {
       try { if (JSON.stringify(actual) !== expected || evidence?.hookLoaded !== true) deny('native_security_configuration_drift'); }
       catch { deny('native_security_configuration_drift'); }
       verified = true;
+    },
+    async executeProcess(command: unknown, start: (command: Readonly<HarnessCommand>) => Promise<CommandProcessHandle>) {
+      if (!verified) deny('native_security_not_verified');
+      return controller.executeProcess(command, async approved => {
+        if (!verified || approved.invocationId !== configuration.invocationId || approved.cwd !== configuration.cwd
+          || !allowedCommands.some(rule => rule.executable === approved.executable && rule.argv.length === approved.argv.length
+            && rule.argv.every((arg, index) => arg === approved.argv[index]))) deny('native_command_restricted');
+        return start(approved);
+      });
     },
     async execute<T>(command: unknown, run: (command: Readonly<HarnessCommand>) => Promise<T>): Promise<T> {
       if (!verified) deny('native_security_not_verified');
