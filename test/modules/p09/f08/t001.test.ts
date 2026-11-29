@@ -20,7 +20,7 @@ function fixture(cwd = '/work/attempt') {
   const workAccess = { schemaVersion: 1, projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt',
     invocationId: 'invocation', executionVersion: 1, owner: request.owner, strategy: request.strategy, permissions: request.permissions,
     grantId: '11111111-1111-4111-8111-111111111111', policyDigest: digest,
-    authentication: { status: 'ready', digest, sourceRef: '11111111-1111-4111-8111-111111111111', kind: 'environment' },
+    authentication: { status: 'ready', digest, sourceRef: '11111111-1111-4111-8111-111111111111', kind: 'local_login' },
     resources: { digest, entries: [] } };
   Object.assign(request, { workAccess });
   const binding = { id: 'binding', projectId: 'project', canonicalPath: '/source', gitCommonDir: '/source/.git', repoIdentity: 'repo',

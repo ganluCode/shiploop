@@ -293,3 +293,5 @@ export type * from './ports/execution-debug.js';
 export { debugEvent, debugSpan, withDebugScope } from './application/execution-debug.js';
 
 export type { HarnessEnvironmentOptions, HarnessEnvironmentBinding, HarnessEnvironmentAuthorization } from './application/harness-environment.js';
+
+export type { HarnessCommandAuditOptions, HarnessCommandEvidence } from './application/harness-command-audit.js';

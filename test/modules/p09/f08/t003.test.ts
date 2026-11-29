@@ -36,7 +36,7 @@ describe('F-003 Core command authority', () => {
       workAccess: { schemaVersion: 1, projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt', invocationId: 'invocation', executionVersion: 1,
         owner: { principalId: 'owner', hostInstanceId: 'host' }, strategy: { runtime: 'fake', provider: 'provider', model: 'model' },
         permissions: { grants: [], isolation: 'trusted_project' }, grantId: '11111111-1111-4111-8111-111111111111', policyDigest: policy.policyDigest,
-        authentication: { status: 'ready', digest: policy.policyDigest, sourceRef: '11111111-1111-4111-8111-111111111111', kind: 'environment' },
+        authentication: { status: 'ready', digest: policy.policyDigest, sourceRef: '11111111-1111-4111-8111-111111111111', kind: 'local_login' },
         resources: { digest: policy.policyDigest, entries: [] } } });
     const token = { binding: { id: 'binding', projectId: 'project', canonicalPath: '/repo', gitCommonDir: '/repo/.git', repoIdentity: 'repo',
       revision: 1, bindingRevision: 1, createdAtUtcMs: 1, updatedAtUtcMs: 1 }, authorizedRoot: '/work', canonicalPath: command.cwd, resourceKey: 'workspace:key' };

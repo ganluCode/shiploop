@@ -1,3 +1,6 @@
+import { createHarnessCommandAudit } from './harness-command-audit.js';
+import type { HarnessCommandAuditOptions } from './harness-command-audit.js';
+import type { CommandProcessHandle } from '../ports/command-process.js';
 import { basename, isAbsolute, normalize, resolve, sep } from 'node:path';
 import { isPlainObject } from '../ports/validation.js';
 import { RuntimeError } from '../ports/runtime-execution.js';
@@ -30,6 +33,7 @@ export interface HarnessCommandPolicy {
 }
 export interface HarnessCommandOptions {
   readonly request: RuntimeExecutionRequest;
+  readonly audit?: HarnessCommandAuditOptions;
   readonly cwd: string;
   readonly policy: HarnessCommandPolicy;
   /** The F-001 preparation revalidation callback, supplied by trusted assembly. */
@@ -117,12 +121,12 @@ export function createCommandControlledHarness(options: HarnessPreparationOption
     commands: HarnessCommandController) => Promise<HarnessHandle>;
 }) {
   const policy = policySnapshot(options.commands.policy);
-  const { inspectExecutable, inspectPaths, approve, signal, timeoutMs } = options.commands;
+  const { inspectExecutable, inspectPaths, approve, signal, timeoutMs, audit } = options.commands;
   const launch = options.start;
   return createWorkspaceBoundHarness({ ...options, async start(prepared, context, beforeTool) {
     const lifetime = new AbortController();
     const combined = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
-    const controller = createHarnessCommandController({ policy, inspectExecutable, inspectPaths, approve,
+    const controller = createHarnessCommandController({ policy, inspectExecutable, inspectPaths, approve, audit,
       signal: combined, timeoutMs: Math.min(timeoutMs, prepared.request.limits.toolTimeoutMs ?? prepared.request.limits.timeoutMs),
       request: prepared.request, cwd: context.cwd, beforeTool });
     let handle: HarnessHandle;
@@ -154,7 +158,8 @@ export function createHarnessCommandController(options: HarnessCommandOptions) {
     || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600000
     || [beforeTool, inspectExecutable, inspectPaths].some(f => typeof f !== 'function')) deny('command_policy_invalid');
   const consumed = new Set<string>();
-  return { async execute<T>(value: unknown, run: (command: Readonly<HarnessCommand>) => Promise<T>): Promise<T> {
+  const audit = options.audit ? createHarnessCommandAudit(options.request, options.audit) : undefined;
+  async function execute<T>(value: unknown, run: (command: Readonly<HarnessCommand>) => Promise<T>): Promise<T> {
     const command = commandSnapshot(value);
     if (command.invocationId !== invocationId || command.cwd !== cwd) deny('command_identity_drift');
     if (consumed.has(command.commandId) || consumed.size >= 100000) deny('command_decision_consumed');
@@ -208,5 +213,25 @@ export function createHarnessCommandController(options: HarnessCommandOptions) {
     // No await between final cancellation test and the trusted side-effect callback.
     active();
     return run(command);
-  } };
+  }
+  return {
+    execute<T>(value: unknown, run: (command: Readonly<HarnessCommand>) => Promise<T>): Promise<T> {
+      if (audit) return Promise.reject(new RuntimeError('configuration', 'command_audit_process_required'));
+      return execute(value, run);
+    },
+    async executeProcess(value: unknown, start: (command: Readonly<HarnessCommand>) => Promise<CommandProcessHandle>) {
+      if (!audit) throw new RuntimeError('configuration', 'command_audit_required');
+      let admitted = false;
+      try { return await execute(value, command => { admitted = true; return audit.capture(command, start); }); }
+      catch (error) {
+        // Only a validated identity can be correlated; invalid input never echoes raw fields.
+        if (!admitted && error instanceof RuntimeError && error.reason !== 'command_decision_consumed') {
+          let command: HarnessCommand | undefined;
+          try { command = commandSnapshot(value); } catch { /* Not an auditable command. */ }
+          if (command && command.invocationId === invocationId && command.cwd === cwd) audit.denied(command);
+        }
+        throw error;
+      }
+    },
+  };
 }
