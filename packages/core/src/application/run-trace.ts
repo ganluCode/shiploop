@@ -18,8 +18,10 @@ function identityKey(ids: TraceObservationIds): string | undefined {
     ? JSON.stringify(['task_attempt', ids.projectId, ids.runId, ids.taskId, ids.attemptId]) : undefined;
   return root;
 }
+const sessionKey = (ids: TraceObservationIds) => ids.projectId && ids.runId && ids.taskId && ids.attemptId && ids.sessionId
+  ? JSON.stringify(['session', ids.projectId, ids.runId, ids.taskId, ids.attemptId, ids.sessionId]) : undefined;
 const matches = (saved: TraceObservationIds, ids: TraceObservationIds) =>
-  ['projectId', 'featureId', 'runId', 'taskId', 'attemptId'].every(key => {
+  ['projectId', 'featureId', 'runId', 'taskId', 'attemptId', 'sessionId'].every(key => {
     const field = key as keyof TraceObservationIds;
     return ids[field] === undefined || saved[field] === ids[field];
   });
@@ -87,7 +89,7 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
   function context(ids: TraceObservationIds): RunTraceContext | undefined {
     if (closed || !options.sink) return undefined;
     sweep();
-    const key = identityKey(ids), entry = key ? active.get(key) ?? ended.get(key) : undefined;
+    const key = ids.sessionId ? sessionKey(ids) : identityKey(ids), entry = key ? active.get(key) ?? ended.get(key) : undefined;
     if (!entry || !matches(entry.ids, ids)) { gap(); return undefined; }
     return entry.context;
   }
@@ -182,6 +184,27 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
             ...(e.closeoutStatus ? { closeoutStatus: e.closeoutStatus } : {}), ...(e.deliveryStatus ? { deliveryStatus: e.deliveryStatus } : {}),
             ...(e.nextAction ? { nextAction: e.nextAction } : {}), ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
             ...(e.durationMs === undefined ? { partial: true } : {}) });
+          return;
+        }
+        if (e.node === 'session.started' || e.node === 'session.finished') {
+          const key = sessionKey(ids);
+          const parentIds = { ...ids, sessionId: undefined };
+          const parentKey = identityKey(parentIds);
+          if (!key || !ids.sessionId || !ids.taskId || !ids.attemptId || !root) { gap(); return; }
+          if (e.node === 'session.started') {
+            const parent = parentKey ? active.get(parentKey) : undefined;
+            if (!parent || !matches(parent.ids, parentIds)) { gap(); return; }
+            start(key, root, ids, at, 'shiploop.session', { ...projectTraceExportFields(ids), status: 'running', request_observation: 'unavailable' }, parent.context);
+            return;
+          }
+          if (ended.has(key) || dedup.has(`ended:${key}`)) return;
+          const entry = active.get(key);
+          if (!entry) { remember(`ended:${key}`, at); gap(); return; }
+          if (!matches(entry.ids, ids) || at < entry.at) { gap(); return; }
+          end(entry, at, { status: e.status, ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
+            ...(e.runtimeStatus === undefined ? {} : { runtimeStatus: e.runtimeStatus }),
+            ...(e.recordingComplete === undefined ? {} : { recordingComplete: e.recordingComplete }),
+            ...(e.stopConfirmed === undefined ? {} : { stopConfirmed: e.stopConfirmed }) });
           return;
         }
         if (!root) { gap(); return; }
