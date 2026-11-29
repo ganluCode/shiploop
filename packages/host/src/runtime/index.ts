@@ -105,7 +105,8 @@ export { createPiGitAgentRuntimeAdapter } from './pi-git-agent-adapter.js';
 export { productionPiGitAgentRuntime, createProductionPiGitAgentDriver } from './production-pi-git-agent.js';
 export type { ProductionGitAgentAuthority, ProductionGitAgentBinding, ProductionGitAgentRecord } from './production-pi-git-agent.js';
 export type { PiGitAgentRuntimeDriver, PiGitAgentRuntimeOptions } from './pi-git-agent-adapter.js';
-export { createPiWorkRuntimeFactory } from './pi-work-runtime.js';
+export { createPiWorkRuntimeFactory, createPiHarnessBridge } from './pi-work-runtime.js';
+export type { PiWorkRuntimeOptions, PiHarnessBridgeOptions } from './pi-work-runtime.js';
 export {
   createPiAuthenticationCatalog,
   createPiEnvironmentAuthenticationSource,
@@ -113,7 +114,6 @@ export {
   PI_AUTHENTICATION_MAX_FILE_BYTES,
   PI_AUTHENTICATION_MAX_KEY_BYTES,
 } from './pi-authentication.js';
-export type { PiWorkRuntimeOptions } from './pi-work-runtime.js';
 export {
   PI_NATIVE_SESSION_FORMAT,
   PI_NATIVE_SESSION_FORMAT_VERSION,
