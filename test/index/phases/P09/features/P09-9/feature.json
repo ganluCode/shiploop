@@ -3,11 +3,8 @@
   "kind": "feature",
   "phase": "P09",
   "feature": "P09-9",
-  "scope": "Task index for F-008 Codex static assembly; Phase assets are separate and real CLI/model smoke remains outside this Task",
+  "scope": "Task index for F-009 Codex fake CLI Phase scenario contract; real resource execution remains not_run",
   "tasks": [
-    {
-      "task_id": "F-008",
-      "index": "test/index/phases/P09/features/P09-9/tasks/F-008.json"
-    }
+    { "task_id": "F-009", "index": "test/index/phases/P09/features/P09-9/tasks/F-009.json" }
   ]
 }
