@@ -163,3 +163,6 @@ export type { PlanningCandidateSubmitToolOptions } from './work-submission-tools
 
 export { createSecureHarnessWorkRuntimeFactory } from './secure-harness.js';
 export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarnessTools } from './secure-harness.js';
+
+export { CLAUDE_CLI_PROFILE, negotiateClaudeCli, mapClaudeCliFailure, createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js';
+export type { ClaudeCliProbe, ClaudeCliProbeInput } from './claude-cli-contract.js';
