@@ -41,6 +41,10 @@ function object(input: unknown, allowArray = false): Record<string, unknown> {
 function context(input: unknown): LogContext {
   const raw = object(input), result: Record<string, unknown> = {};
   for (const key of contextKeys) if (safeIdentifier(raw[key])) result[key] = raw[key];
+  for (const [key, length] of [['traceId', 32], ['otelSpanId', 16]] as const) {
+    const value = raw[key];
+    if (typeof value === 'string' && value.length === length && /^[0-9a-f]+$/.test(value) && !/^0+$/.test(value)) result[key] = value;
+  }
   if (typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs >= 0) result.durationMs = raw.durationMs;
   return Object.freeze(result);
 }
