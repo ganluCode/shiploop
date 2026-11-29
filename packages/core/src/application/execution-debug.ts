@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { types } from 'node:util';
+
+const nativeStackGetter = Object.getOwnPropertyDescriptor(new Error(), 'stack')?.get;
 import type { DebugScope, DebugSink } from '../ports/execution-debug.js';
 
 const contexts = new AsyncLocalStorage<{ sink: DebugSink; scope: DebugScope; spanId?: string }>();
@@ -91,6 +94,22 @@ export function debugError(error: unknown, depth = 0, seen = new Set<unknown>())
     if (unique) { safe.constraint = unique[1] === 'UNIQUE' ? 'unique' : 'not_null'; safe.columns = unique[2]!.split(', '); }
     const check = /^CHECK constraint failed: ([A-Za-z_][A-Za-z0-9_]*)$/.exec(e.message);
     if (check) { safe.constraint = 'check'; safe.columns = [check[1]]; }
+  }
+  // Node may expose stack via its native accessor. Never invoke user getters.
+  let stack = e.stack;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(error, 'stack');
+    if (types.isNativeError(error) && nativeStackGetter && descriptor?.get === nativeStackGetter) {
+      stack = nativeStackGetter.call(error);
+    }
+  } catch { /* Auxiliary diagnostics. */ }
+  // Retain bounded code locations, never exception messages or absolute paths.
+  if (typeof stack === 'string') {
+    const locations = stack.slice(0, 16384).split('\n').slice(1, 9).flatMap(line => {
+      const match = /[/\\]packages[/\\](?:core|host|cli)[/\\](?:src|dist)[/\\][^\n]*[/\\]([A-Za-z0-9_-]+\.[cm]?[jt]s):(\d{1,8}):(\d{1,8})\)?$/.exec(line.trim());
+      return match ? [`${match[1]}:${match[2]}:${match[3]}`] : [];
+    });
+    if (locations.length) safe.source = locations;
   }
   if (e.cause) safe.cause = debugError(e.cause, depth + 1, seen);
   return safe;

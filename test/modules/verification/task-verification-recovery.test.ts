@@ -31,9 +31,10 @@ vi.mock('../../../packages/core/src/application/node-task-verification.js', asyn
   } };
 });
 
-it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusive'])('resume recovers verification (%s)', async scenario => {
+it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusive', 'settled-source-changed'])('resume recovers verification (%s)', async scenario => {
   const settled = scenario.startsWith('settled');
   const inconclusive = scenario === 'settled-inconclusive';
+  const sourceChanged = scenario === 'settled-source-changed';
   fault.enabled = !settled; fault.checks = 0; fault.stopUnknown = false; fault.passiveProbes = 0;
   const marker = join(process.env.TMPDIR ?? '/tmp', `shiploop-check-${randomUUID()}`);
   const fixture = await openBindingFixture({ confirmProjectProfile: true,
@@ -107,7 +108,13 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     const command = { schemaVersion: 5, commandId: randomUUID(), issuedAt: new Date(BINDING_NOW).toISOString(),
       operation: 'execution.resume', scope: { kind: 'project', projectId: fixture.projectId }, expectedRevision: run.revision,
       payload: { runId: fixture.runId, batchId: null, recoveryOnly: true } };
-    if (inconclusive) {
+    if (sourceChanged) {
+      const workspace = db.prepare('SELECT canonical_path FROM managed_workspaces').get() as { canonical_path: string };
+      writeFileSync(join(workspace.canonical_path, 'README.md'), 'authorized repair after failed verifier\n');
+    }
+    if (inconclusive || sourceChanged) {
+      // Observe resume settlement without a background scan racing to claim the next Attempt.
+      await core.workExecution.close();
       const resumed = await core.commandService.submit(createLocalOwnerPrincipal(), {
         ...command, payload: { runId: fixture.runId, batchId: null },
       });
@@ -119,7 +126,9 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
         events.push(...debug.records);
       }
       expect(resumed, JSON.stringify(events.filter(row => row.event.includes('recovery') || row.event.includes('backlog')).slice(-12))).toMatchObject({ status: 'completed' });
-      expect(fault.checks).toBe(2);
+      expect(fault.checks).toBe(sourceChanged ? 1 : 2);
+      expect(db.prepare('SELECT status,error_kind,diagnostic_ref,code_ref FROM attempts').get()).toEqual(historicalAttempt);
+      if (sourceChanged) expect(db.prepare('SELECT * FROM task_attempt_reservations').all()).toEqual(reservations);
       expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases').get()).toEqual({ n: 0 });
       expect(db.prepare("SELECT status FROM tasks WHERE id='t-1'").get()).toEqual({ status: 'pending' });
       expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get()).toEqual(starts);
@@ -143,7 +152,7 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     expect(db.prepare('SELECT id,execution_version FROM attempts').all()).toEqual(attempts);
     if (settled) {
       expect(db.prepare('SELECT status,error_kind,diagnostic_ref,code_ref FROM attempts').get()).toEqual(historicalAttempt);
-      expect(db.prepare('SELECT * FROM task_attempt_reservations').all()).toEqual(reservations);
+      if (sourceChanged) expect(db.prepare('SELECT * FROM task_attempt_reservations').all()).toEqual(reservations);
     }
     expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get()).toEqual(starts);
     expect(db.prepare("SELECT COUNT(*) AS n FROM git_operations WHERE operation_type='task_commit' AND status IN ('succeeded','no_change')").get()).toEqual({ n: 1 });

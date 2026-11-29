@@ -1,3 +1,4 @@
+import { readPreIntentTaskCommitInspection } from './task-commit-inspection.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { runDeadlineUtcMs } from '../../ports/execution-time-limits.js';
 import { createControlledGitCommitService, gitCommitSourceDigest } from '../../application/controlled-git-commit.js';
@@ -110,6 +111,11 @@ export function createSqliteTaskCommitter(deps: {
       original = JSON.parse(body.toString('utf8')) as WorkspaceInspection;
       inspectionRef = { ...ref, kind: 'artifact' };
     } else {
+      if (input.commitRecovery && verificationCodeIdentity(original).codeDigest !== codeDigest) {
+        original = await readPreIntentTaskCommitInspection(session, deps.files,
+          { projectId: identity.projectId, attemptId: identity.attemptId, codeDigest, current: inspection })
+          ?? fail('verification_source_changed');
+      }
       if (verificationCodeIdentity(original).codeDigest !== codeDigest) fail('verification_source_changed');
       const body = Buffer.from(JSON.stringify(original));
       if (body.length > 4 * 1024 * 1024) fail('commit_inspection_oversized');

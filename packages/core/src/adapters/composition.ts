@@ -178,7 +178,7 @@ import { createSqliteAttemptLifecycleStore } from './sqlite/attempt-lifecycle-st
 import { createSqliteTaskCommitter } from './sqlite/task-commit.js';
 import { createTerminalWorkspaceRecovery } from './sqlite/terminal-workspace-recovery.js';
 import { createSqliteTaskClaimStore } from './sqlite/task-claim-store.js';
-import { createSqliteWorkspacePreparationStore } from './sqlite/workspace-preparation.js';
+import { createSqliteWorkspacePreparationStore, recoverUncreatedWorkspacePreparations } from './sqlite/workspace-preparation.js';
 import { createSqliteWorkspaceRetentionStore } from './sqlite/workspace-retention.js';
 import { createSqliteWorkspaceCleanerStore } from './sqlite/workspace-cleaner.js';
 import { createSqliteWorkspaceDiscardStore } from './sqlite/workspace-discard.js';
@@ -1357,6 +1357,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       binding: projectId => stateStore.getRepositoryBinding(projectId),
       publish: (projectId, evidence) => publishWorkspaceEvidence(projectId, randomUUID(), evidence), nowUtcMs });
     const startupRecovery = executionDebug.instrument('startup', createWorkStartupRecovery({
+      recoverUncreatedWorkspaces: () => recoverUncreatedWorkspacePreparations(session, {
+        resources: workResources, workspaceAuthority: workWorkspaceAuthority,
+        inspectorFor: recoveryInspectorForCall, publishEvidence: publishWorkspaceEvidence, nowUtcMs,
+      }),
       async recoverAuxiliaryWriters() {
         const rows = session.database.prepare(`SELECT project_id,run_id,ordinal,process_identity FROM feature_repair_attempts
           WHERE status IN ('reserved','running','uncertain') LIMIT 129`).all() as

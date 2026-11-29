@@ -17,6 +17,7 @@
  */
 import type Database from 'better-sqlite3';
 import { enrichTaskNotification } from './notification-task-summary.js';
+import { suppressAutomaticRetryFailure } from './notification-retry.js';
 import { deriveSessionStartNotification } from './notification-session-start.js';
 import { resolveWorkflowLocale } from '../../ports/locale.js';
 import { randomUUID } from 'node:crypto';
@@ -574,7 +575,7 @@ export function createSqliteNotificationDeliveryStore(options: SqliteNotificatio
         if (isNotificationSubscriptionEventType(row.event_type) || row.event_type === 'work.session.updated') {
           const derived = row.event_type === 'work.session.updated'
             ? deriveSessionStartNotification(db, row) : deriveNotificationSummary(mapScannedEvent(row));
-          if (derived === null) {
+          if (derived === null || suppressAutomaticRetryFailure(db, row.project_id, derived)) {
             continue;
           }
           const existing = db.prepare<[string, string], { summary_json: string }>(

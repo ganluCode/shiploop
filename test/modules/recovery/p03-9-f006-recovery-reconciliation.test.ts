@@ -16,6 +16,8 @@ import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/ad
 import { createRecoveryGitReader } from '../../../packages/core/src/adapters/fs/recovery-git-reader.ts';
 import { createGitCommitDriver } from '../../../packages/core/src/adapters/fs/git-commit-driver.ts';
 import { createWorkspaceInspector } from '../../../packages/core/src/adapters/fs/workspace-inspector.ts';
+import { publishGitCommitInspection } from '../../../packages/core/src/application/git-commit-evidence.ts';
+import { verificationCodeIdentity } from '../../../packages/core/src/ports/verification-aggregate.ts';
 import { createWorkRecoveryReconciler } from '../../../packages/core/src/application/work-recovery-reconciliation.ts';
 import { createWorkResourceStopVerifier } from '../../../packages/core/src/application/work-resource-stop.ts';
 import { createWorkStartupRecovery } from '../../../packages/core/src/application/work-startup-recovery.ts';
@@ -235,6 +237,60 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
         expect(f.query('SELECT status FROM managed_workspaces')).toEqual({ status: recovered ? 'retained' : 'quarantined' });
       } finally { f.close(); }
     });
+  it.each(['stopped', 'unknown', 'active-session', 'stale-task', 'user-pause', 'user-pause-batch', 'user-pause-feature', 'user-pause-unknown', 'restart', 'restart-unknown', 'restart-batch', 'restart-feature', 'restart-released', 'restart-released-unknown', 'restart-released-history', 'restart-released-history-unknown'] as const)(
+    'recovers quarantined code rework with a pending Task only in authorized explicit scope: %s', async mode => {
+      const f = await openBindingFixture();
+      try {
+        const claim = f.claimAndLaunch('t-1'), a = claim.receipt.attempt;
+        seedWorkspace(f, claim.receipt); markRunning(f, claim.receipt);
+        seedStoppedSession(f, claim.receipt, { active: mode === 'active-session' });
+        const resultRef = await publishJson(f, { kind: 'test-verifier-evidence' });
+        if (mode !== 'active-session') f.session.database.prepare('UPDATE sessions SET result_ref=? WHERE attempt_id=?').run(resultRef, a.id);
+        f.session.database.prepare("UPDATE attempts SET status='failed',error_kind='code_failure',execution_stage='verification',ended_at=? WHERE id=?").run(NOW, a.id);
+        f.session.database.prepare("UPDATE tasks SET status='pending',execution_version=execution_version+? WHERE id='t-1'").run(mode === 'stale-task' ? 1 : 0);
+        f.session.database.prepare("UPDATE workspace_leases SET state='quarantined' WHERE owner_id=?").run(a.id);
+        if (mode.startsWith('restart-released')) {
+          const verification = createSqliteVerificationStore(f.session);
+          verification.createVerificationBatch({ batchId: 'restart-code-check', projectId: f.projectId, featureId: f.featureId,
+            runId: f.runId, taskId: a.taskId, attemptId: a.id, executionVersion: a.executionVersion, operation: 'TaskVerification.local',
+            codeDigest: 'ab'.repeat(32), policyDigest: a.inputSnapshot.approval!.checkPolicyDigest, environmentSummary: {},
+            checkSnapshot: [{ checkKey: 'local', scope: 'task', kind: 'command', argv: ['/usr/bin/true'], cwdRef: null,
+              environmentRef: null, timeout: 1000, required: true, requirementRefs: [] }],
+            selection: { schemaVersion: 1, mode: 'candidates', reason: 'local', selectedCheckKeys: ['local'] }, startedAtUtcMs: NOW });
+          f.session.database.prepare('INSERT INTO verification_processes (batch_id,check_key,process_identity) VALUES (?,?,?)')
+            .run('restart-code-check', 'local', JSON.stringify(processIdentity()));
+          if (mode.startsWith('restart-released-history')) {
+            f.session.database.prepare("UPDATE runs SET status='paused',reason='infrastructure_error' WHERE id=?").run(f.runId);
+            const startupStore = createSqliteWorkStartupRecoveryStore(f.session, { nowUtcMs: () => NOW });
+            const oldTarget = startupStore.fenceFailedVerificationTargets!(f.projectId, 'run', f.runId)[0]!;
+            const oldEvidence = { ...oldTarget, schemaVersion: 1 as const, kind: 'work-startup-recovery' as const,
+              stopConfirmed: true, observedAtUtcMs: NOW, workspaceReconciled: false as const,
+              gaps: [...oldTarget.gaps, 'workspace_not_reconciled'] };
+            startupStore.observed(oldEvidence, resultRef);
+          }
+          f.session.database.prepare('DELETE FROM workspace_leases WHERE owner_id=?').run(a.id);
+          f.session.database.prepare("UPDATE managed_workspaces SET status='retained'").run();
+          f.session.database.transaction(() => createSqliteDispatchRecovery(f.session).releaseForRun(f.runId, NOW, 'test_stopped'))();
+        }
+        const reason = mode.startsWith('restart') ? 'restart_recovery' : mode.startsWith('user-pause') ? 'user_pause' : 'infrastructure_error';
+        f.session.database.prepare("UPDATE runs SET status='paused',reason=? WHERE id=?").run(reason, f.runId);
+        if (mode.startsWith('restart')) f.session.database.prepare("UPDATE runs SET status='interrupted' WHERE id=?").run(f.runId);
+        const history = f.query('SELECT * FROM attempts WHERE id=?', a.id);
+        const counters = f.query('SELECT attempts_created,runtime_starts FROM execution_batches');
+        const stack = recoveryStack(f, { stopConfirmed: mode !== 'unknown' && mode !== 'user-pause-unknown' && mode !== 'restart-unknown' && mode !== 'restart-released-unknown' && mode !== 'restart-released-history-unknown', verificationCodeDigests: ['ab'.repeat(32)] });
+        const targetKind = mode === 'user-pause-batch' || mode === 'restart-batch' ? 'batch' : mode === 'user-pause-feature' || mode === 'restart-feature' ? 'feature' : 'run';
+        const targetId = targetKind === 'run' ? f.runId : targetKind === 'feature' ? f.featureId : (f.query('SELECT batch_id FROM runs WHERE id=?', f.runId) as { batch_id: string }).batch_id;
+        const recovered = mode === 'stopped' || mode === 'user-pause' || mode === 'restart' || mode === 'restart-released' || mode === 'restart-released-history';
+        expect(await stack.startup.recoverFailedVerification({ projectId: f.projectId, targetKind, targetId }))
+          .toEqual({ settled: recovered });
+        expect(f.query('SELECT status,reason FROM runs WHERE id=?', f.runId)).toEqual({ status: mode.startsWith('restart') && !recovered ? 'interrupted' : 'paused', reason: mode.startsWith('restart') && recovered ? 'infrastructure_error' : reason });
+        expect(f.query('SELECT * FROM attempts WHERE id=?', a.id)).toEqual(history);
+        expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toEqual(counters);
+        expect(f.query("SELECT status FROM tasks WHERE id='t-1'")).toEqual({ status: 'pending' });
+        expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: recovered || mode.startsWith('restart-released') ? 0 : 3 });
+      } finally { f.close(); }
+    });
+
   it.each([true, false])('explicitly invalidates an interrupted incomplete verifier only after confirmed stop: %s', async stopped => {
     const f = await openBindingFixture();
     try {
@@ -499,7 +555,7 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
       expect(f.query('SELECT * FROM attempts WHERE id=?', claim.receipt.attempt.id)).toEqual(failed);
       expect(f.query("SELECT * FROM tasks WHERE id='t-1'")).toEqual(task);
       expect(f.query("SELECT status FROM tasks WHERE id='t-2'")).toEqual({ status: 'passed' });
-      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: recovered ? 0 : 3 });
+      expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({ n: recovered || mode.startsWith('restart-released') ? 0 : 3 });
       expect(f.query('SELECT status FROM managed_workspaces')).toEqual({ status: recovered ? 'retained' : 'quarantined' });
       expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toEqual(counters);
       if (mode === 'changed') expect(evidence).toEqual(expect.arrayContaining([
@@ -519,6 +575,11 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
           executionVersion: a.executionVersion, runId: f.runId, taskId: a.taskId, notificationId: 'old-unstarted',
           kind: 'preparation_failed', errorKind: 'configuration', evidenceRef }).disposition).toBe('applied');
       const before = f.query('SELECT * FROM managed_workspaces');
+      expect(f.query('SELECT status,reason FROM runs WHERE id=?', f.runId))
+        .toEqual({ status: 'paused', reason: 'preparation_failed' });
+      // Seed the explicit continue decision before claiming the independent Task;
+      // a preparation failure now correctly preserves a paused Run.
+      f.session.database.prepare("UPDATE runs SET status='running',reason=NULL WHERE id=?").run(f.runId);
       const next = f.claimTask('t-2');
       const stack = recoveryStack(f);
       stack.startup.enter();
@@ -743,6 +804,58 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
     expect(f.query("SELECT COUNT(*) AS n FROM workspace_leases WHERE state = 'quarantined'"))
       .toEqual({ n: 3 });
   }, 20_000);
+  it.each(['stopped', 'unknown', 'changed', 'missing-evidence'])('settles only a proven unexecuted Task intent on explicit recovery: %s', async mode => {
+    const f = await openBindingFixture();
+    try {
+      const claim = f.claimAndLaunch('t-1'), a = claim.receipt.attempt;
+      seedWorkspace(f, claim.receipt); markRunning(f, claim.receipt); seedStoppedSession(f, claim.receipt);
+      f.session.database.prepare("UPDATE attempts SET status='verifying',execution_stage='verification' WHERE id=?").run(a.id);
+      f.session.database.prepare("UPDATE runs SET status='paused',reason='workspace_inspection_git_failed' WHERE id=?").run(f.runId);
+      const root = f.workspace.canonicalPath;
+      writeFileSync(join(root, 'src/a.ts'), 'export const repaired = true;\n');
+      const b = f.workspace.binding;
+      const baseline = { repositoryBindingId:b.id, repositoryBindingRevision:b.revision, repoIdentity:b.repoIdentity,
+        canonicalPath:root, gitCommonDir:b.gitCommonDir, branch:git(['branch','--show-current'],root).trim(), baseCommit:git(['rev-parse','HEAD'],root).trim() };
+      const original = await createWorkspaceInspector({authorizedRoots:[f.box.root],confirmProcessIdentity:confirm}).inspect(baseline);
+      const codeDigest = verificationCodeIdentity(original).codeDigest;
+      const operationId = randomUUID();
+      const ref = await publishGitCommitInspection(f.publisher, f.projectId, operationId, original);
+      const verification = createSqliteVerificationStore(f.session);
+      verification.createVerificationBatch({ batchId:'pending-intent-check', projectId:f.projectId,featureId:f.featureId,
+        runId:f.runId,taskId:a.taskId,attemptId:a.id,executionVersion:a.executionVersion,operation:'TaskVerification.local',
+        codeDigest,policyDigest:a.inputSnapshot.approval!.checkPolicyDigest,environmentSummary:{},checkSnapshot:[{checkKey:'optional',scope:'task',kind:'command',argv:['/usr/bin/true'],cwdRef:null,environmentRef:null,timeout:1000,required:false,requirementRefs:[]}],
+        selection:{schemaVersion:1,mode:'candidates',reason:'test',selectedCheckKeys:[]},startedAtUtcMs:NOW });
+      f.session.database.prepare("UPDATE verification_batches SET status='passed',ended_at=started_at WHERE id='pending-intent-check'").run();
+      git(['add','src/a.ts'],root);
+      const operations = createSqliteGitOperationStore(f.session,{nowUtcMs:()=>NOW});
+      operations.registerGitOperation({operationId,projectId:f.projectId,featureId:f.featureId,runId:f.runId,attemptId:a.id,
+        executionVersion:a.executionVersion,operationType:'task_commit',repositoryBindingId:b.id,repoIdentity:b.repoIdentity,
+        worktreePath:root,expectedHead:baseline.baseCommit,candidateTree:git(['write-tree'],root).trim(),codeDigest,
+        verificationRefs:[{kind:'verification_batch',id:'pending-intent-check',digest:codeDigest},...(mode==='missing-evidence'?[]:[ref])],
+        approvalRefs:[],message:'verified task',gitIdentity:{name:'User',email:'user@example.test',confirmed:true},
+        deliveryPolicyDigest:'b'.repeat(64),runtimeSource:null,ownerId:a.owner,hostInstanceId:a.hostInstanceId,
+        expectedFeatureRevision:(f.query('SELECT revision FROM features WHERE id=?',f.featureId) as {revision:number}).revision});
+      if(mode==='changed')writeFileSync(join(root,'src/a.ts'),'changed after verified source\n');
+      const stack=recoveryStack(f,{stopConfirmed:mode!=='unknown'});
+      await stack.startup.recover();
+      expect(operations.getGitOperation(f.projectId,operationId).status).toBe('pending');
+      const sources=createSqliteWorkStartupRecoveryStore(f.session).loadRunReceiptBacklogSources!(f.projectId,'run',f.runId);
+      const counters=f.query('SELECT attempts_created,runtime_starts FROM execution_batches');
+      const outcome=await stack.reconciler.resolve(sources[0]!);
+      expect(outcome.status,JSON.stringify(outcome)).toBe(mode==='stopped'?'reconciled':'quarantined');
+      const operation=operations.getGitOperation(f.projectId,operationId);
+      expect(operation.status).toBe(mode==='stopped'?'failed':'pending');
+      if(mode==='stopped'){
+        expect(operation.reasonCode).toBe('commit_not_observed');
+        expect((await recoveryEvidence(f,a.id)).verificationRequiresRecheck).toBe(true);
+        expect(f.query("SELECT status FROM tasks WHERE id='t-1'")).toEqual({status:'pending'});
+        expect(f.query('SELECT COUNT(*) AS n FROM workspace_leases')).toEqual({n:0});
+      }
+      expect(git(['rev-parse','HEAD'],root).trim()).toBe(baseline.baseCommit);
+      expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toEqual(counters);
+    } finally {f.close();}
+  }, 60000);
+
   it.each(['executed', 'not_executed'] as const)('[case:missing-original-git-evidence-%s] diagnoses pending Git intents without original verification artifacts and retains isolation', async execution => {
     const f = await openBindingFixture();
     const root = f.workspace.canonicalPath;

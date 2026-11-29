@@ -75,7 +75,13 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       branch: String(workspace!.branch), baseCommit: String(workspace!.base_commit) };
     const inspector = await deps.inspectorFor(projectId);
     const before = verificationCodeIdentity(await inspector.inspect(baseline), { executionDigest: batch.policyDigest });
-    if (before.codeDigest !== batch.codeDigest) fail('verification_source_changed');
+    if (before.codeDigest !== batch.codeDigest) {
+      // A settled non-code failure cannot reuse checks for changed source.
+      // Ordinary explicit resume must still reach independent stopped-writer
+      // reconciliation, retain old evidence and leave the Task pending.
+      if (settled) return false;
+      fail('verification_source_changed');
+    }
     if ((await inspectInputPrerequisites(baseline.canonicalPath,
       snapshot.checkPolicy.copy?.inputPrerequisitesByTask?.[attempt.taskId] ?? [])).length) fail('verification_input_unavailable');
     let admitted = false;

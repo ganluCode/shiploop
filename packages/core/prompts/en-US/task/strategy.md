@@ -4,5 +4,7 @@
 ## Applicable check policy
 - digest: sha256:{{digest}}
 - copy: {{copy}}
+- frozen local checks and exact targets:
+{{checks}}
 
-Run only local checks for this Task: select non-project checks whose requirementRefs contain this Task ID (or are empty), excluding module checks in featureChecks and featureChecksByFeature. Test paths in argv are the confirmed acceptance entry points; create real tests at those paths. Do not bypass checks with empty/skipped tests or by editing check configuration. Core runs Feature checks after all Tasks pass.
+Run only local checks for this Task. The paths and commands above are the frozen acceptance entry points: before coding, verify every target file exists; if one is missing, create a real test for this Task under TDD or repair the Task's test wiring before implementing the feature. Do not use empty tests, skipped tests, temporary files, or change check configuration to bypass acceptance. Core runs Feature checks after all Tasks pass.

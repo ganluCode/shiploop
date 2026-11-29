@@ -25,6 +25,131 @@ import { createSqliteAttemptLifecycleStore } from './attempt-lifecycle-store.js'
 import { createSqlitePlanAccess } from './plan-store.js';
 import { listIntegrationPlansByPhaseInTransaction } from './integration-plan-store.js';
 import type { SqliteStorageSession } from './session.js';
+import type { PreparationWorkspaceAuthority } from '../../ports/workspace-preparation.js';
+import type { WorkspaceInspector } from '../../ports/workspace-inspector.js';
+import { readUncreatedWorkspaceProof } from './uncreated-workspace.js';
+import { createSqliteDispatchRecovery } from './dispatch-recovery.js';
+
+/** Called only with exclusive Host startup ownership, before fencing old Attempts. */
+export async function recoverUncreatedWorkspacePreparations(session: SqliteStorageSession, options: {
+  readonly resources: WorkResourceAccess;
+  readonly workspaceAuthority: PreparationWorkspaceAuthority;
+  readonly inspectorFor: (projectId: string) => Promise<WorkspaceInspector>;
+  readonly publishEvidence: (projectId: string, operationId: string, evidence: Readonly<Record<string, unknown>>) => Promise<string>;
+  readonly nowUtcMs?: () => number;
+}): Promise<void> {
+  const db = session.database, now = options.nowUtcMs ?? Date.now;
+  const access = createSqliteWorkspaceAccess(session, { ...options, allowUncreatedPreparationFailure: true });
+  const attempts = createSqliteAttemptAccess(session), state = createSqliteStateAccess(session);
+  const lifecycle = createSqliteAttemptLifecycleStore(session, options);
+  const atomic = createSqliteAtomicCommandStore(session);
+  const rows = db.prepare(`SELECT id,project_id FROM workspace_operations
+    WHERE kind='prepare' AND status='pending' ORDER BY id LIMIT 129`).all() as { id: string; project_id: string }[];
+  if (rows.length > 128) throw new Error('workspace_preparation_recovery_limit');
+  for (const row of rows) {
+    const read = () => {
+      const op = access.readOperation(row.project_id, row.id);
+      if (!op || op.status !== 'pending') return null;
+      const attempt = attempts.getAttempt(row.project_id, op.identity.attemptId);
+      const ws = access.readWorkspace(row.project_id, op.featureId);
+      const task = db.prepare('SELECT status,execution_version FROM tasks WHERE project_id=? AND id=?')
+        .get(row.project_id, attempt.taskId) as { status: string; execution_version: number };
+      const resources = options.resources.read(op.identity);
+      const binding = state.getRepositoryBinding(row.project_id);
+      const baseline = validateWorkspaceBaseline(op.inputSnapshot.baseline);
+      if (!ws || ws.status !== 'preparing' || ws.id !== op.workspaceId || ws.attemptId !== attempt.id
+        || ws.preparationOperationId !== op.id || ws.headCommit !== null || ws.codeDigest !== null
+        || attempt.status !== 'preparing' || attempt.executionStage !== 'preflight'
+        || attempt.invocationId !== null || attempt.sessionId !== null || attempt.startedAtUtcMs !== null
+        || task.status !== 'running' || task.execution_version !== attempt.executionVersion
+        || resources.leases.length !== 3 || resources.leases.some(lease => lease.processIdentity !== null)
+        || baseline.repositoryBindingId !== binding.id || baseline.repositoryBindingRevision !== binding.bindingRevision
+        || baseline.repoIdentity !== binding.repoIdentity || baseline.gitCommonDir !== binding.gitCommonDir
+        || db.prepare('SELECT 1 FROM sessions WHERE attempt_id=? LIMIT 1').get(attempt.id)
+        || db.prepare('SELECT 1 FROM runtime_start_reservations WHERE project_id=? AND run_id=? LIMIT 1').get(row.project_id, attempt.runId)
+        || db.prepare('SELECT 1 FROM git_operations WHERE project_id=? AND run_id=? LIMIT 1').get(row.project_id, attempt.runId)
+        || db.prepare("SELECT 1 FROM workspace_operations WHERE workspace_id=? AND id<>? LIMIT 1").get(ws.id, op.id)
+        || db.prepare(`SELECT 1 FROM command_receipts WHERE project_id=?
+          AND principal_id IN ('core-workspace-directory','core-workspace-process','core-workspace-stop','core-workspace-integration-intent','core-workspace-head')
+          AND json_extract(result_json,'$.workspaceId')=? LIMIT 1`).get(row.project_id, ws.id)) return null;
+      return { op, attempt, ws, binding, resources };
+    };
+    const before = transactSqliteConsistentRead(session, 'Workspace.prepare.recovery.read', read);
+    if (!before) continue;
+    const inspector = await options.inspectorFor(row.project_id);
+    if (!inspector.assertUncreated) continue;
+    try {
+      const token = await options.workspaceAuthority.verifyPreparation(before.binding, before.op.featureId);
+      if (token.canonicalPath !== before.ws.canonicalPath) continue;
+      await inspector.assertUncreated(before.op.inputSnapshot.baseline);
+    } catch { continue; }
+    const fingerprint = stableStringify(before), timestamp = now();
+    const evidenceRef = await options.publishEvidence(row.project_id, randomUUID(), {
+      schemaVersion: 1, kind: 'workspace-preparation-never-started', operationId: row.id,
+      identity: before.op.identity, workspaceId: before.ws.id, runtimeStarted: false,
+      gitWriterStarted: false, directoryAbsent: true, fingerprint: createHash('sha256').update(fingerprint).digest('hex'),
+    });
+    await inspector.assertUncreated(before.op.inputSnapshot.baseline);
+    atomic.transact('Workspace.prepare.recoverUncreated', tx => {
+      if (stableStringify(read()) !== fingerprint) throw new StorageError('conflict', 'Workspace.prepare.recovery', 'preparation_changed');
+      tx.getArtifactInputRef(row.project_id, evidenceRef);
+      const receipt = createCompletedReceipt({ principalId: 'core-workspace-recovery', commandId: row.id,
+        operation: 'execution.start', scope: { kind: 'project', projectId: row.project_id },
+        requestDigest: createHash('sha256').update(fingerprint).digest('hex'), issuedAt: new Date(timestamp).toISOString(),
+        completedAt: new Date(timestamp).toISOString(), resultRef: createResultRef(randomBytes(32)),
+        result: { workspaceOperationId: row.id, workspaceId: before.ws.id, prepared: false,
+          reason: 'preparation_never_started', evidenceRef } });
+      access.finishInTransaction({ operationId: row.id, identity: before.op.identity,
+        expectedRevision: before.op.revision, expectedWorkspaceRevision: before.ws.revision,
+        status: 'failed', workspaceStatus: 'retained', headCommit: null, codeDigest: null,
+        result: { startedAtUtcMs: timestamp, endedAtUtcMs: timestamp, durationMs: 0,
+          exitCode: null, signal: null, evidenceRefs: [evidenceRef], errorRef: evidenceRef }, receipt });
+      const applied = lifecycle.applyPreparationFailureInTransaction(tx, { ...before.op.identity,
+        runId: before.attempt.runId, taskId: before.attempt.taskId, notificationId: `uncreated-recovery-${row.id}`,
+        kind: 'preparation_failed', errorKind: 'workspace', evidenceRef }, 'unstarted');
+      if (applied.disposition !== 'applied' || !applied.stopConfirmed) throw new StorageError('conflict', 'Workspace.prepare.recovery', 'preparation_settlement_rejected');
+    });
+  }
+  // The dispatch/slot group has its own owner fence; stopped preparation alone does not release it.
+  const retained = db.prepare(`SELECT project_id,feature_id,id FROM managed_workspaces
+    WHERE status IN ('retained','quarantined') AND head_commit IS NULL AND code_digest IS NULL
+      AND EXISTS (SELECT 1 FROM run_dispatch_claims c WHERE c.project_id=managed_workspaces.project_id
+        AND c.run_id=managed_workspaces.run_id AND c.state IN ('held','quarantined')) ORDER BY id LIMIT 129`)
+    .all() as { project_id: string; feature_id: string; id: string }[];
+  if (retained.length > 128) throw new Error('uncreated_dispatch_recovery_limit');
+  for (const row of retained) {
+    const proof = readUncreatedWorkspaceProof(session, row.project_id, row.id, { allowQuarantined: true });
+    const workspace = access.readWorkspace(row.project_id, row.feature_id);
+    if (!proof || !workspace) continue;
+    const binding = state.getRepositoryBinding(row.project_id);
+    if (binding.id !== workspace.repositoryBindingId || binding.bindingRevision !== workspace.repositoryBindingRevision) continue;
+    const op = access.readOperation(row.project_id, workspace.preparationOperationId);
+    const inspector = await options.inspectorFor(row.project_id);
+    if (!op || !inspector.assertUncreated) continue;
+    try { await inspector.assertUncreated(op.inputSnapshot.baseline); } catch { continue; }
+    atomic.transact('Workspace.prepare.recoverDispatch', tx => {
+      if (readUncreatedWorkspaceProof(session, row.project_id, row.id, { allowQuarantined: true }) !== proof)
+        throw new StorageError('conflict', 'Workspace.prepare.recovery', 'uncreated_proof_changed');
+      const attempt = attempts.getAttempt(row.project_id, workspace.attemptId);
+      createSqliteDispatchRecovery(session, options).releaseForAttempt({ id: attempt.id,
+        project_id: row.project_id, feature_id: row.feature_id, run_id: attempt.runId,
+        owner_id: attempt.owner, host_instance_id: attempt.hostInstanceId, execution_version: attempt.executionVersion }, now());
+      if (workspace.status === 'quarantined') {
+        const changed = db.prepare(`UPDATE managed_workspaces SET status='retained',revision=revision+1,updated_at=?
+          WHERE project_id=? AND id=? AND revision=? AND status='quarantined'`).run(now(), row.project_id, row.id, workspace.revision);
+        if (changed.changes !== 1) throw new StorageError('conflict', 'Workspace.prepare.recovery', 'workspace_changed');
+      }
+      const timestamp = now(), sequence = (db.prepare('SELECT COALESCE(MAX(sequence),0)+1 AS n FROM state_events').get() as { n: number }).n;
+      db.prepare(`INSERT INTO state_events(id,created_at,revision,updated_at,project_id,sequence,event_type,
+        aggregate_type,aggregate_id,aggregate_revision,payload,occurred_at,run_id,attempt_id,execution_stage)
+        VALUES(?,?,1,?,?,?,'work.recovery.updated','run',?,?,?,?,?,?,'preflight')`)
+        .run(randomUUID(), timestamp, timestamp, row.project_id, sequence, attempt.runId,
+          tx.getExecutionRun(row.project_id, attempt.runId).revision,
+          JSON.stringify({ schemaVersion: 1, phase: 'uncreated_preparation_settled', attemptId: attempt.id,
+            workspaceId: row.id, evidenceRef: attempt.diagnosticRef }), timestamp, attempt.runId, attempt.id);
+    });
+  }
+}
 
 export function createSqliteWorkspacePreparationStore(session: SqliteStorageSession, options: {
   readonly resources: WorkResourceAccess;

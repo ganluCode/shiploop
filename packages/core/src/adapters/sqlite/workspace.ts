@@ -73,6 +73,8 @@ export function createSqliteWorkspaceAccess(session: SqliteStorageSession, optio
   readonly allowCleanupFinalization?: boolean;
   /** Trusted discard store only; it separately re-verifies the preview binding, occupancy and stop gates. */
   readonly allowDiscardFinalization?: boolean;
+  /** Startup recovery only, after proving that a pending preparation never wrote its workspace. */
+  readonly allowUncreatedPreparationFailure?: boolean;
 }): WorkspaceOperationAccess {
   const db = session.database;
   const receipts = createSqliteCommandReceiptAccess(session);
@@ -195,7 +197,10 @@ export function createSqliteWorkspaceAccess(session: SqliteStorageSession, optio
       if (!isDeepStrictEqual(json(currentRow.finish_snapshot, 'finish_snapshot'), finishSnapshot)) fail('conflict', 'terminal workspace result differs');
       return commitResult(input, ws, op, terminalReceipt, true);
     }
-    if (input.status !== 'blocked' && !trustedFinalization(op.kind)) ensureIdentity(input.identity);
+    const uncreatedFailure = options.allowUncreatedPreparationFailure === true && op.kind === 'prepare'
+      && input.status === 'failed' && input.workspaceStatus === 'retained'
+      && ws.headCommit === null && ws.codeDigest === null && input.headCommit === null && input.codeDigest === null;
+    if (input.status !== 'blocked' && !trustedFinalization(op.kind) && !uncreatedFailure) ensureIdentity(input.identity);
     else options.resources.read(input.identity);
     if (input.status === 'succeeded' && ((op.kind === 'prepare' && input.workspaceStatus !== 'ready') || (op.kind === 'retain' && input.workspaceStatus !== 'retained') || (op.kind === 'cleanup' && input.workspaceStatus !== 'cleaned') || (op.kind === 'discard' && input.workspaceStatus !== 'cleaned'))) fail('conflict', 'workspace status does not match operation kind');
     if (op.revision !== input.expectedRevision || ws.revision !== input.expectedWorkspaceRevision) fail('conflict', 'workspace revision conflict', { expectedRevision: input.expectedRevision, actualRevision: op.revision });

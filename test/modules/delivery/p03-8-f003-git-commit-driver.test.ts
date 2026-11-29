@@ -1,9 +1,11 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGitCommitDriver } from '../../../packages/core/src/adapters/fs/git-commit-driver.ts';
 import type { CommandProcessPort, CommandProcessRequest, CommandProcessResult } from '../../../packages/core/src/ports/command-process.ts';
+import { git } from '../../helpers/git-repo.ts';
+import type { WorkspaceContentEntry } from '../../../packages/core/src/ports/workspace-inspector.ts';
 import { createTempSandbox } from '../../helpers/temp-sandbox.ts';
 
 const cleanup: (() => void)[] = [];
@@ -115,6 +117,27 @@ describe('F-003 controlled Git process boundary', () => {
     const malformed = fixture({ output: 'not-an-oid\n' });
     await expect(malformed.driver.open(malformed.baseline, () => {}).facts()).rejects.toMatchObject({ reason: 'invalid_git_output' });
   });
+
+  it('verifies a repository above 32 MiB twice while still rejecting changed evidence', async () => {
+    const f = fixture();
+    const root = f.baseline.canonicalPath;
+    git(['init', '-q'], root);
+    const entries: WorkspaceContentEntry[] = Array.from({ length: 40 }, (_, i) => {
+      const body = Buffer.alloc(900 * 1024, i);
+      const path = `source-${i}.bin`;
+      writeFileSync(join(root, path), body);
+      return { path, state: 'present', sizeBytes: body.length,
+        digest: createHash('sha256').update(body).digest('hex'), mode: 0o644,
+        indexObject: null, indexMode: null, protection: 'tracked' };
+    });
+    git(['add', '--all'], root);
+    const session = createGitCommitDriver({ confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) })
+      .open(f.baseline, () => {});
+    await expect(session.verifyIndex(entries)).resolves.toBeUndefined();
+    await expect(session.verifyIndex(entries)).resolves.toBeUndefined();
+    await expect(session.verifyIndex([{ ...entries[0]!, digest: '0'.repeat(64) }]))
+      .rejects.toMatchObject({ reason: 'index_source_mismatch' });
+  }, 60_000);
 
   it('batches exact path argv within the existing supervised-process limit', async () => {
     const f = fixture();

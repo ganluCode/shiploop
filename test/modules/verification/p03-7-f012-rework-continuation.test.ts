@@ -124,8 +124,12 @@ const leaseStates = (f: Fixture) =>
     .map(row => row.state);
 
 /** F-011 返工快照（schemaVersion 2），基于既有准备制品组的稳定摘要。 */
-const reworkSnapshot = (base: PreparedExecutionInputGroup, rework: Record<string, unknown>): PreparedExecutionInputGroup =>
-  ({ ...base, schemaVersion: 2, rework }) as unknown as PreparedExecutionInputGroup;
+const reworkSnapshot = (base: PreparedExecutionInputGroup, rework: Record<string, unknown>): PreparedExecutionInputGroup => {
+  const evidence = rework.failureEvidenceRefs as PreparedExecutionInputGroup['requiredInputs'];
+  return { ...base, schemaVersion: 2, rework, requiredInputs: [...base.requiredInputs,
+    ...evidence],
+  } as unknown as PreparedExecutionInputGroup;
+};
 
 const makeRework = (f: Fixture, attemptId: string, previousAttemptId: string): Record<string, unknown> => ({
   attemptId,
@@ -242,7 +246,7 @@ describe('F-012 submitVerification 结果分支', () => {
       "SELECT COUNT(*) AS n FROM attempts WHERE task_id = 't-1'").get() as { n: number }).n).toBe(2);
   });
 
-  it('code_failure 但停止证据未知：占用保持隔离，DAG resource_busy 拒绝重跑；补交有效停止证据后释放可重跑', async () => {
+  it('code_failure 但停止证据未知：占用保持隔离，Run 明确故障暂停并拒绝重跑', async () => {
     const f = await openClaimFixture();
     /* 不提供停止证据：apply(runtime_completed) 将占用保持隔离。 */
     const first = await advanceToVerifying(f, 0, false);
@@ -257,17 +261,17 @@ describe('F-012 submitVerification 结果分支', () => {
 
     expect(receipt).toMatchObject({ disposition: 'applied', status: 'failed', stopConfirmed: false });
     expect(readTask(f, 't-1')).toMatchObject({ status: 'pending' });
-    expect(readRun(f, first.attempt.runId)).toEqual({ status: 'running', reason: null });
+    expect(readRun(f, first.attempt.runId)).toEqual({ status: 'paused', reason: 'infrastructure_error' });
     /* 占用保持隔离：不得释放、不得重跑。 */
     expect(leaseStates(f)).toEqual(['quarantined', 'quarantined', 'quarantined']);
     const blocked = f.evaluate();
-    expect(blocked.reason).toBe('resource_busy');
+    expect(blocked.reason).toBe('run_control_blocked');
     expect(blocked.readyTaskIds).toEqual([]);
     expectClaimRejected(() => f.store().claimTask({
       ...f.input(0), claimKey: 'claim-rw-2', attemptId: 'attempt-rw-2',
       expectedRevision: readTask(f, 't-1')['revision'] as number, executionVersion: 1,
       inputSnapshot: reworkSnapshot(snapshot, makeRework(f, 'attempt-rw-2', first.attempt.id)),
-    }), 'resource_busy');
+    }), 'run_control_blocked');
   });
 
   it('AC3：apply 时停止未知而隔离，提交时携带基于当前隔离现场的受信停止证据 → 释放占用并放行返工认领', async () => {

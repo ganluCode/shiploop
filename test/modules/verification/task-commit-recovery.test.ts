@@ -10,7 +10,7 @@ import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
 import { createLocalOwnerPrincipal } from '../../../packages/core/src/ports/authorization.ts';
 
-const fault = vi.hoisted(() => ({ commit: true, renew: undefined as (() => void) | undefined }));
+const fault = vi.hoisted(() => ({ commit: true, index: false, renew: undefined as (() => void) | undefined }));
 vi.mock('../../../packages/core/src/application/work-resource-stop.ts', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../packages/core/src/application/work-resource-stop.ts')>();
   return { ...actual, createWorkResourceStopVerifier(...args: Parameters<typeof actual.createWorkResourceStopVerifier>) {
@@ -38,11 +38,29 @@ vi.mock('../../../packages/core/src/adapters/sqlite/task-commit.js', async impor
   } };
 });
 
-it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejected-commit', 'heartbeat-renewal'])('explicit resume completes a stopped Task commit without another coding Attempt or Runtime (%s)', async scenario => {
+vi.mock('../../../packages/core/src/adapters/fs/git-commit-driver.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../packages/core/src/adapters/fs/git-commit-driver.ts')>();
+  return { ...actual, createGitCommitDriver(...args: Parameters<typeof actual.createGitCommitDriver>) {
+    const driver = actual.createGitCommitDriver(...args);
+    return { ...driver, open(...input: Parameters<typeof driver.open>) {
+      const session = driver.open(...input);
+      return { ...session, async verifyIndex(...entries: Parameters<typeof session.verifyIndex>) {
+        if (fault.index) {
+          const { GitCommitProcessError } = await import('../../../packages/core/src/ports/controlled-git-commit.ts');
+          throw new GitCommitProcessError('output_limit', true);
+        }
+        return session.verifyIndex(...entries);
+      } };
+    } };
+  } };
+});
+
+it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejected-commit', 'heartbeat-renewal', 'staged-before-intent'])('explicit resume completes a stopped Task commit without another coding Attempt or Runtime (%s)', async scenario => {
   const restart = scenario === 'restart';
   const lostReceipt = scenario === 'lost-commit-receipt';
   const rejectedCommit = scenario === 'rejected-commit';
-  fault.commit = !lostReceipt && !rejectedCommit;
+  fault.index = scenario === 'staged-before-intent';
+  fault.commit = !lostReceipt && !rejectedCommit && !fault.index;
   const fixture = await openBindingFixture({ confirmProjectProfile: true,
     verificationPolicy: { checkDefinitions: [{ checkKey: 'local', scope: 'task', kind: 'command',
       argv: [process.execPath, '-e', "console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['local']}))"],
@@ -70,6 +88,7 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
       toolCommands: { probe: { argv: ['/usr/bin/true'], timeoutMs: 5000 } },
       script: { schemaVersion: 1 as const, steps: [
         { op: 'write_file', path: 'README.md', content: 'verified work\n' },
+        ...(scenario === 'staged-before-intent' ? [{ op: 'write_file' as const, path: 'new-source.ts', content: 'export const verified = true;\n' }] : []),
         { op: 'tool_command', name: 'probe' }, { op: 'message', role: 'assistant', text: 'done' },
       ] } }),
   };
@@ -83,7 +102,7 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
     await core.workExecution.scan();
     await expect.poll(() => db.prepare('SELECT status,reason FROM runs WHERE id=?').get(fixture.runId),
       { timeout: 60000 }).toMatchObject({ status: 'paused', reason: lostReceipt ? 'task_verification_failed'
-        : rejectedCommit ? 'task_commit_failed' : 'task_commit_git_failed' });
+        : rejectedCommit ? 'task_commit_failed' : fault.index ? 'task_commit_output_limit' : 'task_commit_git_failed' });
     if (lostReceipt) db.exec('DROP TRIGGER injected_task_commit_failure');
     const recordedGit = db.prepare('SELECT id,status FROM git_operations').all();
     expect(recordedGit).toEqual(lostReceipt ? [{ id: expect.any(String), status: 'pending' }]
@@ -98,7 +117,7 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
       await core.workExecution.recover();
       await core.executionDebug.configure({ enabled: true, projectId: fixture.projectId });
     }
-    fault.commit = false;
+    fault.commit = false; fault.index = false;
     const run = db.prepare('SELECT revision FROM runs WHERE id=?').get(fixture.runId) as { revision: number };
     const stale = await core.executionResume.prepareExecutionResume(fixture.projectId,
       { runId: fixture.runId, batchId: null }, run.revision + 1);
@@ -113,6 +132,26 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
       expect(db.prepare('SELECT id,status FROM git_operations').all()).toEqual(recordedGit);
       expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get()).toEqual(starts);
     } finally { writeFileSync(readme, saved); }
+    if (scenario === 'staged-before-intent') {
+      const evidence = db.prepare("SELECT id,storage_locator,content_hash FROM artifacts WHERE kind='task_commit_inspection'")
+        .get() as { id: string; storage_locator: string; content_hash: string };
+      expect(evidence).toBeDefined();
+      for (const mismatch of ['wrong-attempt', 'corrupt-hash']) {
+        if (mismatch === 'wrong-attempt') db.prepare('UPDATE artifacts SET storage_locator=? WHERE id=?')
+          .run('attempts/another-attempt/commits/unrelated.json', evidence.id);
+        else db.prepare('UPDATE artifacts SET content_hash=? WHERE id=?').run('0'.repeat(64), evidence.id);
+        try {
+          expect(await core.executionResume.prepareExecutionResume(fixture.projectId,
+            { runId: fixture.runId, batchId: null, recoveryOnly: true }, run.revision))
+            .toMatchObject({ kind: 'not_resumable' });
+          expect(db.prepare('SELECT id,status FROM git_operations').all()).toEqual(recordedGit);
+          expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get()).toEqual(starts);
+        } finally {
+          db.prepare('UPDATE artifacts SET storage_locator=?,content_hash=? WHERE id=?')
+            .run(evidence.storage_locator, evidence.content_hash, evidence.id);
+        }
+      }
+    }
     const command = { schemaVersion: 5, commandId: randomUUID(), issuedAt: new Date(BINDING_NOW).toISOString(),
       operation: 'execution.resume', scope: { kind: 'project', projectId: fixture.projectId }, expectedRevision: run.revision,
       payload: { runId: fixture.runId, batchId: null, recoveryOnly: true } };
@@ -156,5 +195,5 @@ it.each(['online', 'restart', 'push-after-commit', 'lost-commit-receipt', 'rejec
     if (rejectedCommit) expect(db.prepare('SELECT id,status FROM git_operations ORDER BY rowid').all())
       .toEqual([...recordedGit, { id: expect.any(String), status: 'succeeded' }]);
     expect(await core.commandService.submit(createLocalOwnerPrincipal(), command)).toMatchObject({ replayed: true });
-  } finally { fault.renew = undefined; await core.workExecution.close(); await core.close(); fixture.close(); }
+  } finally { fault.index = false; fault.renew = undefined; await core.workExecution.close(); await core.close(); fixture.close(); }
 }, 90000);

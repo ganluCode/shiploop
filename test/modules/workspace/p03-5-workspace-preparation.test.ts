@@ -14,7 +14,7 @@ import { createSqliteQueryStore } from '../../../packages/core/src/adapters/sqli
 import { createSqliteArtifactStore } from '../../../packages/core/src/adapters/sqlite/artifact-store.ts';
 import { createSqliteTaskClaimStore } from '../../../packages/core/src/adapters/sqlite/task-claim-store.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
-import { createSqliteWorkspacePreparationStore } from '../../../packages/core/src/adapters/sqlite/workspace-preparation.ts';
+import { createSqliteWorkspacePreparationStore, recoverUncreatedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/workspace-preparation.ts';
 import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters/sqlite/workspace.ts';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
 import { createSqliteExecutionAccess } from '../../../packages/core/src/adapters/sqlite/execution-store.ts';
@@ -25,7 +25,7 @@ import { createSqliteAttemptAccess } from '../../../packages/core/src/adapters/s
 import { createSqliteTaskDagStore } from '../../../packages/core/src/adapters/sqlite/task-dag-store.ts';
 import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../../../packages/core/src/ports/execution-input-prepare.ts';
 import { enqueueAuthorizedRunInTransaction } from '../../../packages/core/src/application/execution-dispatch.ts';
-import { createCompletedReceipt } from '../../../packages/core/src/ports/commands.ts';
+import { createCompletedReceipt, PublicError } from '../../../packages/core/src/ports/commands.ts';
 import { createResultRef } from '../../../packages/core/src/ports/command-receipts.ts';
 import { validateWorkspaceBaseline } from '../../../packages/core/src/ports/workspace.ts';
 import type { WorkspacePreparationStore } from '../../../packages/core/src/ports/workspace-preparation.ts';
@@ -635,6 +635,100 @@ it.each(['branch', 'directory', 'base_commit'] as const)('retains pre-creation %
     else expect(existsSync(f.token.canonicalPath)).toBe(false);
   } finally { f.box.close(); }
 }, 60_000);
+
+it.each(['git_metadata_queue_timeout', 'git_native_lock', 'git_operation_in_progress'])(
+  'settles an untouched workspace when Git admission fails: %s', async reason => {
+    const f = await fixture();
+    try {
+      const service = createWorkspacePreparationService({ ...f.options,
+        gitLock: { ...f.gitLock, async acquire() {
+          throw new PublicError('resource_busy', 'GitMetadataQueue.acquire', undefined, { details: { reason } });
+        } },
+        preparer: { async prepare() { throw new Error('must_not_start_git'); } },
+      });
+      const result = await service.prepare(f.input);
+      expect(result.operation.status).toBe('failed');
+      expect(result.workspace.status).toBe('retained');
+      expect(existsSync(f.token.canonicalPath)).toBe(false);
+      expect(f.box.session.database.prepare('SELECT status FROM runs').get()).toEqual({ status: 'paused' });
+      expect(f.box.session.database.prepare('SELECT status FROM attempts').get()).toEqual({ status: 'failed' });
+      expect(f.box.session.database.prepare('SELECT * FROM workspace_leases').all()).toEqual([]);
+      expect(f.box.session.database.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get())
+        .toEqual({ attempts_created: 1, runtime_starts: 0 });
+      expect(result.receipt.status).toBe('completed');
+      expect(result.operation.result!.errorRef).not.toBeNull();
+    } finally { f.box.close(); }
+  }, 60000);
+
+it.each(['none', 'files', 'checkpoint', 'runtime', 'binding'])(
+  'recovers a historical pending preparation only with positive untouched evidence: %s', async obstruction => {
+    const f = await fixture();
+    try {
+      const service = createWorkspacePreparationService({ ...f.options,
+        gitLock: { ...f.gitLock, async acquire() { throw new Error('historical_lock_failure'); } },
+      });
+      await expect(service.prepare(f.input)).rejects.toThrow('historical_lock_failure');
+      const db = f.box.session.database;
+      if (obstruction === 'files') { mkdirSync(f.token.canonicalPath, { recursive: true }); writeFileSync(join(f.token.canonicalPath, 'keep'), 'keep'); }
+      if (obstruction === 'checkpoint') {
+        const op = f.store.begin(f.input, { repositoryBindingId: f.workspace.binding.id,
+          repositoryBindingRevision: f.workspace.binding.bindingRevision, repoIdentity: f.workspace.binding.repoIdentity,
+          canonicalPath: f.token.canonicalPath, gitCommonDir: f.workspace.binding.gitCommonDir!, branch: f.branch,
+          baseCommit: git(['rev-parse','HEAD'],f.box.box.repoDirA).trim() });
+        f.store.recordCheckpoint(f.input, op, 'directory', { device: '1', inode: '1', birthtimeNs: '1' });
+      }
+      if (obstruction === 'runtime') db.prepare('INSERT INTO runtime_start_reservations(id,created_at,updated_at,project_id,batch_id,run_id,start_key) VALUES(?,?,?,?,?,?,?)')
+        .run(randomUUID(), NOW, NOW, f.ids.projectId, f.ids.batchId, f.ids.runId, 'unexpected');
+      const run = () => recoverUncreatedWorkspacePreparations(f.box.session, {
+        resources: f.resources, workspaceAuthority: obstruction === 'binding'
+          ? { ...f.authority, async verifyPreparation() { throw new Error('repository_binding_changed'); } } : f.authority,
+        inspectorFor: async () => f.inspector, publishEvidence: f.options.publishEvidence, nowUtcMs: () => NOW,
+      });
+      const counters = db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get();
+      await run();
+      expect(db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get()).toEqual(counters);
+      if (obstruction === 'none') {
+        expect(db.prepare('SELECT status FROM runs').get()).toEqual({ status: 'paused' });
+        expect(db.prepare('SELECT status FROM attempts').get()).toEqual({ status: 'failed' });
+        expect(db.prepare('SELECT status FROM workspace_operations').get()).toEqual({ status: 'failed' });
+        expect(db.prepare('SELECT status FROM managed_workspaces').get()).toEqual({ status: 'retained' });
+        expect(db.prepare('SELECT * FROM workspace_leases').all()).toEqual([]);
+        expect(db.prepare("SELECT COUNT(*) AS n FROM run_dispatch_claims WHERE state<>'released'").get()).toEqual({ n: 0 });
+        expect(db.prepare("SELECT COUNT(*) AS n FROM execution_slot_claims WHERE state<>'released'").get()).toEqual({ n: 0 });
+        await run();
+        expect(db.prepare('SELECT COUNT(*) AS n FROM attempt_notifications').get()).toEqual({ n: 1 });
+        expect((await createExecutionResumeService({ facts: createSqliteExecutionResumeFactsReader(f.box.session),
+          dag: createSqliteTaskDagStore(f.box.session), attempts: createSqliteAttemptAccess(f.box.session),
+          permissions: TRUSTED_PROJECT_PERMISSIONS_READER, inspectorFor: async () => f.inspector, nowMs: () => NOW,
+        }).prepareExecutionResume(f.ids.projectId, { runId: f.ids.runId, batchId: null })).kind).toBe('ready');
+      } else {
+        expect(db.prepare('SELECT status FROM attempts').get()).toEqual({ status: 'preparing' });
+        expect(db.prepare('SELECT status FROM workspace_operations').get()).toEqual({ status: 'pending' });
+        expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases').get()).toEqual({ n: 3 });
+      }
+    } finally { f.box.close(); }
+  }, 60000);
+
+it('restores proven uncreated preparation quarantine and releases its old dispatch generation', async () => {
+  const f = await fixture();
+  try {
+    git(['branch', f.branch], f.box.box.repoDirA);
+    const failure = await f.service.prepare(f.input);
+    expect(failure.operation.status).toBe('failed');
+    git(['branch', '-D', f.branch], f.box.box.repoDirA);
+    const db = f.box.session.database;
+    db.prepare("UPDATE managed_workspaces SET status='quarantined',revision=revision+1 WHERE id=?").run(f.input.workspaceId);
+    const counters = db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get();
+    await recoverUncreatedWorkspacePreparations(f.box.session, { resources: f.resources,
+      workspaceAuthority: f.authority, inspectorFor: async () => f.inspector,
+      publishEvidence: f.options.publishEvidence, nowUtcMs: () => NOW });
+    expect(db.prepare('SELECT status FROM managed_workspaces').get()).toEqual({ status: 'retained' });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM run_dispatch_claims WHERE state<>'released'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM execution_slot_claims WHERE state<>'released'").get()).toEqual({ n: 0 });
+    expect(db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get()).toEqual(counters);
+    expect(db.prepare('SELECT status FROM attempts').get()).toEqual({ status: 'failed' });
+  } finally { f.box.close(); }
+}, 60000);
 
 it('quarantines partial creation/post-create verification failure without reset or removal', async () => {
   const f = await fixture();

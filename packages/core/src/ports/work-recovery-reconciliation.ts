@@ -154,6 +154,8 @@ export type WorkRecoveryRelease =
 
 /** P07-1 / F-008：显式补回执复用的已核对副作用事实（不重放 Git/模型）。 */
 export interface WorkRecoveryReceiptSettlement {
+  /** Abandon only a stopped, independently verified intent whose expected HEAD never changed. */
+  readonly outcome?: 'matched' | 'not_executed';
   readonly operationId: string;
   /** pending 回执的预期 revision（收尾事务内 CAS）。 */
   readonly expectedRevision: number;

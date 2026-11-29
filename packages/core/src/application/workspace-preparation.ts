@@ -5,6 +5,7 @@ import type { WorkspacePreparationInput, WorkspacePreparationStore,
 import type { CommandProcessIdentity, CommandProcessStop } from '../ports/command-process.js';
 import type { WorkspaceOperationCommit } from '../ports/workspace.js';
 import { validateWorkspaceBaseline } from '../ports/workspace.js';
+import { PublicError } from '../ports/commands.js';
 
 export function createWorkspacePreparationService(options: {
   readonly store: WorkspacePreparationStore;
@@ -32,9 +33,28 @@ export function createWorkspacePreparationService(options: {
       baseline = validateWorkspaceBaseline(intent.operation.inputSnapshot.baseline);
       if (!['pending', 'succeeded'].includes(intent.operation.status)) throw new Error('terminal_preparation_not_recoverable');
       try {
-        const lease = await options.gitLock.acquire({ repoIdentity: authorization.binding.repoIdentity,
-          gitCommonDir: authorization.binding.gitCommonDir!, workspacePath: authorization.binding.canonicalPath,
-          operationId: input.operationId });
+        const startedAtUtcMs = Date.now();
+        let lease;
+        try {
+          lease = await options.gitLock.acquire({ repoIdentity: authorization.binding.repoIdentity,
+            gitCommonDir: authorization.binding.gitCommonDir!, workspacePath: authorization.binding.canonicalPath,
+            operationId: input.operationId });
+        } catch (error) {
+          // Only a denied lock with no prior preparation can prove no owned Git writer ran.
+          const reason = error instanceof PublicError && error.code === 'resource_busy' ? error.details?.reason : null;
+          if (!['git_metadata_queue_timeout', 'git_native_lock', 'git_operation_in_progress'].includes(String(reason))) throw error;
+          const journal = options.store.readJournal(input, intent);
+          if (intent.operation.status !== 'pending' || journal.directoryIdentity !== null
+            || journal.unfinishedProcesses.length || journal.integrationIntent !== undefined) throw error;
+          const endedAtUtcMs = Date.now();
+          const outcome = { inspection: null, isolated: false, reason: String(reason),
+            result: { startedAtUtcMs, endedAtUtcMs, durationMs: endedAtUtcMs - startedAtUtcMs,
+              exitCode: null, signal: null } };
+          const evidenceRef = await options.publishEvidence(input.identity.projectId, input.operationId,
+            { schemaVersion: 1, kind: 'workspace-git-admission-failed', operationId: input.operationId,
+              attemptId: input.identity.attemptId, baseline, runtimeStarted: false, gitStarted: false, outcome });
+          return options.store.finish(input, intent, outcome, evidenceRef);
+        }
         try {
           const admit = () => {
             const current = options.store.readAuthorization(input);

@@ -19,6 +19,10 @@ const PREFIX = ['/usr/bin/git', '-c', 'core.fsmonitor=false', '-c', 'core.untrac
   '-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'protocol.allow=never',
   '-c', 'commit.gpgsign=false'];
 const oid = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
+// Controlled commits verify the full index twice. Workspace inspection admits up to
+// 256 MiB of source; keep room for both passes plus bounded Git metadata/output.
+// Each individual command retains its own output cap and rejects dropped bytes.
+const MAX_OPERATION_OUTPUT_BYTES = (2 * 256 + 32) * 1024 * 1024;
 const REMOTE_PROTOCOLS = ['-c', 'protocol.https.allow=always', '-c', 'protocol.ssh.allow=always', '-c', 'protocol.file.allow=always'];
 function invalid(): never { throw new GitCommitProcessError('invalid_git_output', true); }
 function decode(bytes: Buffer): string {
@@ -69,7 +73,7 @@ export function createGitCommitDriver(options: {
       try {
         for await (const event of handle.output) {
           outputBytes += event.bytes.length;
-          if (outputBytes > 32 * 1024 * 1024) await handle.cancel();
+          if (outputBytes > MAX_OPERATION_OUTPUT_BYTES) await handle.cancel();
           else if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes));
           else if (diagnostic.length < 8192) diagnostic += Buffer.from(event.bytes).toString('utf8').slice(0, 8192 - diagnostic.length);
         }
@@ -90,7 +94,7 @@ export function createGitCommitDriver(options: {
       options.observeStop?.({ stopConfirmed: confirmed, exitCode: result.exitCode, signal: result.signal, reason: result.reason });
       if (!confirmed) throw new GitCommitProcessError('stop_unconfirmed', false, result.exitCode);
       const reason = result.reason ?? (result.signal !== null ? 'git_signal' : null);
-      if (outputBytes > 32 * 1024 * 1024 || result.droppedOutputBytes) throw new GitCommitProcessError('output_limit', true, result.exitCode);
+      if (outputBytes > MAX_OPERATION_OUTPUT_BYTES || result.droppedOutputBytes) throw new GitCommitProcessError('output_limit', true, result.exitCode);
       if (!allowFailure && (reason !== null || result.exitCode !== 0)) throw new GitCommitProcessError(reason ?? category ?? 'git_failed', true, result.exitCode);
       return { output: Buffer.concat(chunks), exitCode: result.exitCode,
         durationMs: Math.ceil(performance.now() - started), reason };

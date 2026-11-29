@@ -41,8 +41,11 @@ export function canRecoverFailedVerification(session: SqliteStorageSession, atte
     || attempt.errorKind === 'code_failure' && session.database.prepare(`SELECT t.id FROM tasks t
       JOIN runs r ON r.project_id=t.project_id AND r.id=?
       JOIN sessions s ON s.project_id=t.project_id AND s.attempt_id=?
-      WHERE t.project_id=? AND t.id=? AND t.feature_id=? AND t.status='failed' AND t.execution_version=?
-        AND r.status='paused' AND r.reason IN ('code_attempts_exhausted','task_verification_failed')
+      WHERE t.project_id=? AND t.id=? AND t.feature_id=? AND t.execution_version=?
+        AND ((r.status='paused' AND ((t.status='failed' AND r.reason IN ('code_attempts_exhausted','task_verification_failed'))
+          OR (t.status='pending' AND r.reason IN ('infrastructure_error','user_pause'))))
+          OR (r.status='interrupted' AND r.reason='restart_recovery' AND t.status='pending'
+            AND r.pause_requested_at IS NULL))
         AND s.status='stopped' AND s.result_ref IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM attempts a WHERE a.project_id=t.project_id AND a.task_id=t.id
           AND a.id<>? AND (a.execution_version>=? OR a.status IN ('preparing','executing','verifying')))`)

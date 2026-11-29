@@ -1,3 +1,4 @@
+import { readPreIntentTaskCommitInspection } from './sqlite/task-commit-inspection.js';
 import { sameWorkResourceWriter } from '../application/work-resource-renewal.js';
 import { createArtifactVerifier } from '../application/artifact-verify.js';
 import { gitCommitSourceDigest } from '../application/controlled-git-commit.js';
@@ -77,6 +78,11 @@ export function createTaskCommitRecovery(deps: Parameters<typeof createTaskPushR
       const original = await readGitCommitInspection(operation.intent, verifier);
       if (!original || gitCommitSourceDigest(original) !== gitCommitSourceDigest(inspected)) return fail('task_commit_source_changed');
       verifiedSource = original;
+    }
+    if (!lastCommit && verificationCodeIdentity(inspected).codeDigest !== batch.codeDigest) {
+      verifiedSource = await readPreIntentTaskCommitInspection(deps.session, deps.files,
+        { projectId, attemptId: attempt.id, codeDigest: batch.codeDigest, current: inspected })
+        ?? fail('task_commit_source_changed');
     }
     const code = verificationCodeIdentity(verifiedSource, { executionDigest: batch.policyDigest });
     const recorded = JSON.parse(Buffer.from((await verifier.readVerifiedContent(projectId, attempt.codeRef!)).content).toString('utf8'));

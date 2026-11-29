@@ -580,6 +580,7 @@ export function createContextBuilder(deps: ContextBuilderDeps): ContextBuilder {
       source: validated.task.configSource, sourceKey: validated.task.configSourceKey === null ? '' : `; key: ${validated.task.configSourceKey}`,
       config: stableStringify(validated.task.executionConfig), digest: validated.checkPolicy.digest,
       copy: validated.checkPolicy.copy === undefined ? '(copy not provided; digest is identity)' : stableStringify(validated.checkPolicy.copy),
+      checks: renderTaskChecks(validated.checkPolicy.copy),
     }));
     if (validated.deliveryPolicy !== undefined) {
       parts.push('');
@@ -1009,4 +1010,19 @@ export function createContextBuilder(deps: ContextBuilderDeps): ContextBuilder {
       promptDigest,
     };
   }
+}
+
+function renderTaskChecks(copy: Readonly<Record<string, unknown>> | undefined): string {
+  const definitions = copy?.checkDefinitions;
+  if (!Array.isArray(definitions) || definitions.length === 0) {
+    return '- (no frozen local checks; use static/content validation only when acceptance requires it)';
+  }
+  return definitions.map((value, index) => {
+    const check = value as Record<string, unknown>;
+    const key = typeof check.checkKey === 'string' ? check.checkKey : `check-${index + 1}`;
+    const argv = Array.isArray(check.argv)
+      ? check.argv.filter((item): item is string => typeof item === 'string').join(' ')
+      : '(command provided by Core)';
+    return `- ${key}: ${argv}`;
+  }).join('\n');
 }

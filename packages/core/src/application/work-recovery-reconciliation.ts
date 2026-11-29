@@ -32,7 +32,7 @@ export interface WorkRecoveryReconciler {
   reconcile(source: WorkStartupRecoveryEvidence): Promise<WorkRecoveryReconciliationResult>;
   /** P07-1 / F-008：显式受信补回执：仅当全部 pending 提交实测 matched 且其余
    * 事实与 reconcile 同标准核验时，在同一收尾事务内复用副作用事实结算回执
-   * 并释放隔离；任何未知/未执行/证据缺失部保持原隔离不变。 */
+   * 并释放隔离；确认未执行的同 Attempt Task 意图可记失败并要求重验；未知或证据缺失保持隔离。 */
   resolve(source: WorkStartupRecoveryEvidence): Promise<WorkRecoveryReconciliationResult>;
 }
 
@@ -176,7 +176,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
       const ignoredNeverStartedGaps = new Set(['process_identity_missing', 'process_identity_mismatch',
         'invalid_process_identity', 'stop_unconfirmed', 'stop_failed']);
       const stoppedFailedVerification = snapshot.failedVerificationRetryEligible === true && attempt.status === 'failed'
-        && attempt.executionStage === 'verification' && snapshot.runStatus === 'paused'
+        && attempt.executionStage === 'verification' && ['paused', 'interrupted'].includes(snapshot.runStatus)
         && snapshot.session?.status === 'stopped' && source.stopConfirmed;
       const startupGaps = source.gaps.filter(gap => gap !== 'workspace_not_reconciled'
         && !((stoppedFailedVerification || retryFailedRuntime) && gap === 'terminal_attempt_reconciliation_required')
@@ -326,13 +326,31 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           settlements.push({ operationId: operation.intent.operationId,
             expectedRevision: operation.revision, actualCommit: observed.actualCommit!,
             actualTree: observed.actualTree! });
+        } else if (explicit && observed.outcome === 'not_executed' && facts !== null
+          && original !== null && inspection !== null && attempt.status === 'interrupted'
+          && attempt.executionStage === 'verification' && source.stopConfirmed
+          && snapshot.session?.status === 'stopped' && operation.intent.operationType === 'task_commit'
+          && operation.intent.attemptId === attempt.id && operation.intent.runId === attempt.runId
+          && operation.intent.executionVersion === attempt.executionVersion
+          && operation.intent.ownerId === attempt.owner && operation.intent.hostInstanceId === attempt.hostInstanceId
+          && facts.head === operation.intent.expectedHead && inspection.repository.headCommit === facts.head
+          && !snapshot.verificationGaps?.length
+          && gitCommitSourceDigest(original) === gitCommitSourceDigest(inspection)) {
+          // Do not replay an uncertain writer or award delivery. After independent
+          // stop/artifact/source/fingerprint rechecks, record this abandoned intent
+          // as failed. The old verification stays historical; the Task needs recheck.
+          settlements.push({ operationId: operation.intent.operationId, expectedRevision: operation.revision,
+            outcome: 'not_executed', actualCommit: facts.head, actualTree: facts.tree });
+          verificationRequiresRecheck = true;
         } else {
           addGap(gaps, 'git_receipt_recovery_required');
         }
       }
       if (inspection !== null && (snapshot.verificationCodeDigests ?? []).some(digest =>
         digest !== verificationCodeIdentity(inspection!).codeDigest && !verifiedCommitDigests.has(digest))) {
-        if (recheckVerification) verificationRequiresRecheck = true;
+        if (recheckVerification || (explicit && snapshot.pendingGitOperations.length > 0
+          && snapshot.pendingGitOperations.every(operation => settlements.some(item =>
+            item.operationId === operation.intent.operationId && item.outcome === 'not_executed')))) verificationRequiresRecheck = true;
         else addGap(gaps, 'verification_code_changed');
       }
       if (snapshot.pendingWorkspaceOperations.length > 0) addGap(gaps, 'unfinished_workspace_operation');

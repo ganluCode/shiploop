@@ -142,17 +142,26 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
     fenceFailedVerificationTargets(projectId, targetKind, targetId) {
       return session.transactWrite('Work.resumeRecovery.fenceFailedVerification', () => {
         const filter = targetKind === 'run' ? 'a.run_id=?' : targetKind === 'feature' ? 'a.feature_id=?' : 'r.batch_id=?';
+        // Occupancy recovery preserves the pause and does not authorize execution.
+        const codeFailureReasons = targetKind === 'run'
+          ? "'code_attempts_exhausted','task_verification_failed','infrastructure_error','user_pause'"
+          : "'code_attempts_exhausted','task_verification_failed','infrastructure_error'";
+        const restartTarget = targetKind === 'run'
+          ? "OR (r.status='interrupted' AND r.reason='restart_recovery' AND r.pause_requested_at IS NULL)" : '';
         const rows = db.prepare<string[], AttemptRow>(`SELECT a.* FROM attempts a
           JOIN runs r ON r.project_id=a.project_id AND r.id=a.run_id
           JOIN sessions s ON s.project_id=a.project_id AND s.attempt_id=a.id
-          WHERE a.project_id=? AND ${filter} AND r.status='paused' AND s.status='stopped'
+          WHERE a.project_id=? AND ${filter} AND (r.status='paused' ${restartTarget}) AND s.status='stopped'
             AND ((r.reason='infrastructure_error' AND a.status='failed' AND a.error_kind='non_code_failure'
               AND a.execution_stage='verification' AND EXISTS (SELECT 1 FROM workspace_leases l
                 WHERE l.project_id=a.project_id AND l.owner_id=a.id AND l.state='quarantined'))
-              OR (r.reason IN ('code_attempts_exhausted','task_verification_failed') AND a.status='failed'
+              OR ((r.reason IN (${codeFailureReasons}) OR (r.status='interrupted' AND r.reason='restart_recovery')) AND a.status='failed'
                 AND a.error_kind='code_failure' AND a.execution_stage='verification'
-                AND EXISTS (SELECT 1 FROM managed_workspaces w WHERE w.project_id=a.project_id
-                  AND w.feature_id=a.feature_id AND w.status='quarantined'))
+                AND (EXISTS (SELECT 1 FROM managed_workspaces w WHERE w.project_id=a.project_id
+                  AND w.feature_id=a.feature_id AND (w.status='quarantined'
+                    OR (r.status='interrupted' AND r.reason='restart_recovery' AND w.status='retained')))
+                  OR EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id
+                    AND l.owner_id=a.id AND l.state='quarantined')))
               OR (r.reason IN ('user_pause', 'service_close') AND a.status='cancelled' AND a.execution_stage='runtime'
                 AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id AND l.owner_id=a.id)
                 AND EXISTS (SELECT 1 FROM managed_workspaces w WHERE w.project_id=a.project_id
@@ -189,7 +198,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           let verificationProcesses: ReturnType<typeof readVerificationProcesses> | undefined;
           try { verificationProcesses = readVerificationProcesses(session, projectId, row.id); }
           catch { gaps.push('verifier_process_census_incomplete'); }
-          const target: WorkStartupRecoveryTarget = { projectId, runId: row.run_id, attemptId: row.id,
+          let target: WorkStartupRecoveryTarget = { projectId, runId: row.run_id, attemptId: row.id,
             ...(processIdentity === null ? stoppedRuntimeEvidence(projectId, row.id) : {}),
             owner: row.owner_id, hostInstanceId: row.host_instance_id, executionVersion: row.execution_version,
             executionStage: row.execution_stage, processIdentity, gaps,
@@ -197,6 +206,19 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           const prior = findEvent('fenced', row.id);
           if (prior) {
             const old = JSON.parse(prior.payload) as WorkStartupRecoveryTarget;
+            // Released leases no longer carry the old process identity. Preserve
+            // the same fenced identity for a fresh passive stop probe, never a
+            // takeover or a substitute identity. All immutable fences still match.
+            if (targetKind === 'run' && leases.length === 0 && target.stopEvidenceRef !== undefined
+              && old.processIdentity !== null && old.projectId === target.projectId && old.runId === target.runId
+              && old.attemptId === target.attemptId && old.owner === target.owner
+              && old.hostInstanceId === target.hostInstanceId && old.executionVersion === target.executionVersion
+              && old.executionStage === target.executionStage
+              && isDeepStrictEqual(old.verificationProcesses, target.verificationProcesses)) {
+              target = { ...target, processIdentity: validateWorkProcessIdentity(old.processIdentity) };
+              const incomplete = gaps.indexOf('incomplete_resource_group');
+              if (incomplete >= 0) gaps.splice(incomplete, 1);
+            }
             gaps.push(...old.gaps);
           } else event('fenced', projectId, row.run_id,
             { schemaVersion: 1, ...target, stopConfirmed: false, workspaceReconciled: false }, row.id, row.execution_stage);
@@ -401,6 +423,11 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
         previousObservationAtUtcMs: _previousObservationAt, gaps, ...identity } = evidence;
       const { gaps: currentGaps, stopEvidenceRef: _currentStopRef, ...currentIdentity } = target;
       if (!isDeepStrictEqual(identity, currentIdentity) || currentGaps.some(gap => !gaps.includes(gap))) {
+        debugEvent('resume.observation.mismatch', { attemptId: target.attemptId,
+          gaps: [...new Set([...Object.keys(identity), ...Object.keys(currentIdentity)])]
+            .filter(key => !isDeepStrictEqual((identity as unknown as Record<string, unknown>)[key],
+              (currentIdentity as unknown as Record<string, unknown>)[key])),
+          before: { gaps }, after: { gaps: currentGaps } });
         throw new TypeError('Recovery observation identity changed');
       }
       return evidence;

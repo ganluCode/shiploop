@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import type { SqliteStorageSession } from './session.js';
 
 /** Positive preflight-stop evidence is required; null timestamps alone prove nothing. */
-export function readUncreatedWorkspaceProof(session: SqliteStorageSession, projectId: string, workspaceId: string): string | null {
+export function readUncreatedWorkspaceProof(session: SqliteStorageSession, projectId: string, workspaceId: string,
+  options: { readonly allowQuarantined?: boolean } = {}): string | null {
   const db = session.database;
   const ws = db.prepare(`SELECT * FROM managed_workspaces WHERE project_id=? AND id=?
-    AND status='retained' AND head_commit IS NULL AND code_digest IS NULL`).get(projectId, workspaceId) as
+    AND (status='retained' OR (?=1 AND status='quarantined')) AND head_commit IS NULL AND code_digest IS NULL`)
+    .get(projectId, workspaceId, options.allowQuarantined === true ? 1 : 0) as
     { feature_id: string; run_id: string; attempt_id: string; canonical_path: string } | undefined;
   if (!ws) return null;
   const operations = db.prepare(`SELECT * FROM workspace_operations WHERE project_id=? AND workspace_id=? ORDER BY id`)

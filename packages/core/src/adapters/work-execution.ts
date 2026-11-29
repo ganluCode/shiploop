@@ -1185,6 +1185,15 @@ export function assembleWorkExecution(options: {
         runtimeCompletions.delete(attempt.id);
         cancelRequested.delete(attempt.id);
         dispatches.delete(attempt.id);
+        const settled = attempts.getAttempt(attempt.projectId, attempt.id);
+        if (settled.status === 'failed' && settled.executionStage === 'preflight'
+          && settled.invocationId === null && resources.read(identity).leases.length === 0) {
+          active.delete(attempt.id);
+          routes.delete(attempt.id);
+          settleRun(attempt.projectId, attempt.runId, fence);
+          try { options.notificationWake?.(); } catch { /* Settlement is already durable. */ }
+          return;
+        }
         // Preparation/launch uncertainty must keep this Host occupied.
         store.recordRunReason(attempt.projectId, attempt.runId, 'not_ready');
         throw error;

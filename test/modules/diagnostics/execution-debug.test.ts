@@ -112,3 +112,13 @@ it('paginates without gaps or duplicates and does not scan unrelated Batch files
   expect(records).toEqual(Array.from({ length: 19 }, (_, i) => i));
   await log.close();
 });
+
+
+it('records only ShipLoop code locations from generic errors', () => {
+  const error = new Error('secret payload');
+  error.stack = 'Error: secret payload\n    at fail (file:///private/secret/packages/core/dist/adapters/work-execution.js:12:34)\n    at /private/secret/user-input.js:56:78';
+  expect(debugError(error)).toMatchObject({ source: ['work-execution.js:12:34'] });
+  expect(JSON.stringify(debugError(error))).not.toMatch(/secret|private|user-input/);
+  const hostile = { name: 'Error', get stack() { throw new Error('do not read'); } };
+  expect(() => debugError(hostile)).not.toThrow();
+});

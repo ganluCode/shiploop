@@ -347,22 +347,29 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
               || current.intent.attemptId !== attempt.id || current.intent.runId !== source.runId
               || current.intent.ownerId !== attempt.owner || current.intent.hostInstanceId !== attempt.hostInstanceId
               || current.revision !== settlement.expectedRevision) fail('settlement_operation_changed');
+            const abandoned = settlement.outcome === 'not_executed';
+            if (abandoned && (attempt.status !== 'interrupted' || attempt.executionStage !== 'verification'
+              || !source.stopConfirmed || evidence.verificationRequiresRecheck !== true
+              || settlement.actualCommit !== current.intent.expectedHead
+              || evidence.workspace?.headCommit !== settlement.actualCommit
+              || !evidence.gitOperations.some(item => item.operationId === settlement.operationId
+                && item.outcome === 'not_executed' && item.reasonCode === 'commit_not_observed'))) fail('settlement_operation_changed');
             const settled = gitOperations.finalizeGitOperationInOpenTransaction({
               projectId: source.projectId, operationId: settlement.operationId,
-              expectedRevision: settlement.expectedRevision, status: 'succeeded',
+              expectedRevision: settlement.expectedRevision, status: abandoned ? 'failed' : 'succeeded',
               actualCommit: settlement.actualCommit, actualTree: settlement.actualTree,
-              exitCode: null, durationMs: null, reasonCode: null,
-              deliveryStatus: 'not_requested', settledAtUtcMs: timestamp });
-            if (settled.operation.status !== 'succeeded' || settled.operation.actualCommit === null) {
+              exitCode: null, durationMs: null, reasonCode: abandoned ? 'commit_not_observed' : null,
+              workspacePreserved: abandoned, deliveryStatus: 'not_requested', settledAtUtcMs: timestamp });
+            if (settled.operation.status !== (abandoned ? 'failed' : 'succeeded') || settled.operation.actualCommit === null) {
               fail('settlement_operation_changed');
             }
           }
         }
         if (!failedVerification && !failedRuntime) updateAttemptDiagnostic(attempt.id, evidenceRef, timestamp);
         if (run!.status !== 'paused') {
-          const changed = db.prepare(`UPDATE runs SET status = 'paused', reason = 'restart_recovery',
+          const changed = db.prepare(`UPDATE runs SET status = 'paused', reason = ?,
             revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND revision = ?`)
-            .run(timestamp, source.projectId, source.runId, run!.revision);
+            .run(failedVerification ? 'infrastructure_error' : 'restart_recovery', timestamp, source.projectId, source.runId, run!.revision);
           if (changed.changes !== 1) fail('run_changed');
         }
         if (!untouched) updateWorkspace(workspace!, attempt, 'retained', evidence, timestamp);
@@ -387,7 +394,8 @@ export function createSqliteWorkRecoveryReconciliationStore(session: SqliteStora
         if (release.mode === 'stopped') options.resources.releaseRecoveredStoppedInTransaction(resourceIdentity, release.token);
         else if (release.mode === 'unstarted') options.resources.releaseRecoveredUnstartedInTransaction(resourceIdentity);
         else if (options.resources.readForRecovery(resourceIdentity).leases.length > 0) fail('recovered_occupancy_still_held');
-        if (failedRuntime || (failedVerification && attempt.errorKind === 'code_failure')) {
+        if (failedRuntime || (failedVerification && attempt.errorKind === 'code_failure'
+          && (db.prepare('SELECT status FROM tasks WHERE project_id=? AND id=?').get(source.projectId, attempt.taskId) as { status: string }).status === 'failed')) {
           const changed = db.prepare(`UPDATE tasks SET status='pending',revision=revision+1,updated_at=?
             WHERE project_id=? AND id=? AND status=? AND execution_version=?`)
             .run(timestamp, source.projectId, attempt.taskId,
