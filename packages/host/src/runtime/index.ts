@@ -167,5 +167,8 @@ export type { PlanningCandidateSubmitToolOptions } from './work-submission-tools
 export { createSecureHarnessWorkRuntimeFactory } from './secure-harness.js';
 export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarnessTools } from './secure-harness.js';
 
+export { createCodexAdapter } from './codex-adapter.js';
+export type { CodexAdapterOptions } from './codex-adapter.js';
+
 export { createCodexPreparation } from './codex-preparation.js';
 export type { CodexPreparationOptions, CodexNativeBinding } from './codex-preparation.js';
