@@ -175,3 +175,12 @@ export {
 export type {
   ClaudeMappedRecord, ClaudeStreamDecoderOptions, ClaudeStreamMapperOptions, ClaudeStreamRequestIdentity,
 } from './claude-stream-protocol.js';
+export {
+  normalizeClaudeResult, normalizeClaudeUsage,
+} from './claude-result-normalization.js';
+export type {
+  ClaudeNativeTerminal, ClaudeProcessFacts, ClaudeUsageObservation, ClaudeFinalUsage,
+  ClaudeUsageNormalizationInput, ClaudeUsageNormalization, ClaudeResultPublisher,
+  ClaudePublishedResultReference, ClaudeResultNormalizationInput, ClaudeResultError,
+  ClaudeNormalizedResult,
+} from './claude-result-normalization.js';
