@@ -24,6 +24,11 @@ function failure(reason: string, kind: ConstructorParameters<typeof RuntimeError
 /** Claude native connector: start prepares a handle; first send owns the only launch and input delivery. */
 export async function createClaudeHarnessConnection(options: ClaudeHarnessConnectionOptions): Promise<HarnessHandle> {
   const { request } = options;
+  // Native continuation has no verified resume-specific isolation or managed source
+  // handoff yet. Never silently start a new process for a selected source.
+  if (request.recovery.mode !== 'new' && request.recovery.source !== undefined) {
+    throw failure('claude_recovery_unavailable', 'configuration');
+  }
   const decoder = new ClaudeStreamDecoder();
   const mapper = new ClaudeStreamMapper({ request, eventIdentityPrefix: options.eventIdentityPrefix, maxEvents: request.limits.maxEvents, maxOutputBytes: request.limits.maxOutputBytes });
   const queue: RuntimeEvent[] = [], waiters: Array<(value: IteratorResult<RuntimeEvent>) => void> = [];
