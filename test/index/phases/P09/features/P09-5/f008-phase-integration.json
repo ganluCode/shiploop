@@ -1,0 +1,36 @@
+{
+  "schema_version": 2,
+  "task_id": "F-008",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/modules/runtime/p09-execa-host-recovery.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/onboarding/baseline-host-faults.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/onboarding/baseline-host-recovery.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/onboarding/baseline-execution.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/modules/runtime/p04-8-recovery-recording-fault-matrix.test.ts",
+          "all": true,
+          "level": "integration"
+        }
+      ]
+    }
+  ]
+}
