@@ -61,6 +61,8 @@ function approvedRequest(value: unknown): RuntimeExecutionRequest {
 }
 const MAX_INPUT_BYTES = 1_048_576;
 const MAX_ENV_BYTES = 262_144;
+const hostOnlyEnvironment = /^(?:SHIPLOOP_|CORE_|DATABASE_|DB_|SQLITE_|DYLD_|LD_)/i;
+const loaderEnvironment = /^(?:NODE_OPTIONS|NODE_PATH|BASH_ENV|ENV|SHELLOPTS|ZDOTDIR|PYTHONPATH|PYTHONHOME|RUBYOPT|PERL5OPT|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY)$/i;
 function body(value: unknown, ref: RuntimeExecutionRequest['prompt']): string {
   if (typeof value !== 'string' || ref.sizeBytes > MAX_INPUT_BYTES || Buffer.byteLength(value) > MAX_INPUT_BYTES
     || Buffer.byteLength(value) !== ref.sizeBytes || createHash('sha256').update(value).digest('hex') !== ref.contentHash) {
@@ -77,7 +79,8 @@ function body(value: unknown, ref: RuntimeExecutionRequest['prompt']): string {
 export function createHarnessPreparation(options: HarnessPreparationOptions): HarnessPreparation {
   const capabilities = freeze(validateHarnessCapabilities(options.capabilities));
   if (!Array.isArray(options.environmentNames) || options.environmentNames.length > 64
-    || options.environmentNames.some(name => typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name))
+    || options.environmentNames.some(name => typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)
+      || hostOnlyEnvironment.test(name) || loaderEnvironment.test(name))
     || new Set(options.environmentNames).size !== options.environmentNames.length || typeof options.resolve !== 'function') {
     reject('preparation_configuration_invalid');
   }
