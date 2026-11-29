@@ -291,3 +291,5 @@ export { createStructuredLogger, projectLogFields, summarizeLogTokens } from './
 export type { LogProjection } from './application/structured-log.js';
 export type * from './ports/execution-debug.js';
 export { debugEvent, debugSpan, withDebugScope } from './application/execution-debug.js';
+
+export type { HarnessEnvironmentOptions, HarnessEnvironmentBinding, HarnessEnvironmentAuthorization } from './application/harness-environment.js';

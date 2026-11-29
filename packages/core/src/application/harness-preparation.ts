@@ -7,6 +7,8 @@ import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { assertHarnessRequirements, validateHarnessCapabilities } from '../ports/harness-runtime.js';
 import type { HarnessAdapter, HarnessCapabilities, HarnessHandle, HarnessPreparedExecution } from '../ports/harness-runtime.js';
 import { isPlainObject } from '../ports/validation.js';
+import { createHarnessEnvironment } from './harness-environment.js';
+import type { HarnessEnvironmentOptions } from './harness-environment.js';
 import { createHarnessWorkspaceGuard } from './harness-workspace.js';
 import type { HarnessWorkspaceOptions } from './harness-workspace.js';
 
@@ -17,11 +19,13 @@ export interface HarnessPrivateContext {
   /** Resolver must authorize the canonical directory within the granted workspace. */
   readonly cwd: string;
   readonly environment: Readonly<Record<string, string>>;
+  readonly toolEnvironment: Readonly<Record<string, string>>;
 }
 export interface HarnessPreparationOptions {
   /** Required for workspace-bound production Harness; omitted by pure in-memory fixtures. */
   readonly workspace?: HarnessWorkspaceOptions;
   readonly capabilities: HarnessCapabilities;
+  readonly environmentPolicy?: HarnessEnvironmentOptions;
   /** Exact required allowlist, copied at construction. Empty means no environment. */
   readonly environmentNames: readonly string[];
   /**
@@ -30,7 +34,7 @@ export interface HarnessPreparationOptions {
    * must not start models/tools or inherit the Host environment. Echo the resolved
    * request identity so stale/foreign resolution cannot be used with this request.
    */
-  readonly resolve: (request: RuntimeExecutionRequest) => Promise<HarnessPrivateContext & { readonly request: unknown }>;
+  readonly resolve: (request: RuntimeExecutionRequest) => Promise<Omit<HarnessPrivateContext, 'toolEnvironment'> & { readonly request: unknown }>;
 }
 export interface HarnessPreparation {
   prepare(request: unknown): Promise<HarnessPreparedExecution>;
@@ -78,13 +82,18 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
     reject('preparation_configuration_invalid');
   }
   const names = [...options.environmentNames];
+  if ((options.environmentPolicy || options.workspace) && names.length) reject('preparation_environment_configuration_invalid');
+  const environmentPolicy = options.environmentPolicy ? createHarnessEnvironment(options.environmentPolicy) : undefined;
   const resolve = options.resolve;
   const workspace = options.workspace === undefined ? undefined : createHarnessWorkspaceGuard(options.workspace);
-  const contexts = new WeakMap<HarnessPreparedExecution, { input: string; context: Readonly<HarnessPrivateContext> }>();
+  const contexts = new WeakMap<HarnessPreparedExecution, { input: string; context: Readonly<HarnessPrivateContext>; recheck?: () => Promise<void> }>();
   return {
     async prepare(value) {
       const request = approvedRequest(value);
       assertHarnessRequirements(request, capabilities);
+      if (workspace && !environmentPolicy && request.workAccess?.authentication.kind === 'environment') {
+        reject('preparation_environment_authorization_failed');
+      }
       // Establish directory identity before awaiting input resolution, then recheck afterwards.
       if (workspace) await workspace.check(request, workspace.cwd);
       let resolved: Awaited<ReturnType<typeof resolve>>;
@@ -112,10 +121,12 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
         environment[name] = entry;
       }
       const cwd = resolved.cwd;
+      const privateEnvironment = environmentPolicy ? await environmentPolicy.prepare(request) : undefined;
       if (workspace) await workspace.check(request, cwd);
       const prepared = freeze({ request, capabilities });
-      const context = freeze({ prompt, inputManifest, cwd, environment });
-      contexts.set(prepared, { input: stableStringify(request), context });
+      const context = freeze({ prompt, inputManifest, cwd, environment: privateEnvironment?.environment ?? environment,
+        toolEnvironment: privateEnvironment?.toolEnvironment ?? Object.freeze({}) });
+      contexts.set(prepared, { input: stableStringify(request), context, recheck: privateEnvironment?.revalidate });
       return prepared;
     },
     context(prepared, currentRequest) {
@@ -133,6 +144,7 @@ export function createHarnessPreparation(options: HarnessPreparationOptions): Ha
         const request = approvedRequest(currentRequest);
         if (stableStringify(request) !== entry.input) reject('preparation_identity_drift');
         if (workspace) await workspace.check(request, entry.context.cwd);
+        await entry.recheck?.();
         if (contexts.get(prepared) !== entry) reject('preparation_handle_invalid');
         return entry.context;
       } catch (error) { contexts.delete(prepared); throw error; }
@@ -163,7 +175,11 @@ export function createWorkspaceBoundHarness(options: HarnessPreparationOptions &
         // Memoize before calling adapter code, including rejected launches.
         started = Promise.resolve().then(async () => {
           await check();
-          const handle = await launch(prepared, context, check);
+          const beforeTool = async () => {
+            const checked = await check();
+            return freeze({ ...checked, environment: checked.toolEnvironment });
+          };
+          const handle = await launch(prepared, context, beforeTool);
           return {
             async send() { await check(); return handle.send(); },
             cancel: () => handle.cancel(), stop: () => handle.stop(), usage: () => handle.usage(),
