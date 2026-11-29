@@ -336,7 +336,8 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
       if (deps.supervision) {
         const handle = runtime;
         let cancel: ReturnType<RuntimeSession['cancel']> | undefined;
-        runtime = { ...handle, cancel: () => cancel ??= Promise.resolve().then(() => handle.cancel()) };
+        runtime = { ...handle, get nativeSession() { return handle.nativeSession; },
+          cancel: () => cancel ??= Promise.resolve().then(() => handle.cancel()) };
       }
     } catch (error) {
       if (isRuntimeError(error) && error.kind === 'timeout' && error.reason === 'deadline_exhausted') throw error;
@@ -389,7 +390,7 @@ export function createExecutionService(deps: ExecutionServiceDeps): ExecutionSer
     let recording: ExecutionContext['recording'];
     let recordingFailureRequested = false;
     let recordingStop: (() => void) | undefined;
-    const recordingHandle: RuntimeSession = { ...runtime, cancel: () => {
+    const recordingHandle: RuntimeSession = { ...runtime, get nativeSession() { return runtime.nativeSession; }, cancel: () => {
       if (!controller.signal.aborted) { recordingFailureRequested = true; recordingStop?.(); }
       return runtime.cancel();
     } };

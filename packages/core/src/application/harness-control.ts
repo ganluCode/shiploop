@@ -94,6 +94,7 @@ export function controlHarness(request: RuntimeExecutionRequest, handle: Harness
     return cancellation;
   }
   return { ...handle, result, stopped, cancel, stop,
+    get nativeSession() { return handle.nativeSession; },
     send: () => harnessWithin(Promise.resolve().then(() => handle.send()), remaining(), 'session_deadline'),
     async usage() {
       const value = await harnessWithin(Promise.resolve().then(() => handle.usage()), remaining(), 'session_deadline');

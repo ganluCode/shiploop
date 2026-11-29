@@ -65,6 +65,8 @@ export interface RuntimeSessionStatus {
 export interface RuntimeSession {
   readonly invocationId: string;
   readonly recoveryRecording?: RuntimeHandle['recoveryRecording'];
+  readonly nativeSession?: RuntimeHandle['nativeSession'];
+  usage?(): Promise<Readonly<import('../ports/runtime-execution.js').RuntimeUsageReport> | null>;
   readonly events: AsyncIterable<RuntimeEvent>;
   readonly result: Promise<RuntimeExecutionResult>;
   readonly stopped: Promise<RuntimeStopEvidence>;
@@ -149,9 +151,23 @@ export function createRuntimeExecutionService(deps: RuntimeExecutionServiceDeps)
     async start(value: unknown): Promise<RuntimeSession> {
       const request = validateRuntimeExecutionRequest(value);
       const entry = prepare(request);
+      if (entry.harness && entry.capabilities) {
+        const scope = createHarnessExecutionScope({ runtimeId: entry.descriptor.runtimeId,
+          adapter: entry.harness, capabilities: entry.capabilities, maxExecutions: 1 },
+        value => prepare(value).descriptor, wrapRuntimeSession);
+        const session = await scope.start(request);
+        // Return the handle while delivery is pending so Recorder can drain events
+        // concurrently (including adapters whose send waits for backpressure).
+        const delivery = session.send().then(receipt => {
+          if (!receipt.accepted) throw new RuntimeError('protocol', 'initial_input_rejected');
+        });
+        const result = Promise.all([delivery, session.result]).then(([, result]) => result);
+        void result.catch(() => undefined);
+        return { ...session, result, get nativeSession() { return session.nativeSession; } };
+      }
       let handle: RuntimeHandle;
       try {
-        handle = assertHandleShape(await entry.adapter.start(request));
+        handle = assertHandleShape(await (entry.adapter as RuntimeAdapter).start(request));
       } catch (error) {
         if (isRuntimeError(error)) throw error;
         throw new RuntimeError('process', 'adapter_start_failed', { cause: error });
@@ -255,6 +271,7 @@ function wrapRuntimeSession(request: RuntimeExecutionRequest, handle: RuntimeHan
   return {
     invocationId: request.invocationId,
     recoveryRecording,
+    get nativeSession() { return handle.nativeSession; },
     events,
     result,
     stopped,

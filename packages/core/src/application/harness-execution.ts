@@ -127,6 +127,7 @@ export function createHarnessExecutionScope(
       let finalUsage: RuntimeUsageReport | null | undefined;
       void session.result.then(value => { finalUsage = value.usage; }, () => undefined);
       const result: HarnessSession = { ...session,
+        get nativeSession() { return session.nativeSession; },
         async usage() {
           if (finalUsage !== undefined) return finalUsage === null ? null : freeze(validateRuntimeUsageReport(finalUsage));
           if (capabilities.usage !== 'supported') return null;

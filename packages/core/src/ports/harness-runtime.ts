@@ -15,7 +15,7 @@ import type {
   RuntimeAdapter, RuntimeCancelReceipt, RuntimeEvent, RuntimeExecutionRequest, RuntimeExecutionResult,
   RuntimeNativeSessionReference, RuntimeStopEvidence, RuntimeUsageReport,
 } from './runtime-execution.js';
-import { RUNTIME_ADAPTER_CONTRACT_VERSION } from './runtime-registry.js';
+import { RUNTIME_ADAPTER_CONTRACT_VERSION } from './runtime-contract-version.js';
 import { isPlainObject } from './validation.js';
 
 /** Method contract version; deliberately independent from every data schema version. */
@@ -185,7 +185,7 @@ function adapterShape(value: unknown): HarnessAdapter {
 /**
  * Version normalization for trusted injection, not a registry or runtime selector.
  * v1 must enter through the caller's explicit bridge; no Pi or other fallback exists.
- * Production registry/Host consumption remains a separate integration step.
+ * Trusted static registry/Work assembly consume this normalization without route discovery.
  */
 export function validateHarnessAdapter(
   value: unknown,
