@@ -29,3 +29,8 @@ export function openFakeCoreApplication(options: CoreApplicationOptions & { read
   const { fake, ...core } = options;
   return openCoreApplication({ ...core, workRuntimeFactory: createFakeWorkRuntimeFactory(fake) });
 }
+
+export { createFakeHarness, FAKE_HARNESS_CAPABILITIES } from './fake-harness.js';
+export type { FakeHarnessOptions } from './fake-harness.js';
+export { createHarnessContractScope, checkHarnessContract } from './harness-contract-testing.js';
+export type { HarnessContractFixture } from './harness-contract-testing.js';

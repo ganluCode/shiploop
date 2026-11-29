@@ -97,6 +97,8 @@ export * from './ports/planning-migration.js';
 export * from './application/planning-recovery.js';
 export * from './ports/runtime-execution.js';
 export * from './ports/harness-runtime.js';
+export { createHarnessPreparation } from './application/harness-preparation.js';
+export type { HarnessPreparation, HarnessPreparationOptions, HarnessPrivateContext } from './application/harness-preparation.js';
 export * from './ports/usage-diagnostics.js';
 export * from './ports/runtime-failure.js';
 export * from './ports/runtime-inference-preflight.js';

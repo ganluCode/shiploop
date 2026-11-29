@@ -94,3 +94,11 @@ Task 局部入口：`test/modules/p09/f07/t004.test.ts`，使用可控句柄、P
 Phase 必需场景状态：`not_run`。由既有停止 fixture 和后续 F-011 场景使用临时 dataRoot、真实受监督父子进程及持久资源事实，验证结果先返回但工具仍写入时占用不释放、后继 Attempt 不启动；分别触发 deadline、Runner 崩溃、非零退出和控制通道丢失，最后必须在 finally 中独立核验父子进程及临时 Host/连接清理。局部注入断言不能充当这些真实进程或持久化证据。
 
 真实 Pi/进程单次投递、取消/停止、SQLite 资源占用、Host 查询及 Recorder 持久化的 Phase 场景均为 `not_run`。Node 22/24/26 与 macOS 的完整兼容矩阵仍须按 Feature/Phase 政策记录，本 Task 局部通过不替代矩阵。未新增 Codex/Claude 生产路由，未调用模型；正式 Host 和正式数据根不参与本次检查。
+
+## F-002 可信准备入口补全
+
+`createHarnessPreparation`（`application/harness-preparation.ts`）提供可注入的通用准备边界。可信装配必须传入绑定本次 Attempt 的解析器，使用现有受限输入 reader 与 workspace authority 核对真实授权、版本、摘要和规范路径；此入口不自行访问文件、数据库、Host 环境或模型。解析器返回完整请求身份供逐项核对；准备入口再次核对同项目输入、正文 SHA-256/字节数和能力要求。
+
+环境名白名单在构造时复制，最多64项，单值最多64KiB、总量256KiB，不继承进程环境。私有正文、实际 cwd 与环境值只保留在作用域 WeakMap；公开 prepared 仅含冻结请求与能力。适配器 start 应调用 `context(prepared, currentAuthorizedRequest)`，拒绝伪造/跨作用域/已 invalidate 的 handle 和所有请求身份、策略、输入漂移。准备后来源对象变化不改变快照。解析失败错误不透传 cause，防止凭据、owner token、数据库路径泄漏。
+
+本补全由 `test/modules/p09/f07/t002.test.ts` 的纯注入回归验证，不将虚拟解析器测试当作真实 workspace 授权、环境传递或 OS 沙箱证据；生产 Pi 桥接与路由仍由 F-008/F-009 完成。F-007 可复用本入口构造纯内存 Fake，无需读取真实 workspace 或全局认证。
