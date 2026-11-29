@@ -169,6 +169,8 @@ export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarn
 
 export { createCodexAdapter } from './codex-adapter.js';
 export type { CodexAdapterOptions } from './codex-adapter.js';
+export { createCodexWorkRuntimeFactory } from './codex-work-runtime.js';
+export type { CodexTrustedRegistration, CodexWorkRuntimeFactoryOptions } from './codex-work-runtime.js';
 
 export { createCodexPreparation } from './codex-preparation.js';
 export type { CodexPreparationOptions, CodexNativeBinding } from './codex-preparation.js';

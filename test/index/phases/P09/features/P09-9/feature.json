@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "kind": "feature",
+  "phase": "P09",
+  "feature": "P09-9",
+  "scope": "Task index for F-008 Codex static assembly; Phase assets are separate and real CLI/model smoke remains outside this Task",
+  "tasks": [
+    {
+      "task_id": "F-008",
+      "index": "test/index/phases/P09/features/P09-9/tasks/F-008.json"
+    }
+  ]
+}
