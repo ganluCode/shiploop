@@ -14,7 +14,7 @@ type SimpleGitCommitDriverOptions = Omit<Parameters<typeof createGitCommitDriver
   readonly processes: CommandProcessPort;
 };
 
-function repositoryFence(baseline: WorkspaceBaseline): () => void {
+export function repositoryFence(baseline: WorkspaceBaseline): () => void {
   let initial: string | undefined;
   return () => {
     try {
