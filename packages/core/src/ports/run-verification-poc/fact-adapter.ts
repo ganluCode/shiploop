@@ -59,3 +59,22 @@ export function guardRunPause(input: ExecutionPauseInput, reader: PauseFactReade
   }
   return result;
 }
+
+
+import type { FinalizationRetryScope } from '../finalization-retry.js';
+import type { RunGateSnapshot } from './run-machine.js';
+import { RUN_STORAGE_MAPPING } from './compatibility.js';
+/** Pure topology check after the original trusted eligibility gates. No allocation or historical write. */
+export function assertFinalizationRetryModel(run: RunRecord, scope: FinalizationRetryScope,
+  gates: RunGateSnapshot['gates'], nowUtcMs: number) {
+  const conflict = (): never => { throw new StorageError('conflict', 'execution.retryFinal', 'Finalization model differs', { details: { reason: 'model_facts_conflict' } }); };
+  if (!scope || scope.kind !== 'finalization-only' || scope.historicalRunId !== run.id || scope.historicalBatchId !== run.batchId
+    || scope.historicalRunStatus !== run.status || scope.codingTaskIds.length !== 0 || scope.runtimeStarts !== 0 || scope.newAttempts !== 0) conflict();
+  const source = RUN_STORAGE_MAPPING[run.status];
+  if (!['failed', 'completed', 'stopped'].includes(source)) conflict();
+  const decision = decideRunTransition(source, { type: 'retry-final', historicalRunId: run.id },
+    { runId: run.id, nowUtcMs, gates, retryFinalScope: scope });
+  if (decision.kind !== 'allowed' || decision.target !== source || decision.next.kind !== 'create-finalization-run'
+    || decision.next.historicalRunId !== run.id || decision.next.scope !== scope) return conflict();
+  return decision;
+}
