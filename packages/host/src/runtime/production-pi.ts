@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createStaticRuntimeCapabilityCatalog, RuntimeError } from 'shiploop-core';
 import type { CommandProcessHandle, RuntimeExecutionRequest, WorkResourceSnapshot } from 'shiploop-core';
 import { createCommandProcessAdapter } from 'shiploop-core/assembly';
-import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
+import type { CommandProcessBackend, WorkRuntimeFactory } from 'shiploop-core/assembly';
 import { createPiWorkRuntimeFactory } from './pi-work-runtime.js';
 import { readProductionPiConfig } from './production-pi-config.js';
 import { parseProductionPiConfig } from './production-pi-config.js';
@@ -39,7 +39,8 @@ export interface ProductionPiBootstrap {
 }
 
 /** Returns an empty catalog until the operator explicitly installs private pi/runtime.json. */
-export async function productionPiOptions(dataRoot: string): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+export async function productionPiOptions(dataRoot: string, commandProcessBackend: CommandProcessBackend = 'native'): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+  if (commandProcessBackend !== 'native' && commandProcessBackend !== 'execa') throw new TypeError('Unknown command execution backend');
   dataRoot = existsSync(dataRoot) ? realpathSync(dataRoot) : dataRoot;
   const config = readProductionPiConfig(dataRoot);
   if (!config) return { capabilityCatalog: createStaticRuntimeCapabilityCatalog([]), executionReadiness: productionExecutionReadiness(dataRoot) };
@@ -57,7 +58,7 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
   let effectiveSettings: Parameters<WorkRuntimeFactory>[0]['effectiveSettings'];
   const workRuntimeFactory: WorkRuntimeFactory = context => {
     if (context.effectiveSettings) effectiveSettings = context.effectiveSettings;
-    const processPort = createCommandProcessAdapter();
+    const processPort = createCommandProcessAdapter({ backend: commandProcessBackend });
     const handles = new Map<string, CommandProcessHandle>();
     const proofs = new WeakMap<object, WorkResourceSnapshot>();
     const base = createPiWorkRuntimeFactory({

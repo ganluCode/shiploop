@@ -107,7 +107,7 @@ export interface HostStartEntryIo {
 /** 受信测试注入（锁预算/原生适配器路径/能力目录）；绝非 argv/env 行为。 */
 export interface HostStartEntryOverrides {
   readonly startOptions?: Partial<
-    Pick<HostStartOptions, 'lockTimeoutMs' | 'nativeAddonPath' | 'capabilityCatalog'>
+    Pick<HostStartOptions, 'lockTimeoutMs' | 'nativeAddonPath' | 'capabilityCatalog' | 'commandProcessBackend'>
   >;
 }
 
@@ -167,7 +167,7 @@ export async function runHostStartEntry(
 
   try {
     const production = overrides?.startOptions?.capabilityCatalog === undefined
-      ? await productionPiOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()))
+      ? await productionPiOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()), overrides?.startOptions?.commandProcessBackend)
       : { capabilityCatalog: overrides.startOptions.capabilityCatalog };
     const startOptions: HostStartOptions = {
       ...production,

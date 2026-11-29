@@ -199,6 +199,21 @@ export interface CommandProcessAdapterOptions {
   readonly stopProbe?: StopEscalationProbe;
 }
 
+export type CommandProcessBackend = 'native' | 'execa';
+export type TrustedCommandProcessFactory = (options: CommandProcessAdapterOptions) => CommandProcessPort;
+
+/**
+ * Trusted assembly captures the backend once. The optional creator is only for
+ * controlled composition tests; request data never reaches this boundary.
+ */
+export function createCommandProcessFactory(
+  backend: CommandProcessBackend | undefined = 'native',
+  creator: TrustedCommandProcessFactory = createCommandProcessAdapter,
+): () => CommandProcessPort {
+  if (backend !== 'native' && backend !== 'execa') throw new TypeError('Unknown command execution backend');
+  return () => creator({ backend });
+}
+
 /**
  * Trusted assembly option only; never request-controlled platform capability negotiation.
  * F-010: cancel/timeout/output-overflow/consumer-close all funnel into ONE bounded stop
