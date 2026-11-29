@@ -160,6 +160,12 @@ export function createCodexEventProjector(options: CodexProjectionInput) {
   let sequence = 0;
   let nativeSessionId: string | null = null;
   let terminal = false;
+  let terminalState: 'completed' | 'failed' | 'conflict' | null = null;
+  function markTerminal(state: 'completed' | 'failed'): void {
+    terminal = true;
+    if (terminalState === null) terminalState = state;
+    else if (terminalState !== state) terminalState = 'conflict';
+  }
   const diagnostics: string[] = [];
   const gaps: string[] = [];
   const seen = new Set<string>();
@@ -183,14 +189,14 @@ export function createCodexEventProjector(options: CodexProjectionInput) {
       return diagnostic('session_started');
     }
     if (type === 'turn.completed') {
-      terminal = true;
+      markTerminal('completed');
       const usage = object(value.usage);
       const report: RuntimeUsageReport = { basis: 'reported', inputTokens: numberOrNull(usage?.input_tokens),
         outputTokens: numberOrNull(usage?.output_tokens), costUsdMicros: null,
         completeness: usage === null ? 'unknown' : 'partial', accounting: 'incremental', coverage: 'reported' };
       return emit('usage', { kind: 'usage', usage: report });
     }
-    if (type === 'turn.failed' || type === 'error') { terminal = true; return diagnostic('native_failure'); }
+    if (type === 'turn.failed' || type === 'error') { markTerminal('failed'); return diagnostic('native_failure'); }
     if (type !== 'item.started' && type !== 'item.completed') {
       gaps.push('unknown_event'); addDiagnostic('unknown_event'); return diagnostic('unknown_event');
     }
@@ -216,6 +222,7 @@ export function createCodexEventProjector(options: CodexProjectionInput) {
     diagnostics: () => [...diagnostics],
     gaps: () => [...new Set(gaps)],
     projectedTerminal: () => terminal,
+    terminalState: () => terminalState,
     nativeSessionId: () => nativeSessionId,
   };
 }
