@@ -233,17 +233,37 @@ it('collects queued, real entry, committed Attempt and actual Run termination th
     expect(f.spans()).toHaveLength(0);
     db.exec("UPDATE runs SET status='running',started_at=1100; UPDATE sessions SET status='started',started_at=1100; UPDATE attempts SET status='executing'");
     append(3, 'work.session.updated', 'session', 'session', 1100, { status: 'started' }); progress.tick();
-    expect(f.observer.context({ projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt' })).toBeDefined();
+    const attemptContext = f.observer.context({ projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt' });
+    const runContext = f.observer.context({ projectId: 'project', runId: 'run' });
+    const sessionContext = f.observer.context({ projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt', sessionId: 'session' });
+    expect(attemptContext).toBeDefined();
+    expect(runContext).toBeDefined();
+    expect(sessionContext).toBeDefined();
+    expect(sessionContext?.traceId).toBe(runContext?.traceId);
     db.exec("UPDATE attempts SET status='succeeded',ended_at=1300; UPDATE tasks SET status='passed'");
     append(4, 'task.terminal', 'task', 'task', 1300, { status: 'passed', resultCategory: 'passed', attemptId: 'attempt', runId: 'run', resultRef: null });
     progress.tick(); progress.tick();
     expect(f.spans()).toHaveLength(1);
+    expect(f.spans()[0].name).toBe('shiploop.task_attempt');
+    expect(f.spans()[0].spanContext().spanId).toBe(attemptContext?.spanId);
+    expect(f.spans()[0].parentSpanContext?.spanId).toBe(runContext?.spanId);
     expect(f.spans()[0].attributes).toMatchObject({ attemptId: 'attempt', status: 'succeeded' });
-    expect(f.observer.diagnostics().active).toBe(1);
+    // No Session finish fact was recorded: Attempt success must not imply Session success.
+    expect(f.observer.diagnostics().active).toBe(2);
+    expect(f.spans().filter(s => s.name === 'shiploop.run' || s.name === 'shiploop.session')).toHaveLength(0);
     db.exec("UPDATE runs SET status='failed'");
     append(5, 'execution.run.ended', 'run', 'run', 1400, { status: 'failed' }); progress.tick();
-    expect(f.spans()).toHaveLength(2);
-    expect(f.spans()[1].attributes.status).toBe('failed');
+    expect(f.spans()).toHaveLength(3);
+    const sessionSpan = f.spans().find(s => s.name === 'shiploop.session');
+    expect(sessionSpan?.spanContext().spanId).toBe(sessionContext?.spanId);
+    expect(sessionSpan?.parentSpanContext?.spanId).toBe(attemptContext?.spanId);
+    expect(sessionSpan?.attributes).toMatchObject({ sessionId: 'session', status: 'interrupted', partial: true });
+    expect(sessionSpan?.status.code).not.toBe(1);
+    const runSpan = f.spans().find(s => s.name === 'shiploop.run');
+    expect(runSpan?.spanContext().spanId).toBe(runContext?.spanId);
+    expect(runSpan?.attributes.status).toBe('failed');
+    expect(runSpan?.status.code).toBe(2);
+    expect(f.observer.diagnostics().active).toBe(0);
   } finally { progress.close(); f.observer.close(); await f.provider.shutdown(); db.close(); box.cleanup(); }
 });
 
