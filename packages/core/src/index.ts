@@ -12,6 +12,8 @@
  * - 不反向依赖 shiploop-host / shiploop-cli；
  * - 加载本模块没有副作用：不监听端口、不启动进程、不写用户数据。
  */
+export { createRunTraceObserver, DEFAULT_RUN_TRACE_LIMITS } from './application/run-trace.js';
+export type { RunTraceObserver, RunTraceSink, RunTraceSpan, RunTraceContext, RunTraceAttemptResult, RunTraceLimits } from './ports/run-trace.js';
 export * from './ports/batch-delivery-commands.js';
 export * from './ports/batch-repair-authorization.js';
 export * from './ports/notification-delivery.js';

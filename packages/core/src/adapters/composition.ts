@@ -218,6 +218,8 @@ import { createExecutionPreflight } from './execution-preflight.js';
 import { observeExecutionPreflight } from '../application/execution-preflight-observation.js';
 import { readRunProgress } from './fs/run-progress-query.js';
 import { readRunObservationSnapshot } from './sqlite/run-observation-snapshot.js';
+import { createRunTraceObserver } from '../application/run-trace.js';
+import type { RunTraceSink, RunTraceObserver } from '../ports/run-trace.js';
 import { runObservationLogFields } from '../application/run-observation.js';
 import { createLocalOwnerPrincipal } from '../ports/authorization.js';
 import type { ExecutionPreviewPort } from '../application/execution-preview.js';
@@ -349,6 +351,8 @@ const OPERATION = 'CoreApplication.open';
 export interface CoreApplicationOptions {
   /** Trusted minimum operational severity; defaults to info. */
   readonly logLevel?: LogLevel;
+  /** Trusted optional instance sink; absence leaves tracing disabled. */
+  readonly runTraceSink?: RunTraceSink;
   readonly debugHostInstanceId?: string;
   readonly debugSourceRevision?: string;
   /** Host sets this under the writer lock, before any trusted adapter factory runs. */
@@ -434,6 +438,7 @@ export interface CoreApplication {
   createWorkToolChannel(authority: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>): ReturnType<typeof createWorkToolChannel>;
   readonly workExecution: WorkExecution;
   readonly executionProgress: ReturnType<typeof createExecutionProgressLog>;
+  readonly runTrace: RunTraceObserver;
   readonly logger: StructuredLogger;
   closeDiagnostics(): Promise<boolean>;
   readonly workspaceCleanupRuntime: ReturnType<typeof createWorkspaceCleanupRuntime>;
@@ -606,7 +611,7 @@ export interface CoreApplication {
 }
 
 const ALLOWED_OPTION_KEYS = [
-  'debugHostInstanceId', 'debugSourceRevision', 'logLevel',
+  'debugHostInstanceId', 'debugSourceRevision', 'logLevel', 'runTraceSink',
   'workStartupRecoveryRequired',
   'maintenanceGate',
   'workRuntimeFactory',
@@ -835,6 +840,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
 
   const operationalLogging = createOperationalLogging({ level: object.logLevel as LogLevel | undefined });
   const logger = operationalLogging.logger.child({ stage: 'core', ...(object.debugHostInstanceId ? { hostInstanceId: object.debugHostInstanceId as string } : {}) });
+  const runTrace = createRunTraceObserver({ sink: object.runTraceSink as RunTraceSink | undefined,
+    nowUtcMs: object.nowUtcMs as (() => number) | undefined });
   let openedDebug: ExecutionDebug | undefined;
   try {
     const debugIdentities = new Map<string, import('../ports/execution-debug.js').DebugScope>();
@@ -944,6 +951,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(maintenanceGate === undefined ? {} : { maintenanceGate }),
     }));
     const executionProgress = createExecutionProgressLog({ session, dataRoot: basePathService.dataRoot(),
+      ...(object.runTraceSink ? { onObservation: runTrace.observe, onAttemptResult: runTrace.finishAttempt } : {}),
       mirrorLogger: logger.child({ stage: 'execution' }),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       onError: () => { logger.log('warn', 'execution.progress.unavailable', { errorCode: 'execution_progress_log_unavailable' }); },
@@ -1184,6 +1192,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       }), { hostInstanceId: randomUUID(), ...(nowUtcMs === undefined ? {} : { now: nowUtcMs }),
         emit: event => {
           if (event.runId && executionProgress.observe(event)) return;
+          runTrace.observe(event);
           const fields = runObservationLogFields(event);
           if (fields) return logger.log('info', 'execution.progress.execution_preflight_completed', fields);
         },
@@ -1800,6 +1809,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       capabilityCatalog, runtimeFactory: dataRestoreIsolation ? undefined : object.workRuntimeFactory as WorkRuntimeFactory | undefined,
       notificationWake: () => notificationRuntime.wake(), deliveryWake: () => batchFinalizationRuntime?.wake(),
       recordingMode: object.workRecordingMode as CoreApplicationOptions['workRecordingMode'], nowUtcMs, readReworkScene, startupRecovery,
+      onRunEntered: executionProgress.enterRun,
       ...(object.finalizationExecution === undefined ? {} : {
         finalizationExecution: object.finalizationExecution as FinalizationExecutionPort,
       }),
@@ -2291,6 +2301,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       notificationProjection,
       notificationRuntime,
       executionProgress,
+      runTrace,
       logger,
       closeDiagnostics: () => operationalLogging.close().catch(() => false),
       workspaceCleanupRuntime,
@@ -2332,6 +2343,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         if(batchDeliveryRuntime.activeCount()>0) throw new StorageError('conflict','CoreApplication.close','Batch 集成尚未确认停止');
         notificationRuntime.close();
         executionProgress.close();
+        runTrace.close();
         void executionDebug.close();
         void operationalLogging.close().catch(() => false);
         session.close();
@@ -2339,6 +2351,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     };
     return application;
   } catch (error) {
+    runTrace.close();
     try { await openedDebug?.close(); } catch { /* auxiliary cleanup */ }
     await operationalLogging.close().catch(() => false);
     try {
