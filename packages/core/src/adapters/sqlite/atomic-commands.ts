@@ -3,6 +3,8 @@
  * 不调用异步 StateStore/CommandReceiptStore，也不嵌套事务。
  * P02-3 / F-007 起组合基线窄存储原语（ports/baseline-store.ts 的事务面）。
  */
+import { guardRunPause } from '../../ports/run-verification-poc/fact-adapter.js';
+import { createSqlitePauseFactReader } from './run-verification-poc.js';
 import { StorageError } from '../../ports/errors.js';
 import type { FeatureFinalizationRecord } from '../../ports/feature-finalization.js';
 import type { AtomicCommandStore, CommandTransaction } from '../../ports/atomic-commands.js';
@@ -21,6 +23,7 @@ import type { SqliteStateStoreOptions } from './state-store.js';
 export function createSqliteAtomicCommandStore(
   session: SqliteStorageSession,
   options: SqliteStateStoreOptions = {},
+  poc: { readonly runPause?: boolean } = {},
 ): AtomicCommandStore {
   const state = createSqliteStateAccess(session, options);
   const receipts = createSqliteCommandReceiptAccess(session, options);
@@ -302,7 +305,10 @@ export function createSqliteAtomicCommandStore(
           registerRunDispatchIntent: guarded(executions.registerRunDispatchIntentInTransaction),
           getRunDispatchIntent: guarded(executions.getRunDispatchIntentInTransaction),
           listRunDispatchIntents: guarded(executions.listRunDispatchIntentsInTransaction),
-          requestExecutionPause: guarded(executions.requestExecutionPauseInTransaction),
+          requestExecutionPause: guarded((input: import('../../ports/execution-store.js').ExecutionPauseInput) => poc.runPause
+            ? guardRunPause(input, createSqlitePauseFactReader(session, executions.getExecutionRunInTransaction),
+              executions.requestExecutionPauseInTransaction, (options.nowUtcMs ?? Date.now)())
+            : executions.requestExecutionPauseInTransaction(input)),
           requestExecutionCancel: guarded(executions.requestExecutionCancelInTransaction),
           recordExecutionStopManualAction: guarded(executions.recordExecutionStopManualActionInTransaction),
           resumeExecution: guarded(executions.resumeExecutionInTransaction),

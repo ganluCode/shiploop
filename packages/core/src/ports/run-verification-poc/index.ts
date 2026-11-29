@@ -4,3 +4,5 @@ export * from './compatibility.js';
 export * from './rejections.js';
 export * from './run-machine.js';
 export * from './verification-machine.js';
+export * from './transaction-guard.js';
+export * from './fact-adapter.js';
