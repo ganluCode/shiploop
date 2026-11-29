@@ -1,3 +1,4 @@
+import type { TraceUsageReader, TraceUsageScope } from './run-trace-usage.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { projectRunObservation } from './run-observation.js';
 import { projectTraceExportFields, projectTraceObservation } from './trace-observation.js';
@@ -32,7 +33,7 @@ function validContext(value: RunTraceContext | undefined): RunTraceContext | und
 }
 
 /** A bounded projection of committed facts. No polling, execution, persistence or global context manager. */
-export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?: () => number; limits?: Partial<RunTraceLimits> } = {}): RunTraceObserver {
+export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?: () => number; limits?: Partial<RunTraceLimits>; readUsage?: TraceUsageReader } = {}): RunTraceObserver {
   const limits = { ...DEFAULT_RUN_TRACE_LIMITS };
   for (const name of Object.keys(limits) as (keyof RunTraceLimits)[]) {
     const value = options.limits?.[name];
@@ -65,7 +66,9 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
     }
     dedup.set(key, { at, expires: now() + limits.dedupTtlMs });
   }
-  function end(entry: Entry, at: number, attributes: RunTraceAttributes) {
+  let usageInFlight = 0;
+  const usageReads = new Set<(attributes: RunTraceAttributes) => void>();
+  function end(entry: Entry, at: number, attributes: RunTraceAttributes, usageScope?: TraceUsageScope) {
     active.delete(entry.key);
     // Do not retain ended SDK Span objects (or their event buffers).
     while (ended.size >= limits.maxEnded) {
@@ -73,7 +76,27 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
     }
     ended.set(entry.key, { ids: entry.ids, context: entry.context, at: Math.max(at, entry.at), expires: now() + limits.endedTtlMs });
     remember(`ended:${entry.key}`, Math.max(at, entry.at));
-    safe(() => entry.span.end(Math.max(at, entry.at), attributes));
+    const finish = (usage: RunTraceAttributes = {}) => safe(() => entry.span.end(Math.max(at, entry.at), { ...usage, ...attributes }));
+    if (!usageScope || !options.readUsage) { finish(); return; }
+    if (closed || usageInFlight >= Math.min(32, limits.maxActive)) {
+      gap(); finish({ 'usage.gaps': closed ? 'reader_closed' : 'reader_capacity', 'usage.completeness': 'partial' }); return;
+    }
+    // Capture the reader snapshot immediately, but never await it on the business path.
+    // Bounds include outstanding reads even after their Span left the active map.
+    let done = false;
+    const settle = (attrs: RunTraceAttributes) => {
+      if (done) return;
+      done = true; clearTimeout(timer); usageReads.delete(settle); finish(attrs);
+    };
+    const unavailable = (reason: string) => { if (done) return; gap(); settle({ 'usage.gaps': reason, 'usage.completeness': 'partial' }); };
+    const timer = setTimeout(() => unavailable('reader_timeout'), 1000);
+    timer.unref(); usageReads.add(settle); usageInFlight++;
+    try {
+      void options.readUsage(Object.freeze({ ...entry.ids }), usageScope).then(attrs => {
+        usageInFlight--;
+        if (attrs) settle(attrs); else unavailable('reader_unavailable');
+      }, () => { usageInFlight--; unavailable('reader_unavailable'); });
+    } catch { usageInFlight--; unavailable('reader_unavailable'); }
   }
   function sweep() {
     const time = now();
@@ -220,7 +243,7 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
           end(entry, at, { status: e.status, ...projectTraceExportFields({ errorCode: e.errorCode, durationMs: e.durationMs }),
             ...(e.runtimeStatus === undefined ? {} : { runtimeStatus: e.runtimeStatus }),
             ...(e.recordingComplete === undefined ? {} : { recordingComplete: e.recordingComplete }),
-            ...(e.stopConfirmed === undefined ? {} : { stopConfirmed: e.stopConfirmed }) });
+            ...(e.stopConfirmed === undefined ? {} : { stopConfirmed: e.stopConfirmed }) }, 'session');
           return;
         }
         if (!root) { gap(); return; }
@@ -265,7 +288,7 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
             for (const child of active.values()) if (child.key !== root && child.runKey === root) {
               end(child, at, { status: 'interrupted', partial: true }); gap();
             }
-            end(entry, at, { status: e.status, ...(!['succeeded', 'failed', 'cancelled'].includes(e.status) ? { partial: true } : {}) });
+            end(entry, at, { status: e.status, ...(!['succeeded', 'failed', 'cancelled'].includes(e.status) ? { partial: true } : {}) }, 'run');
           } else { remember(`ended:${root}`, at); gap(); }
           return;
         }
@@ -293,7 +316,7 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
         const entry = active.get(key);
         if (!entry) { remember(`ended:${key}`, at); gap(); return; }
         if (!matches(entry.ids, ids) || at < entry.at) { gap(); return; }
-        end(entry, at, { status: input.status, ...(input.status === 'interrupted' ? { partial: true } : {}) });
+        end(entry, at, { status: input.status, ...(input.status === 'interrupted' ? { partial: true } : {}) }, 'attempt');
       });
     },
     context: ids => safe(() => context(ids)),
@@ -308,6 +331,7 @@ export function createRunTraceObserver(options: { sink?: RunTraceSink; nowUtcMs?
       closed = true;
       for (const entry of active.values()) safe(() => end(entry, now(), { status: 'interrupted', partial: true }));
       if (pending.size) gap();
+      for (const settle of usageReads) settle({ 'usage.gaps': 'reader_closed', 'usage.completeness': 'partial' });
       pending.clear(); active.clear(); ended.clear(); dedup.clear(); local.disable();
     },
     diagnostics() {

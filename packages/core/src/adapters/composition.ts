@@ -1,3 +1,4 @@
+import { readReportTraceUsage, type TraceUsageReader } from '../application/run-trace-usage.js';
 /**
  * P01-3 / F-012 Core 装配公共入口（adapters 层组合根：把 SQLite/文件适配器接到
  * ports，并装配 application 用例；契约区不反向依赖本模块）。
@@ -840,7 +841,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
 
   const operationalLogging = createOperationalLogging({ level: object.logLevel as LogLevel | undefined });
   const logger = operationalLogging.logger.child({ stage: 'core', ...(object.debugHostInstanceId ? { hostInstanceId: object.debugHostInstanceId as string } : {}) });
-  const runTrace = createRunTraceObserver({ sink: object.runTraceSink as RunTraceSink | undefined,
+  let traceUsageReader: TraceUsageReader | undefined;
+  const runTrace = createRunTraceObserver({ readUsage: (ids, scope) => traceUsageReader?.(ids, scope) ?? Promise.resolve(undefined), sink: object.runTraceSink as RunTraceSink | undefined,
     nowUtcMs: object.nowUtcMs as (() => number) | undefined });
   let openedDebug: ExecutionDebug | undefined;
   try {
@@ -2162,6 +2164,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       dataRootIdentity: computeDataRootIdentity(basePathService.dataRoot()),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
+
+    traceUsageReader = async (ids, scope) => {
+      const report = await queryService.getFeatureReport(createLocalOwnerPrincipal(), { projectId: ids.projectId, featureId: ids.featureId });
+      return readReportTraceUsage(report, ids, scope);
+    };
 
     // P05-1 / F-011：规划上下文/候选只读授权查询（复用同一 queryStore 窄端口
     // 与既有预算/制品设施；候选正文与 F-006 提交入口同一完整性界）。

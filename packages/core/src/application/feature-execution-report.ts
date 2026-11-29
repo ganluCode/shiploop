@@ -89,9 +89,12 @@ export function buildFeatureExecutionReport(
       cacheWriteTokens: normalizedUsage?.totals.cacheWriteTokens ?? null,
     };
     const reportUsage: RuntimeUsageReport | null = usage ?? (attempt.usageSummary === null ||
-      [attempt.usageSummary.inputTokens, attempt.usageSummary.outputTokens, attempt.usageSummary.costMicros].every(value => value === null)
+      [attempt.usageSummary.inputTokens, attempt.usageSummary.outputTokens, attempt.usageSummary.costMicros, attempt.usageSummary.cacheReadTokens ?? null, attempt.usageSummary.cacheWriteTokens ?? null].every(value => value === null)
       ? null : { basis: session?.runtime === 'fake' ? 'synthetic' : 'reported', inputTokens: attempt.usageSummary.inputTokens,
         outputTokens: attempt.usageSummary.outputTokens, costUsdMicros: attempt.usageSummary.costMicros,
+        cacheReadTokens: attempt.usageSummary.cacheReadTokens ?? null, cacheWriteTokens: attempt.usageSummary.cacheWriteTokens ?? null,
+        ...(attempt.usageSummary.cacheReadIncludedInInput === undefined ? {} : { cacheReadIncludedInInput: attempt.usageSummary.cacheReadIncludedInInput }),
+        ...(attempt.usageSummary.cacheWriteIncludedInInput === undefined ? {} : { cacheWriteIncludedInInput: attempt.usageSummary.cacheWriteIncludedInInput }),
         completeness: 'partial', coverage: 'partial', accounting: 'unknown' });
     if (usageSummary.inputTokens === null || usageSummary.outputTokens === null || usageSummary.costMicros === null) issues.push('usage_partial');
     if (reportUsage !== null) {
@@ -150,7 +153,7 @@ export function buildFeatureExecutionReport(
         wallClockDurationMs: completeDimensionTimes ? Math.max(...ends) - Math.min(...starts) : null,
         coverage: node.aggregate.coverage, accounting: node.aggregate.accounting, diagnostics: node.aggregate.diagnostics };
     });
-  const usage = { attempts: usageProjection.attempts, tasks: usageProjection.tasks, runs: usageProjection.runs,
+  const usage = { sessions: usageProjection.sessions, attempts: usageProjection.attempts, tasks: usageProjection.tasks, runs: usageProjection.runs,
     feature: usageProjection.feature, dimensions: modelDimensions, aggregate: usageProjection.feature.aggregate };
   const taskUsage = new Map(usageProjection.tasks.map(node => [node.id, node.aggregate]));
   const taskTiming = (history: readonly (typeof attempts[number])[]) => {
