@@ -93,6 +93,31 @@ export interface ProjectStrategiesV1 {
   readonly agentOverrides?: Record<string, ConfiguredRuntimeStrategy>;
 }
 
+/** P09-11 Harness 配置的规范化运行时策略扩展。运行时能力由可信注册目录核验。 */
+export interface HarnessRetryPolicyV1 {
+  readonly attempts: number;
+  readonly backoffMs: number;
+}
+export interface HarnessFallbackPolicyV1 {
+  readonly strategies: readonly RuntimeStrategyV1[];
+  readonly policy?: 'on_transient' | 'on_quota' | 'on_authentication' | 'always';
+}
+export interface HarnessConfigurationV1 {
+  /** 用户输入标识；pi_agent 与历史注册标识 pi 的解析由 RuntimeRegistry 完成。 */
+  readonly runtime: string;
+  readonly provider?: string;
+  readonly model?: string;
+  readonly credentialRef?: string;
+  readonly sandbox?: string;
+  readonly allowedCommands?: readonly string[];
+  /** 规范化后的工作/工具超时（毫秒）；输入 timeout 的唯一规范化结果。 */
+  readonly timeoutMs?: number;
+  readonly retry?: HarnessRetryPolicyV1;
+  readonly fallback?: HarnessFallbackPolicyV1;
+  readonly codemode?: boolean;
+  readonly locale?: WorkflowLocale;
+}
+
 /* ------------------------------------------------------------------ *
  * F-008 政策子集（非敏感政策；数值均为有界整数，越界/非法一律拒绝）。
  * 数值上限是 P01-3 实施契约值（设计未给定），见契约文档 §9-2 请求核对。
@@ -286,6 +311,7 @@ export interface SettingsPayloadV2 {
   readonly locale?: WorkflowLocale;
   readonly schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
   readonly strategies?: ProjectStrategiesV1;
+  readonly harness?: HarnessConfigurationV1;
   readonly policies?: SettingsPoliciesV2;
   /** Project-only, Core-managed resource section. Generic settings writes cannot supply it. */
   readonly projectResources?: ProjectResourceSettings;
@@ -302,7 +328,7 @@ export type SettingsScope =
   | { readonly kind: 'global' }
   | { readonly kind: 'project'; readonly projectId: string };
 
-const PAYLOAD_KEYS = ['schemaVersion', 'locale', 'strategies', 'policies', 'projectResources'] as const;
+const PAYLOAD_KEYS = ['schemaVersion', 'locale', 'strategies', 'harness', 'policies', 'projectResources'] as const;
 const STRATEGIES_KEYS = ['defaultStrategy', 'modelMap', 'purposeStrategies', 'agentOverrides'] as const;
 const STRATEGY_ENTRY_KEYS = ['runtime', 'provider', 'model', 'credentialRef', 'endpointRef'] as const;
 const MODEL_MAP_KEYS = ['low', 'medium', 'high'] as const;
@@ -352,6 +378,78 @@ function validateSecretReference(value: unknown, context: ValidationContext, fie
     }
   }
   return reference;
+}
+
+function validateCommandList(value: unknown, context: ValidationContext, field: string): readonly string[] {
+  if (!Array.isArray(value) || value.length > 64) throw validationError(context, field, '必须是最多 64 项的命令数组');
+  const result = value.map((item, index) => {
+    const command = requireNonEmptyString(item, context, `${field}[${index}]`);
+    if (!/^[A-Za-z0-9._:/-]{1,128}$/.test(command)) {
+      throw validationError(context, `${field}[${index}]`, '命令只能包含安全标识字符');
+    }
+    return command;
+  });
+  if (new Set(result).size !== result.length) throw validationError(context, field, '命令数组不得重复');
+  return result;
+}
+
+export function validateHarnessConfiguration(value: unknown, context: ValidationContext, field: string): HarnessConfigurationV1 {
+  const raw = requirePlainObject(value, context, field);
+  rejectUnknownKeys(raw, ['runtime', 'provider', 'model', 'credentialRef', 'sandbox', 'allowedCommands', 'timeout', 'timeoutMs', 'retry', 'fallback', 'codemode', 'locale'], context, field);
+  const runtime = requireNonEmptyString(raw.runtime, context, `${field}.runtime`);
+  const result: {
+    runtime: string; provider?: string; model?: string; credentialRef?: string; sandbox?: string;
+    allowedCommands?: readonly string[]; timeoutMs?: number; retry?: HarnessRetryPolicyV1;
+    fallback?: HarnessFallbackPolicyV1; codemode?: boolean; locale?: WorkflowLocale;
+  } = { runtime };
+  for (const key of ['provider', 'model', 'sandbox'] as const) {
+    if (raw[key] !== undefined) result[key] = requireNonEmptyString(raw[key], context, `${field}.${key}`);
+  }
+  if (raw.credentialRef !== undefined) result.credentialRef = validateSecretReference(raw.credentialRef, context, `${field}.credentialRef`);
+  if (raw.allowedCommands !== undefined) result.allowedCommands = validateCommandList(raw.allowedCommands, context, `${field}.allowedCommands`);
+  if (raw.timeout !== undefined && raw.timeoutMs !== undefined) throw validationError(context, field, 'timeout 与 timeoutMs 不得同时提供');
+  if (raw.timeoutMs !== undefined) result.timeoutMs = validateBoundedInteger(raw.timeoutMs, context, `${field}.timeoutMs`, WORK_TIMEOUT_MS_MIN, WORK_TIMEOUT_MS_MAX);
+  if (raw.timeout !== undefined) {
+    const timeout = typeof raw.timeout === 'number' ? raw.timeout : requirePlainObject(raw.timeout, context, `${field}.timeout`);
+    if (typeof timeout === 'number') result.timeoutMs = validateBoundedInteger(timeout, context, `${field}.timeout`, WORK_TIMEOUT_MS_MIN, WORK_TIMEOUT_MS_MAX);
+    else {
+      rejectUnknownKeys(timeout, ['ms'], context, `${field}.timeout`);
+      result.timeoutMs = validateBoundedInteger(timeout.ms, context, `${field}.timeout.ms`, WORK_TIMEOUT_MS_MIN, WORK_TIMEOUT_MS_MAX);
+    }
+  }
+  if (raw.retry !== undefined) {
+    if (typeof raw.retry === 'number') result.retry = { attempts: validateBoundedInteger(raw.retry, context, `${field}.retry`, 0, 10), backoffMs: 0 };
+    else {
+      const retry = requirePlainObject(raw.retry, context, `${field}.retry`);
+      rejectUnknownKeys(retry, ['attempts', 'backoffMs'], context, `${field}.retry`);
+      result.retry = {
+        attempts: validateBoundedInteger(retry.attempts, context, `${field}.retry.attempts`, 0, 10),
+        backoffMs: validateBoundedInteger(retry.backoffMs, context, `${field}.retry.backoffMs`, 0, 60_000),
+      };
+    }
+  }
+  if (raw.fallback !== undefined) {
+    const fallback = requirePlainObject(raw.fallback, context, `${field}.fallback`);
+    rejectUnknownKeys(fallback, ['strategies', 'policy'], context, `${field}.fallback`);
+    if (!Array.isArray(fallback.strategies) || fallback.strategies.length > 32) throw validationError(context, `${field}.fallback.strategies`, 'bounded_array_required');
+    const seen = new Set<string>();
+    const strategies = fallback.strategies.map((item, index) => {
+      const strategy = validateRuntimeStrategy(item, context, `${field}.fallback.strategies[${index}]`);
+      const identity = JSON.stringify([strategy.runtime, strategy.provider, strategy.model]);
+      if (seen.has(identity)) throw validationError(context, `${field}.fallback.strategies[${index}]`, 'duplicate_fallback_strategy');
+      seen.add(identity); return strategy;
+    });
+    if (fallback.policy !== undefined && !['on_transient', 'on_quota', 'on_authentication', 'always'].includes(String(fallback.policy))) {
+      throw validationError(context, `${field}.fallback.policy`, 'unsupported_fallback_policy');
+    }
+    result.fallback = { strategies, ...(fallback.policy === undefined ? {} : { policy: fallback.policy as HarnessFallbackPolicyV1['policy'] }) };
+  }
+  if (raw.codemode !== undefined) {
+    if (typeof raw.codemode !== 'boolean') throw validationError(context, `${field}.codemode`, '必须为布尔值');
+    result.codemode = raw.codemode;
+  }
+  if (raw.locale !== undefined) result.locale = resolveWorkflowLocale(raw.locale, context);
+  return result;
 }
 
 /**
@@ -844,6 +942,7 @@ export function validateSettingsPayload(value: unknown, context: ValidationConte
     schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
     locale?: WorkflowLocale;
     strategies?: ProjectStrategiesV1;
+    harness?: HarnessConfigurationV1;
     policies?: SettingsPoliciesV2;
     projectResources?: ProjectResourceSettings;
   } = {
@@ -857,6 +956,9 @@ export function validateSettingsPayload(value: unknown, context: ValidationConte
   }
   if (object.strategies !== undefined) {
     result.strategies = validateProjectStrategies(object.strategies, context, 'payload.strategies');
+  }
+  if (object.harness !== undefined) {
+    result.harness = validateHarnessConfiguration(object.harness, context, 'payload.harness');
   }
   if (object.policies !== undefined) {
     result.policies = validateSettingsPolicies(object.policies, context, 'payload.policies');

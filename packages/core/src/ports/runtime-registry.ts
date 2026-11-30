@@ -43,6 +43,8 @@ export interface RuntimeAdapterDescriptor {
   readonly providers: readonly ProviderCapabilityDescriptor[];
   readonly permissionGrants: readonly string[];
   readonly isolationModes: readonly string[];
+  /** User-facing aliases supplied by trusted composition; never inferred from vendor names. */
+  readonly inputAliases?: readonly string[];
 }
 
 export interface RuntimeRegistryEntry {
@@ -55,6 +57,19 @@ export interface RuntimeRegistryEntry {
 
 export interface RuntimeRegistry {
   resolve(runtimeId: string): RuntimeRegistryEntry | undefined;
+  resolveInput?(inputRuntime: string): { readonly runtimeId: string; readonly entry: RuntimeRegistryEntry } | undefined;
+}
+
+export interface RuntimeInputResolution {
+  readonly inputRuntime: string;
+  readonly resolvedRuntime: string;
+}
+
+export function resolveRuntimeInput(inputRuntime: string, registry: RuntimeRegistry): RuntimeInputResolution {
+  const resolved = registry.resolveInput?.(inputRuntime);
+  if (resolved !== undefined) return { inputRuntime, resolvedRuntime: resolved.runtimeId };
+  if (registry.resolve(inputRuntime) !== undefined) return { inputRuntime, resolvedRuntime: inputRuntime };
+  throw validationError(context, 'strategy.runtime', 'unknown_runtime');
 }
 
 const context: ValidationContext = { operation: 'RuntimeRegistry.create' };
@@ -95,7 +110,7 @@ export function validateRuntimeAdapterDescriptor(value: unknown): RuntimeAdapter
   const raw = requirePlainObject(value, context, field);
   rejectUnknownKeys(raw, [
     'schemaVersion', 'runtimeId', 'contractVersion', 'adapterVersion', 'sdkVersion',
-    'providers', 'permissionGrants', 'isolationModes',
+    'providers', 'permissionGrants', 'isolationModes', 'inputAliases',
   ], context, field);
   if (raw.schemaVersion !== 1) {
     descriptorError(`${field}.schemaVersion`, 'unsupported_schema_version');
@@ -114,6 +129,7 @@ export function validateRuntimeAdapterDescriptor(value: unknown): RuntimeAdapter
     providers: providerDescriptors(raw.providers, `${field}.providers`),
     permissionGrants: tokenArray(raw.permissionGrants, `${field}.permissionGrants`, 'duplicate_permission_grant'),
     isolationModes: tokenArray(raw.isolationModes, `${field}.isolationModes`, 'duplicate_isolation_mode'),
+    ...(raw.inputAliases === undefined ? {} : { inputAliases: tokenArray(raw.inputAliases, `${field}.inputAliases`, 'duplicate_input_alias') }),
   };
 }
 
@@ -139,6 +155,7 @@ export function createStaticRuntimeRegistry(
 ): RuntimeRegistry {
   if (!Array.isArray(entries)) throw validationError(context, 'entries', '必须是注册条目数组');
   const registered = new Map<string, RuntimeRegistryEntry>();
+  const aliases = new Map<string, string>();
   for (const [index, item] of entries.entries()) {
     const field = `entries[${index}]`;
     const raw = requirePlainObject(item, context, field);
@@ -149,8 +166,13 @@ export function createStaticRuntimeRegistry(
         typeof (adapter as RuntimeAdapter).start !== 'function') {
       descriptorError(`${field}.adapter`, 'adapter_must_be_injected');
     }
-    if (registered.has(descriptor.runtimeId)) {
+    if (registered.has(descriptor.runtimeId) || aliases.has(descriptor.runtimeId)) {
       descriptorError(`${field}.descriptor.runtimeId`, 'duplicate_runtime_id');
+    }
+    const inputAliases = [ ...(descriptor.runtimeId === 'pi' ? ['pi_agent'] : []), ...(descriptor.inputAliases ?? []) ];
+    for (const alias of inputAliases) {
+      if (alias === descriptor.runtimeId || aliases.has(alias) || registered.has(alias)) descriptorError(`${field}.descriptor.inputAliases`, 'duplicate_input_alias');
+      aliases.set(alias, descriptor.runtimeId);
     }
     const catalog = configuration.resolve(descriptor.runtimeId);
     if (catalog === undefined) {
@@ -197,6 +219,11 @@ export function createStaticRuntimeRegistry(
   return {
     resolve(runtimeId: string): RuntimeRegistryEntry | undefined {
       return registered.get(runtimeId);
+    },
+    resolveInput(inputRuntime: string) {
+      const runtimeId = aliases.get(inputRuntime) ?? inputRuntime;
+      const entry = registered.get(runtimeId);
+      return entry === undefined ? undefined : { runtimeId, entry };
     },
   };
 }

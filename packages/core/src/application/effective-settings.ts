@@ -44,6 +44,7 @@ import type {
   ModelComplexity,
   RetentionPolicyV2,
   ConfiguredRuntimeStrategy,
+  HarnessConfigurationV1,
   SecurityPolicyV2,
   SettingsPayload,
   StrategyPurpose,
@@ -119,6 +120,7 @@ export interface EffectivePolicies {
  */
 export interface EffectiveSettings {
   readonly locale?: WorkflowLocale;
+  readonly harness?: EffectivePolicySection<HarnessConfigurationV1>;
   readonly configured: boolean;
   readonly schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
   readonly strategies: EffectiveStrategies;
@@ -381,6 +383,12 @@ export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
     policies.retentionPolicy = retentionPolicy;
   }
 
+  const harness = projectScope?.payload.harness !== undefined
+    ? { value: projectScope.payload.harness, source: { kind: 'project_default' as const, scopeRevision: projectScope.scopeRevision, sourceKey: 'harness' } }
+    : globalScope?.payload.harness !== undefined
+      ? { value: globalScope.payload.harness, source: { kind: 'global_default' as const, scopeRevision: globalScope.scopeRevision, sourceKey: 'harness' } }
+      : undefined;
+
   const configured =
     strategies.defaultStrategy !== undefined ||
     Object.keys(strategies.modelMap).length > 0 ||
@@ -389,6 +397,7 @@ export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
 
   return {
     configured,
+    ...(harness === undefined ? {} : { harness }),
     locale: resolveWorkflowLocale(globalScope?.payload.locale),
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     strategies,

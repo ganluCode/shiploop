@@ -45,8 +45,9 @@ import {
   WORK_TIMEOUT_MS_MIN,
   validateRuntimeStrategy,
   validateConfiguredRuntimeStrategy,
+  validateHarnessConfiguration,
 } from '../ports/settings-schema.js';
-import type { ModelComplexity, RuntimeStrategyV1, ConfiguredRuntimeStrategy } from '../ports/settings-schema.js';
+import type { ModelComplexity, RuntimeStrategyV1, ConfiguredRuntimeStrategy, HarnessConfigurationV1 } from '../ports/settings-schema.js';
 import { TASK_MAX_CODE_ATTEMPTS_MAX, TASK_MAX_CODE_ATTEMPTS_MIN } from '../ports/execution-budget.js';
 import { TASK_COMPLEXITY_VALUES } from '../ports/plan-store.js';
 import type { PlanningStrategyCopy } from '../ports/planning-context.js';
@@ -95,6 +96,8 @@ export interface TaskExecutionConfigV1 {
   readonly workTimeoutMs?: number;
   /** P03-9 / F-004：单工具调用上限（创建时从政策副本冻结）。 */
   readonly toolTimeoutMs?: number;
+  /** P09-11 optional Harness input, frozen together with the Task strategy. */
+  readonly harness?: HarnessConfigurationV1;
 }
 
 /** 一次纯选择的结果：完整策略独立副本 + 来源说明（仅解释用途）。 */
@@ -117,6 +120,7 @@ const TASK_EXECUTION_CONFIG_KEYS = [
   'toolTimeoutMs',
   'fallbacks',
   'fallbackPolicy',
+  'harness',
 ] as const;
 
 /** P03-9 / F-004：从有效政策捕获的冻结时间上限（未配置不注入字段）。 */
@@ -130,6 +134,7 @@ function copyExecutionConfig(
   strategy: ConfiguredRuntimeStrategy,
   maxCodeAttempts?: number,
   timeLimits: CapturedTimeLimits = {},
+  harness?: HarnessConfigurationV1,
 ): TaskExecutionConfigV1 {
   const copy: {
     schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
@@ -143,6 +148,7 @@ function copyExecutionConfig(
     toolTimeoutMs?: number;
     fallbacks?: ConfiguredRuntimeStrategy['fallbacks'];
     fallbackPolicy?: ConfiguredRuntimeStrategy['fallbackPolicy'];
+    harness?: HarnessConfigurationV1;
   } = {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     runtime: strategy.runtime,
@@ -166,6 +172,7 @@ function copyExecutionConfig(
   if (timeLimits.toolTimeoutMs !== undefined) {
     copy.toolTimeoutMs = timeLimits.toolTimeoutMs;
   }
+  if (harness !== undefined) copy.harness = structuredClone(harness);
   return copy;
 }
 
@@ -174,9 +181,10 @@ function selectionFromEntry(
   entry: EffectiveStrategyEntry,
   maxCodeAttempts?: number,
   timeLimits: CapturedTimeLimits = {},
+  harness?: HarnessConfigurationV1,
 ): TaskStrategySelection {
   return {
-    executionConfig: copyExecutionConfig(entry.strategy, maxCodeAttempts, timeLimits),
+    executionConfig: copyExecutionConfig(entry.strategy, maxCodeAttempts, timeLimits, harness),
     configSource: entry.source.kind,
     configSourceKey: entry.source.sourceKey,
   };
@@ -238,12 +246,14 @@ export function selectTaskStrategy(input: unknown): TaskStrategySelection {
       : { toolTimeoutMs: effective.policies.executionLimits.value.toolTimeoutMs }),
   };
 
+  const harness = effective.harness?.value;
+
   // 1) 明确完整用户覆盖：优先于全部默认解析；不完整/未知键/秘密正文/非法引用在
   //    条目校验阶段明确拒绝，不回退、不从默认条目拼补。
   if (object.userOverride !== undefined) {
     const strategy = validateConfiguredRuntimeStrategy(object.userOverride, context, 'userOverride');
     return {
-      executionConfig: copyExecutionConfig(strategy, maxCodeAttempts, timeLimits),
+      executionConfig: copyExecutionConfig(strategy, maxCodeAttempts, timeLimits, harness),
       configSource: 'user_override',
       configSourceKey: TASK_STRATEGY_USER_OVERRIDE_SOURCE_KEY,
     };
@@ -254,12 +264,12 @@ export function selectTaskStrategy(input: unknown): TaskStrategySelection {
   if (complexity !== null) {
     const complexityEntry = effective.strategies.modelMap[complexity];
     if (complexityEntry !== undefined) {
-      return selectionFromEntry(complexityEntry, maxCodeAttempts, timeLimits);
+      return selectionFromEntry(complexityEntry, maxCodeAttempts, timeLimits, harness);
     }
   }
   const fallback = effective.strategies.defaultStrategy;
   if (fallback !== undefined) {
-    return selectionFromEntry(fallback, maxCodeAttempts, timeLimits);
+    return selectionFromEntry(fallback, maxCodeAttempts, timeLimits, harness);
   }
 
   // 4) 无匹配的已确认默认：明确的配置错误，不猜复杂度、不猜模型。
@@ -308,6 +318,7 @@ export function validateTaskExecutionConfig(value: unknown, operation: string): 
   }
   if (object.fallbacks !== undefined) entry.fallbacks = object.fallbacks;
   if (object.fallbackPolicy !== undefined) entry.fallbackPolicy = object.fallbackPolicy;
+  if (object.harness !== undefined) entry.harness = object.harness;
   let maxCodeAttempts: number | undefined;
   if (object.maxCodeAttempts !== undefined) {
     if (
@@ -361,7 +372,9 @@ export function validateTaskExecutionConfig(value: unknown, operation: string): 
     }
     timeLimits.toolTimeoutMs = object.toolTimeoutMs;
   }
-  return copyExecutionConfig(validateConfiguredRuntimeStrategy(entry, context, 'executionConfig'), maxCodeAttempts, timeLimits);
+  const { harness: rawHarness, ...rawStrategy } = entry;
+  const validatedHarness = rawHarness === undefined ? undefined : validateHarnessConfiguration(rawHarness, context, 'executionConfig.harness');
+  return copyExecutionConfig(validateConfiguredRuntimeStrategy(rawStrategy, context, 'executionConfig'), maxCodeAttempts, timeLimits, validatedHarness);
 }
 
 /* ------------------------------------------------------------------ *
