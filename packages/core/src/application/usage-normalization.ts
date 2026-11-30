@@ -91,12 +91,13 @@ export interface UsageProjectionRecord extends UsageObservationInput {
 }
 
 export interface UsageProjectionNode {
-  readonly scope: 'attempt' | 'task' | 'run' | 'feature';
+  readonly scope: 'session' | 'attempt' | 'task' | 'run' | 'feature';
   readonly id: string;
   readonly aggregate: UsageAggregate;
 }
 
 export interface UsageProjection {
+  readonly sessions: readonly UsageProjectionNode[];
   readonly attempts: readonly UsageProjectionNode[];
   readonly tasks: readonly UsageProjectionNode[];
   readonly runs: readonly UsageProjectionNode[];
@@ -359,6 +360,7 @@ export function buildUsageProjection(records: readonly UsageProjectionRecord[]):
   const normalized = normalizeUsageObservations(records);
   const groupAggregate = (filter: (record: UsageProjectionRecord) => boolean) =>
     aggregateUsage(normalized.filter((_, index) => filter(records[index])));
+  const sessions = [...new Set(records.map(r => r.identity.sessionId))].sort().map(id => ({ scope: 'session' as const, id, aggregate: groupAggregate(r => r.identity.sessionId === id) }));
   const attempts = [...new Set(records.map(r => r.identity.attemptId))].sort().map(id => ({ scope: 'attempt' as const, id, aggregate: groupAggregate(r => r.identity.attemptId === id) }));
   const tasks = [...new Set(records.map(r => r.taskId))].sort().map(id => ({ scope: 'task' as const, id, aggregate: groupAggregate(r => r.taskId === id) }));
   const runs = [...new Set(records.map(r => r.runId))].sort().map(id => ({ scope: 'run' as const, id, aggregate: groupAggregate(r => r.runId === id) }));
@@ -376,7 +378,7 @@ export function buildUsageProjection(records: readonly UsageProjectionRecord[]):
       (providerPart === undefined || providerPart === `provider:${r.identity.provider}`) &&
       (modelPart === undefined || modelPart === `model:${r.identity.model ?? 'unknown'}`);
   }) });
-  return { attempts, tasks, runs, feature, dimensions: Object.fromEntries(dimensionRecords) };
+  return { sessions, attempts, tasks, runs, feature, dimensions: Object.fromEntries(dimensionRecords) };
 }
 
 export const projectUsage = buildUsageProjection;

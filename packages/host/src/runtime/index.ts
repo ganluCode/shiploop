@@ -207,3 +207,6 @@ export { createProductionHarnessFactory, productionHarnessLaunchSettings } from 
 export type { ProductionHarnessRoute, ProductionHarnessLaunchSettings } from './production-harness.js';
 export { productionHarnessOptions } from './production-harness-options.js';
 export type { ProductionHarnessInstallation } from './production-harness-options.js';
+export { createRunTraceSink } from './run-trace-sink.js';
+export { createHostTelemetry } from './host-telemetry.js';
+export type { HostTelemetry, HostTelemetryConfiguration, HostTelemetryDependencies } from './host-telemetry.js';

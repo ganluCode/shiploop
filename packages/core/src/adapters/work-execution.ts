@@ -156,6 +156,8 @@ export function assembleWorkExecution(options: {
   readonly recordingMode?: RecordingMode;
   /** P07-4：业务终态事件提交后唤醒独立通知补扫；通知失败不得影响执行结算。 */
   readonly notificationWake?: () => void;
+  /** Actual finalization executor entry after committed scheduler admission; observation only. */
+  readonly onRunEntered?: (ref: { projectId: string; runId: string }) => unknown;
   /** Wake Batch integration only after Feature closeout and dispatch settlement. */
   readonly deliveryWake?: () => void;
   readonly taskVerificationFactory?: (identity: { ownerId: string; hostInstanceId: string }) => {
@@ -936,6 +938,10 @@ export function assembleWorkExecution(options: {
     ...(finalizationExecution === undefined ? {} : {
       finalization: {
         async execute(handoff: { readonly projectId: string; readonly runId: string }) {
+          try {
+            const observed = options.onRunEntered?.(handoff);
+            if (observed && typeof (observed as PromiseLike<unknown>).then === 'function') void Promise.resolve(observed).catch(() => {});
+          } catch { /* Observation cannot change finalization invocation or its outcome. */ }
           const result = await finalizationExecution!.execute({ projectId: handoff.projectId, runId: handoff.runId });
           return {
             recordHandoff: result.status === 'verification_passed'

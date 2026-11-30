@@ -20,6 +20,7 @@ import { verificationObservationId, type VerificationObservationReceipt } from '
 import { createHash, randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { RunObservationInput } from '../../ports/run-observation.js';
+import type { RunTraceAttemptResult } from '../../ports/run-trace.js';
 import { validateAttemptUsageSummary } from '../../ports/attempt-store.js';
 import { createPinoStructuredLogger } from '../logging/pino-structured-log.js';
 import { Writable } from 'node:stream';
@@ -66,6 +67,8 @@ export function createExecutionProgressLog(options: {
   logger?: StructuredLogger; mirrorLogger?: StructuredLogger; structuredEnabled?: boolean; textEnabled?: boolean;
   /** Stable opaque namespace for observation source identities; never a filesystem path. */
   streamId?: string; onGap?: (code: string, source?: Readonly<LogFields>) => void;
+  onObservation?: (event: import('../../ports/run-observation.js').RunObservationEvent) => unknown;
+  onAttemptResult?: (result: RunTraceAttemptResult) => unknown;
 }) {
   const db = options.session.database;
   const writer = createProgressLogWriter(options.dataRoot);
@@ -150,6 +153,28 @@ export function createExecutionProgressLog(options: {
     return db.prepare(`SELECT id,revision,feature_id,run_id,task_id,attempt_id,status,started_at,ended_at
       FROM verification_batches WHERE id=? AND project_id=?`).get(batchId, projectId) as VerificationFact | undefined;
   }
+  function observeAttemptResult(event: EventRow, owner: RunOwner) {
+    if (!options.onAttemptResult || !owner.taskId || !owner.attemptId) return;
+    try {
+      // Immutable ownership and the committed terminal row determine result/time.
+      // Generic "updated:true" events do not encode a historical result; never use their time as the end.
+      const columns = new Set((db.prepare('PRAGMA table_info(attempts)').all() as { name: string }[]).map(c => c.name));
+      if (!columns.has('ended_at')) { gap('progress_attempt_result_unavailable'); return; }
+      const row = db.prepare('SELECT status,ended_at,run_id,task_id,feature_id FROM attempts WHERE project_id=? AND id=?')
+        .get(owner.run.project_id, owner.attemptId) as { status: string; ended_at: number | null; run_id: string; task_id: string; feature_id: string } | undefined;
+      if (!row || row.run_id !== owner.run.id || row.task_id !== owner.taskId || row.feature_id !== owner.run.feature_id) {
+        gap('progress_identity_mismatch'); return;
+      }
+      if (!['succeeded', 'failed', 'cancelled', 'interrupted'].includes(row.status)) return;
+      if (row.ended_at === null || !Number.isSafeInteger(row.ended_at) || row.ended_at < 0 || row.ended_at > now()) {
+        gap('progress_attempt_result_unavailable'); return;
+      }
+      const result = options.onAttemptResult({ projectId: owner.run.project_id, featureId: owner.run.feature_id,
+        runId: owner.run.id, taskId: owner.taskId, attemptId: owner.attemptId, status: row.status as RunTraceAttemptResult['status'],
+        occurredAt: new Date(row.ended_at).toISOString(), source: { kind: 'state_event', streamId, eventId: event.id, sequence: event.sequence } });
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') void Promise.resolve(result).catch(() => gap('progress_observer_unavailable'));
+    } catch { gap('progress_attempt_result_unavailable'); }
+  }
   function observationFor(event: EventRow, payload: Record<string, unknown>, owner: RunOwner) {
     const git = event.aggregate_type === 'git_operation' ? gitById(owner.run.project_id, event.aggregate_id) : undefined;
     const matched = git !== undefined && git.revision === event.aggregate_revision && git.status === payload.status;
@@ -182,6 +207,10 @@ export function createExecutionProgressLog(options: {
       if (observedSources.has(projectedObservation.event.eventId)) return;
       observedSources.add(projectedObservation.event.eventId);
       if (observedSources.size > 2048) observedSources.delete(observedSources.values().next().value!);
+      try {
+        const result = options.onObservation?.(projectedObservation.event);
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') void Promise.resolve(result).catch(() => gap('progress_observer_unavailable'));
+      } catch { gap('progress_observer_unavailable'); }
     }
     let metadata: Readonly<Record<string, unknown>> | undefined;
     try { metadata = notificationIdentity(db, run.project_id, { featureId: run.feature_id, ...(taskId ? { taskId } : {}) }); }
@@ -554,7 +583,10 @@ export function createExecutionProgressLog(options: {
             }
           }
           } catch { gap('progress_run_entry_unavailable'); }
-          if (owner.taskId && owner.attemptId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) verification(owner.run,owner.taskId,owner.attemptId);
+          if (owner.taskId && owner.attemptId && (event.event_type === 'task.terminal' || event.event_type === 'task.attempt.updated')) {
+            observeAttemptResult(event, owner);
+            verification(owner.run,owner.taskId,owner.attemptId);
+          }
           emit(owner.run, event.occurred_at, node!, `event=${event.sequence}`
             + (event.execution_stage ? ` stage=${safe(event.execution_stage)}` : '')
             + ['status','reason','resultCategory','outcome'].filter(key => typeof payload[key] === 'string')
@@ -668,6 +700,22 @@ export function createExecutionProgressLog(options: {
   }
   return {
     tick,
+    /** Trusted executor hook only: invoked at actual finalization entry, never by queue admission. */
+    enterRun(ref: { projectId: string; runId: string }) {
+      if (closed || db.inTransaction) return false;
+      try {
+        const run = db.prepare('SELECT id,project_id,feature_id,batch_id,status,reason FROM runs WHERE project_id=? AND id=?')
+          .get(ref.projectId, ref.runId) as RunRow | undefined;
+        if (!run || !['queued', 'running'].includes(run.status)) return false;
+        const at = now();
+        const p = projectRunObservation({ schemaVersion: 1, node: 'run.started', status: 'running', confirmation: 'execution_entered',
+          occurredAt: new Date(at).toISOString(), source: { kind: 'host_hook', hostInstanceId: hookHostId, sequence: ++hookSequence },
+          projectId: run.project_id, featureId: run.feature_id, runId: run.id, batchId: run.batch_id });
+        if (!p.ok) { gap('progress_observation_invalid'); return false; }
+        emit(run, at, 'Run started', 'status=running', undefined, {}, p.event);
+        return true;
+      } catch { unavailable('progress_run_entry_unavailable'); return false; }
+    },
     observe(event: import('../../ports/run-observation.js').RunObservationEvent) {
       try {
         if (!event.runId) return false;

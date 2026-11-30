@@ -27,7 +27,7 @@ export interface BusinessSnapshot {
   repositories: { path: string; head: string; tree: string; status: string; commits: number; resultDigest: string | null }[];
 }
 
-export async function openLoggingFixture(options: { group: PhaseGroup; fault: LoggingFault; evidenceDir: string; debug?: boolean; runScenario?: RunScenarioId; resilience?: ResilienceId }) {
+export async function openLoggingFixture(options: { group: PhaseGroup; fault: LoggingFault; evidenceDir: string; debug?: boolean; runScenario?: RunScenarioId; resilience?: ResilienceId; traceCollectorUrl?: string }) {
   const resilience = options.resilience ? validateResilienceScenario(options.resilience) : undefined;
   const runScenario = options.runScenario ? validateRunScenario(options.runScenario) : undefined;
   const resources = createAcceptanceFixture({ prefix: 'shiploop-p09-', dataRootName: 'p09', stepMs: fixtureLimits.stopMs });
@@ -106,7 +106,7 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
   }
   async function startHost(restarting = false) {
     host = supervisor.spawn({ scriptPath: HOST, cwd: root, env: resources.childEnv(), requireInside: root,
-      config: { dataRoot, ...identity, group: options.group, fault: restarting ? 'none' : options.fault,
+      config: { dataRoot, ...identity, ...(options.traceCollectorUrl ? { traceCollectorUrl: options.traceCollectorUrl } : {}), group: options.group, fault: restarting ? 'none' : options.fault,
         ...(runScenario ? { runScenario: runScenario.id } : {}), ...(resilience ? { resilience: resilience.id, restarting } : {}) }, label: 'p09-host' });
     hostTree = new OwnedProcessTree(host.pid); trees.add(hostTree);
     hostRunning = true;

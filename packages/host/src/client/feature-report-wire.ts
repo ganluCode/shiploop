@@ -20,7 +20,7 @@ const usage = object({ basis: oneOf('synthetic', 'reported', 'unknown'), inputTo
   costMicros: nullable(natural), currency: nullable(text), cacheReadTokens: nullable(natural), cacheWriteTokens: nullable(natural) });
 const taskUsage = object({ aggregate: isPlainObject });
 const taskTiming = object({ cumulativeMs: nullable(natural), wallClockMs: nullable(natural), completeness });
-const usageProjection = object({ attempts: array(isPlainObject), tasks: array(isPlainObject), runs: array(isPlainObject),
+const usageProjection = object({ sessions: array(isPlainObject), attempts: array(isPlainObject), tasks: array(isPlainObject), runs: array(isPlainObject),
   feature: isPlainObject, dimensions: array(isPlainObject), aggregate: isPlainObject });
 const efficiencyProjection = object({ facts: array(isPlainObject), stages: isPlainObject, timing: isPlainObject,
   observations: array(isPlainObject), metrics: isPlainObject, replyTools: array(isPlainObject), context: isPlainObject,

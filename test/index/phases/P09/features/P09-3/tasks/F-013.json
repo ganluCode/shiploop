@@ -1,0 +1,8 @@
+{
+  "schema_version": 2,
+  "task_id": "F-013",
+  "projects": [{
+    "id": "shiploop",
+    "tests": [{ "file": "test/modules/p09/f03/t013.test.ts", "all": true, "level": "unit" }]
+  }]
+}
