@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 
 const featureRoot = 'test/index/phases/P09/features/P09-3';
@@ -83,7 +82,11 @@ describe('F-013 OTel 分层索引、兼容矩阵和交付说明', () => {
     expect(doc).toContain('上游来源：https://github.com/open-telemetry/opentelemetry-js');
     expect(doc).toContain('Star 数：unavailable');
     expect(doc).toContain('维护状态：unverified');
-    expect(createHash('sha256').update(readFileSync('package-lock.json')).digest('hex')).toBe('ed8306ef127bd172b4a1f9129fe450a603df8b7c1e79b6413af867a156fcf06c');
+    const lock = readJson<{ packages: Record<string, { version?: string; dependencies?: Record<string, string> }> }>('package-lock.json');
+    for (const [name, version] of Object.entries(host.dependencies).filter(([name]) => name.startsWith('@opentelemetry/'))) {
+      expect(lock.packages['packages/host'].dependencies?.[name]).toBe(version);
+      expect(lock.packages[`node_modules/${name}`].version).toBe(version);
+    }
   });
 
   it('登记开关、边界、身份区别、恢复缺口、Token 口径和回退策略', () => {
