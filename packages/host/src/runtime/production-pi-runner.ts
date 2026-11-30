@@ -6,7 +6,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import type { RuntimeExecutionRequest } from 'shiploop-core';
-import {validateRuntimeExecutionResult} from 'shiploop-core';
+import { validateRuntimeExecutionResult, mapHarnessRetryToRuntimePolicy } from 'shiploop-core';
 import { createOperationalLogging } from 'shiploop-core/logging';
 import { createPiRuntimeAdapter } from './pi-adapter.js';
 import type { PiSubmissionToolDefinition } from './pi-adapter.js';
@@ -249,12 +249,11 @@ export async function runProductionPiRunner(path: string): Promise<void> {
           projectId: request.projectId, invocationId: request.invocationId, executionVersion: request.executionVersion,
           nowIso: () => new Date((bootstrap.hostTimeUtcMs ?? runnerStartedAt) + Date.now() - runnerStartedAt).toISOString() }));
       }
+      const frozenRetry = manifest.task?.executionConfig?.harness?.retry;
+      const mappedRetry = mapHarnessRetryToRuntimePolicy(frozenRetry, 'attempt.configuration');
       const pi = createPiRuntimeAdapter({ providers: bootstrap.config.providers.map(p => ({ providerId: p.id, models: p.models })),
         permissionGrants: [], isolationModes: ['trusted_project'],
-        requestRetryPolicy: { maxRetries: gitAgent ? 0 : bootstrap.config.pi_agent?.transient_retry_attempts ?? 10,
-          maxTotalRetries: gitAgent ? 0 : bootstrap.config.pi_agent?.transient_retry_attempts ?? 10,
-          baseBackoffMs: (bootstrap.config.pi_agent?.transient_retry_backoff_base_seconds ?? 1) * 1000,
-          maxBackoffMs: 60000, budgetScope: 'consecutive', backoffMode: 'linear' },
+        requestRetryPolicy: gitAgent ? { ...mappedRetry.policy, maxRetries: 0, maxTotalRetries: 0 } : mappedRetry.policy,
         assembly: { agentDir, resolveWorkingDirectory: () => cwd, inputReader,
           extensionTools: codemode ? ['codemode'] : [],
           credentialRef: { kind: 'trusted-resolution', id: `pi:${provider.id}` }, resourceLoader,

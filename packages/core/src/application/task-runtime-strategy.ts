@@ -71,7 +71,18 @@ export function resolveTaskRuntimeStrategy(task: BoundaryTask,
   const toolTimeoutMs = narrow(original.toolTimeoutMs, effective.policies.executionLimits?.value.toolTimeoutMs, DEFAULT_TOOL_TIME_LIMIT_MS);
   if (harness?.timeoutMs !== undefined) harness = { ...harness, timeoutMs: Math.min(harness.timeoutMs, workTimeoutMs ?? DEFAULT_WORK_TIME_LIMIT_MS) };
   const { maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool, harness: _harness, ...routing } = next;
+  const harnessFallback = harness?.fallback;
+  const fallbackPolicy = routing.fallbackPolicy ?? (harnessFallback?.policy === undefined ? undefined : {
+    ...(harnessFallback.policy === 'on_quota' || harnessFallback.policy === 'always' ? { onQuotaBlocked: 'switch' as const } : {}),
+    ...(harnessFallback.policy === 'on_transient' || harnessFallback.policy === 'always' ? {
+      onTransientConnection: 'switch' as const, onTransientServer: 'switch' as const,
+    } : {}),
+    ...(harnessFallback.policy === 'on_authentication' || harnessFallback.policy === 'always' ? { onAuthentication: 'switch' as const } : {}),
+  });
+  const fallbacks = routing.fallbacks ?? harnessFallback?.strategies;
   return { ...selected, executionConfig: { ...routing,
+    ...(fallbacks === undefined ? {} : { fallbacks: structuredClone(fallbacks) }),
+    ...(fallbackPolicy === undefined ? {} : { fallbackPolicy }),
     ...(maxCodeAttempts === undefined ? {} : { maxCodeAttempts }),
     ...(workTimeoutMs === undefined ? {} : { workTimeoutMs }),
     ...(toolTimeoutMs === undefined ? {} : { toolTimeoutMs }),
