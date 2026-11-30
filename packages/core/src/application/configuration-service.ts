@@ -575,8 +575,9 @@ export function createConfigurationService(deps: ConfigurationServiceDeps): Conf
       const global = await readGlobalSnapshot();
       const project = await readProjectSnapshot(id);
       return mergeEffectiveSettings({
-        global: global === null ? null : { scopeRevision: global.revision, payload: global.payload },
-        project: project === null ? null : { scopeRevision: project.revision, payload: project.payload },
+        target: { projectId: id },
+        global: global === null ? null : { scopeId: 'global', scopeRevision: global.revision, payload: global.payload },
+        project: project === null ? null : { scopeId: id, scopeRevision: project.revision, payload: project.payload },
       });
     },
 
