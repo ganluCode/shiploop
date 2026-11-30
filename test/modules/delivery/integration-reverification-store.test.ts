@@ -14,9 +14,9 @@ describe('integration reverification storage', () => {
   function setup(status = 'failed') {
     const directory = mkdtempSync(join(tmpdir(), 'integration-reverification-')); directories.push(directory);
     const session = openSqliteStorageSession({ path: join(directory, 'test.sqlite') }); sessions.push(session);
-    session.database.exec(`CREATE TABLE integration_execution_claims (project_id TEXT, operation_id TEXT, run_id TEXT, owner_id TEXT, owner_version INTEGER, verification_result TEXT, PRIMARY KEY(project_id,operation_id));
+    session.database.exec(`CREATE TABLE integration_execution_claims (project_id TEXT, operation_id TEXT, run_id TEXT, owner_id TEXT, owner_version INTEGER, verification_result TEXT, verification_started INTEGER DEFAULT 1, reason TEXT, PRIMARY KEY(project_id,operation_id));
       CREATE TABLE git_operations (id TEXT, project_id TEXT, status TEXT);
-      INSERT INTO integration_execution_claims VALUES ('project','op','run','owner',1,'{"status":"failed"}');
+      INSERT INTO integration_execution_claims(project_id,operation_id,run_id,owner_id,owner_version,verification_result) VALUES ('project','op','run','owner',1,'{"status":"failed"}');
       INSERT INTO git_operations VALUES ('op','project','${status}');`);
     session.database.exec(INTEGRATION_REVERIFICATION_MIGRATION_SQL);
     const store = createSqliteIntegrationReverificationStore(session);

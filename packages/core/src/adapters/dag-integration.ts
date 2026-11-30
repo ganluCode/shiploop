@@ -634,22 +634,26 @@ export function assembleDagIntegration(options: {
             verificationWorkspace = { ...workspace, currentHead: facts.head, facts: { ...workspace.facts,
               head: facts.head, tree: facts.tree, parents: facts.parents } };
           }
-          if (initial.row.verification_result) {
+          const preparationRetry = !initial.row.verification_result && initial.row.verification_started
+            && ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(initial.row.reason ?? '');
+          if (initial.row.verification_result || preparationRetry) {
             const target = verificationWorkspace;
-            const failed = JSON.parse(initial.row.verification_result) as import('../ports/integration-verification.js').IntegrationVerificationExecutionResult;
+            const failed = initial.row.verification_result
+              ? JSON.parse(initial.row.verification_result) as import('../ports/integration-verification.js').IntegrationVerificationExecutionResult : null;
             const candidate = atomic.transact('DagIntegration.reverificationCandidate', tx => {
               const auth = context.authorize(tx, projectId, operationId);
               const operation = tx.getGitOperation(projectId, operationId);
               const sourcePlan = tx.getIntegrationPlan(projectId, auth.row.source_plan_id);
-              if (operation.status !== 'failed' || operation.reasonCode !== 'verification_failed'
-                || failed.stopped !== true || failed.status === 'passed' || sourcePlan.status !== 'blocked'
+              if ((preparationRetry ? operation.status !== 'pending'
+                  : operation.status !== 'failed' || operation.reasonCode !== 'verification_failed')
+                || (failed !== null && (failed.stopped !== true || failed.status === 'passed')) || sourcePlan.status !== 'blocked'
                 || sourcePlan.integrationResult?.operationId !== operationId
                 || sourcePlan.integrationResult.ownerId !== auth.row.owner_id
                 || sourcePlan.integrationResult.ownerVersion !== auth.row.owner_version
-                || failed.commitSha !== workspace.currentHead || failed.treeSha !== workspace.facts.tree
+                || (failed !== null && (failed.commitSha !== workspace.currentHead || failed.treeSha !== workspace.facts.tree))
                 // The request identifies execution inputs; verification evidence
                 // identifies the source plan, using a different digest domain.
-                || failed.inputDigest !== sourcePlan.inputDigest
+                || (failed !== null && failed.inputDigest !== sourcePlan.inputDigest)
                 || !isDeepStrictEqual([...sourcePlan.verificationScope].sort(), [...auth.current.policy.selectedCheckKeys].sort())) {
                 integrationFailure('verification_retry_not_safe');
               }
@@ -699,6 +703,22 @@ export function assembleDagIntegration(options: {
                 integrationFailure('authorization_changed');
               }
               reverifications.settleInTransaction(projectId, input.commandId, result);
+              if (preparationRetry) {
+                tx.finalizeGitOperation({ projectId, operationId, expectedRevision: candidate.operation.revision,
+                  status: result.status === 'passed' ? 'succeeded' : 'failed',
+                  actualCommit: result.commitSha, actualTree: result.treeSha,
+                  exitCode: result.status === 'passed' ? 0 : 1, durationMs: null,
+                  reasonCode: result.status === 'passed' ? null : 'verification_failed',
+                  deliveryStatus: 'not_requested', settledAtUtcMs: now(), recoveryState: 'preserved', workspacePreserved: true,
+                  integrationResult: result.status === 'passed' ? {
+                    commitSha: result.commitSha, treeSha: result.treeSha,
+                    inputDigest: candidate.operation.intent.integrationPlan!.inputDigest,
+                    integrationId: candidate.operation.intent.integrationPlan!.integrationId,
+                    targetBaseline: candidate.sourcePlan.targetBaseline,
+                    verificationEvidence: { evidenceId: result.verificationResult.id, evidenceDigest: result.verificationResult.digest,
+                      planRef: result.verificationPlan, resultRef: result.verificationResult },
+                  } : undefined });
+              }
               if (result.status !== 'passed') return;
               tx.updateIntegrationPlanResult({ projectId, integrationId: source.integrationId, expectedRevision: source.revision,
                 operationId, ownerId: auth.row.owner_id, ownerVersion: auth.row.owner_version,

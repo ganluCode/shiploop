@@ -36,10 +36,14 @@ export function createSqliteIntegrationReverificationStore(session: SqliteStorag
       if (!isDeepStrictEqual(identity, input)) fail('attempt_identity_conflict');
       return prior;
     }
-    const source = db.prepare(`SELECT c.run_id,c.owner_id,c.owner_version,g.status FROM integration_execution_claims c
+    const source = db.prepare(`SELECT c.run_id,c.owner_id,c.owner_version,c.verification_started,c.verification_result,c.reason,g.status FROM integration_execution_claims c
       JOIN git_operations g ON g.project_id=c.project_id AND g.id=c.operation_id
-      WHERE c.project_id=? AND c.operation_id=?`).get(input.projectId, input.operationId) as { run_id: string; owner_id: string; owner_version: number; status: string } | undefined;
-    if (!source || source.status !== 'failed' || source.run_id !== input.runId || source.owner_id !== input.ownerId || source.owner_version !== input.ownerVersion) fail('source_not_failed_or_identity_changed');
+      WHERE c.project_id=? AND c.operation_id=?`).get(input.projectId, input.operationId) as { run_id: string; owner_id: string; owner_version: number; status: string;
+        verification_started: number; verification_result: string | null; reason: string | null } | undefined;
+    const preparationFailure = source?.status === 'pending' && source.verification_started === 1
+      && source.verification_result === null
+      && ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(source.reason ?? '');
+    if (!source || (source.status !== 'failed' && !preparationFailure) || source.run_id !== input.runId || source.owner_id !== input.ownerId || source.owner_version !== input.ownerVersion) fail('source_not_failed_or_identity_changed');
     if (db.prepare('SELECT 1 FROM integration_reverification_attempts WHERE project_id=? AND operation_id=? AND result IS NULL').get(input.projectId, input.operationId)) fail('attempt_active');
     db.prepare(`INSERT INTO integration_reverification_attempts(project_id,attempt_id,operation_id,run_id,head,tree,input_digest,policy_digest,source_plan_revision,owner_id,owner_version,started_at)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(input.projectId,input.attemptId,input.operationId,input.runId,input.head,input.tree,input.inputDigest,input.policyDigest,input.sourcePlanRevision,input.ownerId,input.ownerVersion,input.startedAt);
