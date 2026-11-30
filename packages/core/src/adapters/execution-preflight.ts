@@ -100,7 +100,7 @@ export function createExecutionPreflight(options: { session: SqliteStorageSessio
           }
         } else if (!checks.some(check => check.required)) add('verification', 'task_check_policy_missing', task.id);
         try {
-          const config = validateTaskExecutionConfig(resolveTaskRuntimeStrategy(task, view.settings).executionConfig, 'ExecutionPreflight');
+          const config = validateTaskExecutionConfig(resolveTaskRuntimeStrategy(task, view.settings, view.feature).executionConfig, 'ExecutionPreflight');
           strategies.push({ taskId: task.id, preferred: true, strategy: config });
           for (const strategy of config.fallbacks ?? []) strategies.push({ taskId: task.id, preferred: false, strategy });
         } catch { add('runtime', 'task_strategy_invalid', task.id); }

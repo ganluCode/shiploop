@@ -37,7 +37,7 @@ import { transactSqliteConsistentRead } from './sqlite/state-store.js';
 import { evaluateTaskDag } from '../application/task-dag.js';
 import { createFeatureDagService } from '../application/feature-dag.js';
 import { validateTaskExecutionConfig } from '../application/task-strategy-selection.js';
-import { resolveTaskRuntimeStrategy } from '../application/task-runtime-strategy.js';
+import { resolveTaskRuntimeStrategy, resolveTaskConfigurationSnapshot } from '../application/task-runtime-strategy.js';
 import { DEFAULT_TOOL_TIME_LIMIT_MS, DEFAULT_WORK_TIME_LIMIT_MS, resolveExecutionDeadlines, runElapsedMs } from '../ports/execution-time-limits.js';
 import { WORK_TIMEOUT_MS_MIN } from '../ports/settings-schema.js';
 import { createRuntimeExecutionService } from '../application/runtime-execution.js';
@@ -60,7 +60,7 @@ import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { observeWithin } from '../application/execution-supervision.js';
 import { StorageError } from '../ports/errors.js';
 import type { BoundExecutionInputReader } from '../ports/execution-input-binding.js';
-import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../ports/execution-input-prepare.js';
+import { TRUSTED_PROJECT_PERMISSIONS_READER, type ExecutionConfigurationSnapshot } from '../ports/execution-input-prepare.js';
 import { validateRuntimeRecoveryDecision } from '../ports/runtime-recovery.js';
 import type { CommandProcessIdentity } from '../ports/command-process.js';
 import type { WorkResourceIdentity } from '../ports/work-resources.js';
@@ -97,6 +97,8 @@ export interface WorkRuntimeContext {
   readonly bindPlanningTool?: (request: RuntimeExecutionRequest) => WorkToolBridge;
   readonly loadSelectedSkills?: (projectId: string) => ReturnType<CoreApplication['projectResourceService']['loadSelectedSkills']>;
   readonly effectiveSettings?: (projectId: string) => EffectiveSettings;
+  /** Attempt-bound policy values; credentials still require the independent startup gate. */
+  readonly executionConfiguration?: (request: RuntimeExecutionRequest) => ExecutionConfigurationSnapshot | undefined;
   readonly nowUtcMs?: () => number;
   /** Publish additional invocation-time document evidence without changing approved Task inputs. */
   readonly publishDocumentContext?: (request: RuntimeExecutionRequest, content: Uint8Array) => Promise<RuntimeExecutionRequest['inputManifest']>;
@@ -370,6 +372,15 @@ export function assembleWorkExecution(options: {
     publishDocumentContext: (request, content) => publishRuntimeDocumentContext(publisher, request, content),
     projectResourceSelection: projectId => app.projectResourceService.snapshotForAttempt(createLocalOwnerPrincipal(), projectId),
     loadSelectedSkills: projectId => app.projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
+    executionConfiguration(request) {
+      if (request.identity.purpose !== 'work' || !('taskId' in request.identity)) return undefined;
+      const attempt = attempts.getAttempt(request.projectId, request.identity.attemptId);
+      if (attempt.taskId !== request.identity.taskId || attempt.executionVersion !== request.executionVersion
+        || attempt.invocationId !== request.invocationId || isPlanningAttemptSnapshot(attempt.inputSnapshot)) {
+        throw new StorageError('conflict', 'WorkRuntime.configuration', 'Frozen execution identity mismatch');
+      }
+      return attempt.inputSnapshot.configuration === undefined ? undefined : structuredClone(attempt.inputSnapshot.configuration);
+    },
     effectiveSettings(projectId) {
       return createSqliteAtomicCommandStore(session).transact('WorkRuntime.settings', tx => {
         const global = tx.getGlobalSettingsOrNull(), project = tx.getProjectSettingsOrNull(projectId);
@@ -969,7 +980,9 @@ export function assembleWorkExecution(options: {
       await options.integration?.ensure(projectId,candidate.run.id);
       const view = dag.readTaskDagView(projectId, candidate.run.id);
       const task = view.plan.tasks.find(task => task.id === taskId)!;
-      const config = validateTaskExecutionConfig(resolveTaskRuntimeStrategy(task, view.settings).executionConfig, 'WorkRuntime.prepare');
+      const boundaryStrategy = resolveTaskRuntimeStrategy(task, view.settings, view.plan.feature);
+      const boundaryConfiguration = resolveTaskConfigurationSnapshot(task, view.settings, view.plan.feature, boundaryStrategy);
+      const config = validateTaskExecutionConfig(boundaryStrategy.executionConfig, 'WorkRuntime.prepare');
       if (options.taskVerificationFactory) {
         const settings = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project });
         selectFrozenTaskChecks(settings.policies.verification?.value, taskId);
@@ -977,7 +990,7 @@ export function assembleWorkExecution(options: {
       // Check adapter availability before any claim, workspace process or debit.
       if (!registry.resolve(config.runtime)) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Runtime adapter is not installed', { details: { reason: 'runtime_not_found' } });
       const { schemaVersion: _schema, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
-        fallbacks, fallbackPolicy, ...probeStrategy } = config;
+        harness: _harness, fallbacks, fallbackPolicy, ...probeStrategy } = config;
       const selectedRoute = runtimeAssembly?.failureRouting?.select({ projectId, runId: candidate.run.id, taskId,
         strategy: probeStrategy, routing: { fallbacks, fallbackPolicy } });
       const frozenRoute = selectedRoute === undefined ? undefined : { ...structuredClone(selectedRoute),
@@ -1039,7 +1052,8 @@ export function assembleWorkExecution(options: {
       const inputSnapshot = await app.executionInputPrepare.prepareExecutionInput(projectId, { featureId: task.featureId, taskId,
         items: buildRequirementInputItems(refs.map(ref => ref.artifactId)),
         ...(rework === undefined ? {} : { rework }) });
-      if (stableStringify(inputSnapshot.selectedStrategy) !== stableStringify(probeStrategy)) {
+      if (stableStringify(inputSnapshot.selectedStrategy) !== stableStringify(probeStrategy)
+        || inputSnapshot.configuration?.digest !== boundaryConfiguration.digest) {
         throw new StorageError('conflict','WorkRuntime.prepare','Model configuration changed during preparation',
           {details:{reason:'task_strategy_changed'}});
       }
@@ -1127,6 +1141,7 @@ export function assembleWorkExecution(options: {
           toolTimeoutMs: configuredToolLimit,
           fallbacks: _fallbacks,
           fallbackPolicy: _fallbackPolicy,
+          harness: _harness,
           ...preferredStrategy
         } = config;
         const strategy = attempt.inputSnapshot.runtimeFallback?.strategy ?? preferredStrategy;

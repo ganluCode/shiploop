@@ -46,7 +46,8 @@ import { CONTEXT_SNAPSHOT_DIGEST_DOMAIN } from './context-build.js';
 import type { ExecutionInputRef } from './execution-input.js';
 import type { PlanApprovalRecord, TaskDependencyRecord, TaskRecord } from './plan-store.js';
 import type { FeatureRecord } from './plan-store.js';
-import type { SettingsPayload } from './settings-schema.js';
+import { validateSettingsPayload, type SettingsPayload } from './settings-schema.js';
+import { requirePlainObject, rejectUnknownKeys, requireNonEmptyString, validatePositiveInteger, validateSha256Digest, validationError } from './validation.js';
 import type { RuntimeFallbackAttemptMetadata } from './runtime-fallback-switch.js';
 import { stableStringify } from './feature-plan.js';
 
@@ -107,6 +108,43 @@ export function computeExecutionStrategyCopyDigest(input: {
       configSourceKey: input.configSourceKey,
     }),
   );
+}
+
+/** Applicable values and source identities; shared row revisions are diagnostic only. */
+export interface ExecutionConfigurationSnapshot {
+  readonly payload: SettingsPayload;
+  readonly sources: Readonly<Record<string, {
+    readonly scopeType: string;
+    readonly scopeId: string;
+    readonly sourceKey: string;
+    readonly scopeRevision: number;
+  }>>;
+  readonly digest: string;
+}
+
+export function computeExecutionConfigurationDigest(input: Omit<ExecutionConfigurationSnapshot, 'digest'>): string {
+  return domainDigest(CONTEXT_SNAPSHOT_DIGEST_DOMAIN, stableStringify({ payload: input.payload,
+    sources: Object.fromEntries(Object.entries(input.sources).map(([key, { scopeRevision: _revision, ...identity }]) => [key, identity])) }));
+}
+
+export function validateExecutionConfigurationSnapshot(value: unknown): ExecutionConfigurationSnapshot {
+  const context = { operation: 'ExecutionConfiguration.validate' };
+  const raw = requirePlainObject(value, context, 'configuration');
+  rejectUnknownKeys(raw, ['payload', 'sources', 'digest'], context, 'configuration');
+  const payload = validateSettingsPayload(raw.payload, context);
+  const rawSources = requirePlainObject(raw.sources, context, 'configuration.sources');
+  const sources: Record<string, ExecutionConfigurationSnapshot['sources'][string]> = {};
+  if (Object.keys(rawSources).length > 16) throw validationError(context, 'configuration.sources', 'limit_exceeded');
+  for (const [key, value] of Object.entries(rawSources)) {
+    const source = requirePlainObject(value, context, `configuration.sources.${key}`);
+    rejectUnknownKeys(source, ['scopeType', 'scopeId', 'sourceKey', 'scopeRevision'], context, `configuration.sources.${key}`);
+    sources[key] = { scopeType: requireNonEmptyString(source.scopeType, context, 'scopeType'),
+      scopeId: requireNonEmptyString(source.scopeId, context, 'scopeId'), sourceKey: requireNonEmptyString(source.sourceKey, context, 'sourceKey'),
+      scopeRevision: validatePositiveInteger(source.scopeRevision, context, 'scopeRevision') };
+  }
+  const digest = validateSha256Digest(raw.digest, context, 'configuration.digest');
+  if (computeExecutionConfigurationDigest({ payload, sources }) !== digest) throw validationError(context, 'configuration.digest', 'digest_mismatch');
+  return { payload, sources, digest };
 }
 
 /** 权限面内容身份：grants 清单的规范化摘要（捕获与最终重核的比较基线）。 */
@@ -277,6 +315,8 @@ export interface TrustedExecutionInputPreparePayload {
  * 普通首次构建不携带该键，与 ContextBuilder 条件展开一致）。
  */
 export interface PreparedExecutionInputGroup {
+  /** Applicable Harness/policy values and sources, captured before external I/O. */
+  readonly configuration?: ExecutionConfigurationSnapshot;
   /** Defaults resolved before claim; the resulting Attempt keeps this snapshot. */
   readonly strategyBinding?: 'task_start';
   readonly selectedStrategy?: import('./settings-schema.js').RuntimeStrategyV1;

@@ -41,7 +41,7 @@
  * （P03-3/4）、通用知识检索、强 OS 沙箱。
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { resolveTaskRuntimeStrategy } from './task-runtime-strategy.js';
+import { resolveTaskRuntimeStrategy, resolveTaskConfigurationSnapshot, taskEffectiveSettingsInput } from './task-runtime-strategy.js';
 import type { CommandTransaction } from '../ports/atomic-commands.js';
 import { mapProjectLookupError } from '../ports/authorization.js';
 import {
@@ -250,7 +250,7 @@ function readPermissionsFace(
   ) {
     throw new StorageError('corrupt', OPERATION, '权限读取器返回非法形态（期望 { grants: string[] }）');
   }
-  return face as ExecutionPermissionsFace;
+  return { grants: [...(face as ExecutionPermissionsFace).grants] };
 }
 
 /* ------------------------------------------------------------------ *
@@ -416,7 +416,7 @@ export function createExecutionInputPrepareService(
       /* 阶段 1：一致读视图捕获（单一 DEFERRED 读事务）。 */
       let view;
       try {
-        view = views.readExecutionInputPreparationView(projectId, payload.featureId);
+        view = structuredClone(views.readExecutionInputPreparationView(projectId, payload.featureId));
       } catch (cause) {
         if (isStorageError(cause, 'ownership')) {
           throw publicError('forbidden', 'ownership_denied', { entityType: 'feature' }, cause);
@@ -479,6 +479,9 @@ export function createExecutionInputPrepareService(
         featureId: view.feature.id,
         taskId: task.id,
       });
+
+      const runtimeStrategy = resolveTaskRuntimeStrategy(task, view.settings, view.feature);
+      const configuration = resolveTaskConfigurationSnapshot(task, view.settings, view.feature, runtimeStrategy);
 
       /* 阶段 2a：知识选择解析（只读知识索引/Artifact 校验，事务外执行）。
        * 请求仅描述选择，不信任其 projectId/hash/body；解析结果由 Core 固定进
@@ -545,20 +548,10 @@ export function createExecutionInputPrepareService(
       }
 
       /* 阶段 2b：ContextBuilder 纯组装（无 I/O；超预算整体结构化失败）。 */
-      const effective = mergeEffectiveSettings({
-        global:
-          view.settings.global === null
-            ? null
-            : { scopeRevision: view.settings.global.scopeRevision, payload: view.settings.global.payload },
-        project:
-          view.settings.project === null
-            ? null
-            : { scopeRevision: view.settings.project.scopeRevision, payload: view.settings.project.payload },
-      });
+      const effective = mergeEffectiveSettings(taskEffectiveSettingsInput(task, view.settings, view.feature));
       let taskCheckPolicyCopy = effective.policies.verification?.value as Record<string, unknown> | undefined;
-      const runtimeStrategy = resolveTaskRuntimeStrategy(task, view.settings);
       const { schemaVersion: _strategyVersion, maxCodeAttempts: _codeAttempts, workTimeoutMs: _workTimeout,
-        toolTimeoutMs: _toolTimeout, fallbacks: _fallbacks, fallbackPolicy: _fallbackPolicy, ...selectedStrategy } = runtimeStrategy.executionConfig;
+        toolTimeoutMs: _toolTimeout, harness: _harness, fallbacks: _fallbacks, fallbackPolicy: _fallbackPolicy, ...selectedStrategy } = runtimeStrategy.executionConfig;
       if (taskCheckPolicyCopy !== undefined) {
         const policy = validateConfirmedTaskVerificationPolicy(taskCheckPolicyCopy, { operation: OPERATION });
         if (policy.checkDefinitions !== undefined) {
@@ -577,7 +570,7 @@ export function createExecutionInputPrepareService(
       let built;
       try {
         built = builder.build({
-          locale: effective.locale ?? 'en-US',
+          locale: runtimeStrategy.executionConfig.harness?.locale ?? effective.locale ?? 'en-US',
           projectId,
           featureId: view.feature.id,
           taskId: task.id,
@@ -656,6 +649,7 @@ export function createExecutionInputPrepareService(
         },
         ...(built.inputSnapshot.profile === undefined ? {} : { profile: built.inputSnapshot.profile }),
         taskRevision: task.revision,
+        configuration,
         strategyBinding: 'task_start',
         selectedStrategy,
         promptBytes: built.promptBytes,
@@ -816,9 +810,19 @@ export function submitExecutionInputPrepare(
       ? resolveTaskRuntimeStrategy(task, {
         global: (() => { const row = transaction.getGlobalSettingsOrNull(); return row === null ? null : { scopeRevision: row.revision, payload: row.payload }; })(),
         project: (() => { const row = transaction.getProjectSettingsOrNull(projectId); return row === null ? null : { scopeRevision: row.revision, payload: row.payload }; })(),
-      }) : task) !== prepared.digests.strategyCopyDigest
+      }, feature) : task) !== prepared.digests.strategyCopyDigest
   ) {
     return rejected({ reason: 'task_strategy_changed', entityType: 'task' });
+  }
+
+  if (prepared.configuration !== undefined) {
+    const global = transaction.getGlobalSettingsOrNull();
+    const project = transaction.getProjectSettingsOrNull(projectId);
+    const current = resolveTaskConfigurationSnapshot(task, {
+      global: global === null ? null : { scopeRevision: global.revision, payload: global.payload },
+      project: project === null ? null : { scopeRevision: project.revision, payload: project.payload },
+    }, feature);
+    if (current.digest !== prepared.configuration.digest) return rejected({ reason: 'task_configuration_changed', entityType: 'task' });
   }
 
   // 6) 权限面内容身份重核（同一装配同步读取；漂移即拒绝）。
@@ -894,6 +898,7 @@ export function submitExecutionInputPrepare(
     result: {
       schemaVersion: prepared.schemaVersion,
       bindable: true,
+      ...(prepared.configuration === undefined ? {} : { configuration: prepared.configuration }),
       ...(prepared.strategyBinding === undefined ? {} : { strategyBinding: prepared.strategyBinding, selectedStrategy: prepared.selectedStrategy }),
       preparedAt: new Date(prepared.preparedAtUtcMs).toISOString(),
       group: {
