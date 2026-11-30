@@ -42,7 +42,8 @@ export function createSqliteIntegrationReverificationStore(session: SqliteStorag
         verification_started: number; verification_result: string | null; reason: string | null } | undefined;
     const preparationFailure = source?.status === 'pending' && source.verification_started === 1
       && source.verification_result === null
-      && ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(source.reason ?? '');
+      && (source.reason === null
+        || ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(source.reason));
     if (!source || (source.status !== 'failed' && !preparationFailure) || source.run_id !== input.runId || source.owner_id !== input.ownerId || source.owner_version !== input.ownerVersion) fail('source_not_failed_or_identity_changed');
     if (db.prepare('SELECT 1 FROM integration_reverification_attempts WHERE project_id=? AND operation_id=? AND result IS NULL').get(input.projectId, input.operationId)) fail('attempt_active');
     db.prepare(`INSERT INTO integration_reverification_attempts(project_id,attempt_id,operation_id,run_id,head,tree,input_digest,policy_digest,source_plan_revision,owner_id,owner_version,started_at)

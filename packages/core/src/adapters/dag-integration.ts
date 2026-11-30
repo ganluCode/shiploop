@@ -635,7 +635,8 @@ export function assembleDagIntegration(options: {
               head: facts.head, tree: facts.tree, parents: facts.parents } };
           }
           const preparationRetry = !initial.row.verification_result && initial.row.verification_started
-            && ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(initial.row.reason ?? '');
+            && (initial.row.reason === null
+              || ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(initial.row.reason));
           if (initial.row.verification_result || preparationRetry) {
             const target = verificationWorkspace;
             const failed = initial.row.verification_result
