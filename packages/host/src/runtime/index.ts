@@ -198,3 +198,7 @@ export type { CodexTrustedRegistration, CodexWorkRuntimeFactoryOptions } from '.
 export { createCodexPreparation } from './codex-preparation.js';
 export type { CodexPreparationOptions, CodexNativeBinding } from './codex-preparation.js';
 export type { CodexRecoveryOptions, CodexRecoveryLease } from './codex-recovery.js';
+
+export { createHarnessCredentialDiagnostics, withHarnessCredentialGate } from './harness-credentials.js';
+export type { HarnessCredentialSelection, HarnessCredentialSource, HarnessCredentialState,
+  HarnessCredentialDiagnosis, HarnessCredentialDiagnostics } from './harness-credentials.js';

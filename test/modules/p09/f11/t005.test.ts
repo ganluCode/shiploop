@@ -5,6 +5,7 @@ import {
   validateHarnessStartup,
   type HarnessStartupInput,
 } from '../../../../packages/core/src/index.ts';
+import { CODEX_RECOVERY_CAPABILITIES } from '../../../../packages/host/src/runtime/codex-capabilities.ts';
 
 const noopHarness = { prepare: async () => { throw new Error('not called'); }, start: async () => { throw new Error('not called'); } };
 const descriptor = (runtimeId: string, permissions: string[], isolationModes: string[], inputAliases: string[] = []) => ({
@@ -13,16 +14,20 @@ const descriptor = (runtimeId: string, permissions: string[], isolationModes: st
   isolationModes, inputAliases,
 });
 
+// User-facing aliases are supplied by trusted composition; adapter IDs stay unchanged.
+// This injected offline catalog is not evidence that productionPiOptions registers
+// Codex/Claude or that either adapter has usable credentials. Credential diagnostics
+// must consume a trusted reference/status port, never discover global credentials.
 function setup() {
   const catalog = createStaticRuntimeCapabilityCatalog([
     { runtimeId: 'pi', providers: [{ providerId: 'provider', models: ['model'] }], contractVersion: 2, permissionGrants: ['read'], isolationModes: ['trusted_project'] },
-    { runtimeId: 'codex_cli', providers: [{ providerId: 'provider', models: ['model'] }], contractVersion: 2, permissionGrants: ['read'], isolationModes: ['codex_sandbox'] },
-    { runtimeId: 'claude_code', providers: [{ providerId: 'provider', models: ['model'] }], contractVersion: 2, permissionGrants: ['read'], isolationModes: ['trusted_project'] },
+    { runtimeId: 'codex', providers: [{ providerId: 'provider', models: ['model'] }], contractVersion: 2, permissionGrants: ['read'], isolationModes: ['codex_sandbox'] },
+    { runtimeId: 'claude-cli', providers: [{ providerId: 'provider', models: ['model'] }], contractVersion: 2, permissionGrants: ['read'], isolationModes: ['trusted_project'] },
   ]);
   const registry = createStaticRuntimeRegistry([
     { descriptor: descriptor('pi', ['read'], ['trusted_project']), adapter: noopHarness, capabilities: { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported', permissions: { read: 'supported' }, isolation: { trusted_project: 'supported' }, recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } } },
-    { descriptor: descriptor('codex_cli', ['read'], ['codex_sandbox']), adapter: noopHarness, capabilities: { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported', permissions: { read: 'supported' }, isolation: { codex_sandbox: 'supported' }, recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } } },
-    { descriptor: descriptor('claude_code', ['read'], ['trusted_project']), adapter: noopHarness, capabilities: { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported', permissions: { read: 'supported' }, isolation: { trusted_project: 'supported' }, recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } } },
+    { descriptor: descriptor('codex', ['read'], ['codex_sandbox'], ['codex_cli']), adapter: noopHarness, capabilities: { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported', permissions: { read: 'supported' }, isolation: { codex_sandbox: 'supported' }, recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } } },
+    { descriptor: descriptor('claude-cli', ['read'], ['trusted_project'], ['claude_code']), adapter: noopHarness, capabilities: { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported', permissions: { read: 'supported' }, isolation: { trusted_project: 'supported' }, recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } } },
   ], catalog);
   return { catalog, registry };
 }
@@ -33,7 +38,7 @@ function input(overrides: Partial<HarnessStartupInput> = {}): HarnessStartupInpu
     strategy: { runtime: 'pi', provider: 'provider', model: 'model' },
     harness: { runtime: 'pi_agent' },
     registry, capabilityCatalog: catalog,
-    modelAllowlist: { ready: true, models: { pi: { provider: ['model'] }, codex_cli: { provider: ['model'] }, claude_code: { provider: ['model'] } } },
+    modelAllowlist: { ready: true, models: { pi: { provider: ['model'] }, codex: { provider: ['model'] }, 'claude-cli': { provider: ['model'] } } },
     authorization: { grants: ['read'], isolation: 'trusted_project', timeoutMs: 10_000, toolTimeoutMs: 5_000, codemode: false, allowedCommands: ['git'] },
     ...overrides,
   };
@@ -47,8 +52,21 @@ describe('P09 F-005 harness startup validation', () => {
         authorization: { grants: ['read'], isolation: runtime === 'codex_cli' ? 'codex_sandbox' : 'trusted_project', timeoutMs: 10_000, toolTimeoutMs: 5_000, codemode: false, allowedCommands: ['git'] },
       }));
       expect(result.structure.ok && result.compatibility.ok && result.startup.ok).toBe(true);
-      expect(result.resolvedRuntime).toBe(runtime === 'pi_agent' ? 'pi' : runtime);
+      expect(result.resolvedRuntime).toBe({ pi_agent: 'pi', codex_cli: CODEX_RECOVERY_CAPABILITIES.runtimeId, claude_code: 'claude-cli' }[runtime]);
     }
+  });
+
+  it('keeps aliases out of the canonical registry and fails closed without trusted alias metadata', () => {
+    const { registry } = setup();
+    expect(registry.resolve('codex_cli')).toBeUndefined();
+    expect(registry.resolve('claude_code')).toBeUndefined();
+    expect(registry.resolveInput!('codex_cli')?.runtimeId).toBe(CODEX_RECOVERY_CAPABILITIES.runtimeId);
+    expect(registry.resolveInput!('claude_code')?.runtimeId).toBe('claude-cli');
+    const canonicalOnly = { resolve: registry.resolve.bind(registry) };
+    expect(validateHarnessStartup(input({ registry: canonicalOnly, harness: { runtime: 'codex_cli' } })).compatibility)
+      .toMatchObject({ ok: false, reason: 'unknown_runtime' });
+    expect(validateHarnessStartup(input({ harness: { runtime: 'codex_cli' },
+      strategy: { runtime: 'codex_cli', provider: 'other-provider', model: 'model' } })).compatibility.ok).toBe(false);
   });
 
   it('rejects duplicate trusted aliases instead of selecting an arbitrary Runtime', () => {
