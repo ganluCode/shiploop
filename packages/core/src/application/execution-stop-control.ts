@@ -13,6 +13,9 @@
  *   租约时保守收尾目标。证据 Artifact 记录身份、阶段、退出码/信号、强制终止
  *   观察与记录缺口；未知字段保持 null。
  */
+import { RUN_STORAGE_MAPPING } from '../ports/run-verification-poc/compatibility.js';
+import { decideStopObservation } from '../ports/run-verification-poc/stop-adapter.js';
+import { StorageError } from '../ports/errors.js';
 import type { AtomicCommandStore } from '../ports/atomic-commands.js';
 import type { AttemptRecord, AttemptStore } from '../ports/attempt-store.js';
 import type { WorkResourceAccess, WorkResourceIdentity } from '../ports/work-resources.js';
@@ -34,6 +37,7 @@ export interface ExecutionStopControlDeps {
   readonly stopRuntime: (identity: WorkResourceIdentity) => Promise<ExecutionCompletion | null>;
   readonly verifiers: VerificationStopControl;
   readonly publishEvidence: (projectId: string, operationId: string, evidence: ExecutionStopEvidence) => Promise<string>;
+  readonly runStopModel?: boolean;
   readonly nowUtcMs?: () => number;
 }
 
@@ -156,7 +160,15 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
         let attemptConfirmed: boolean;
         let state: ExecutionStopAttemptEvidence['state'];
         const attemptGaps: string[] = [];
-        if (verifierError !== null) {
+        const identityMatches = current !== null && current.projectId === observation.attempt.projectId
+          && current.id === observation.attempt.id && current.runId === observation.attempt.runId
+          && current.owner === identity.owner && current.hostInstanceId === identity.hostInstanceId
+          && current.executionVersion === identity.executionVersion;
+        if (currentObservation.error !== null || !identityMatches) {
+          attemptConfirmed = false;
+          state = 'unconfirmed';
+          attemptGaps.push('attempt_identity_unverified');
+        } else if (verifierError !== null) {
           attemptConfirmed = false;
           state = 'unconfirmed';
           attemptGaps.push('verifier_stop_failed');
@@ -178,7 +190,8 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
           attemptConfirmed = true;
           state = verifier.some(item => item.state === 'stopped') ? 'stopped' : 'not_started';
           for (const item of verifier) attemptGaps.push(...item.gaps);
-        } else if (!attemptStillActive && leases.length === 0 && currentObservation.error === null) {
+        } else if (!attemptStillActive && leases.length === 0 && currentObservation.error === null
+          && resource.error === null && observation.error === null) {
           // The Attempt ended and no lease remains: no controlled process is known to be live.
           attemptConfirmed = true;
           state = 'not_started';
@@ -255,6 +268,41 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
 
       const apply = (): { status: 'stopped' | 'uncertain'; interrupted: readonly string[] } =>
         deps.atomic.transact('execution.stop.settle', transaction => {
+          const currentOperation = deps.atomic.getExecutionStopOperation(input.projectId, operation.id);
+          if (currentOperation?.revision !== operation.revision || currentOperation.status !== operation.status) {
+            throw new StorageError('conflict', 'execution.stop', 'Stop operation changed', { details: { reason: 'model_facts_conflict' } });
+          }
+          if (confirmed) {
+            for (const observation of runtimeObservations) {
+              const current = safeAttempt(observation.attempt);
+              if (current.error !== null || current.attempt === null
+                || current.attempt.owner !== observation.attempt.owner
+                || current.attempt.hostInstanceId !== observation.attempt.hostInstanceId
+                || current.attempt.executionVersion !== observation.attempt.executionVersion) {
+                throw new StorageError('conflict', 'execution.stop', 'Stop identity changed', { details: { reason: 'model_facts_conflict' } });
+              }
+            }
+          }
+          const modelRun = deps.runStopModel && operation.targetKind === 'run'
+            ? transaction.getExecutionRun(input.projectId, operation.targetId) : null;
+          const model = deps.runStopModel ? decideStopObservation(operation, {
+            requestAccepted: true,
+            processesStopped: verifierError === null && verifierEvidence.every(item => item.stopConfirmed)
+              && runtimeObservations.every(item => item.completion?.stopConfirmed === true
+                || attemptsEvidence.some(attempt => attempt.attemptId === item.attempt.id && attempt.state === 'not_started')),
+            recordsSettled: confirmed && deps.attempts.listActiveAttempts(input.projectId, operation.targetKind, operation.targetId).length === 0,
+            resourcesReleasable: confirmed && deps.attempts.listAttemptsWithLeases(input.projectId, operation.targetKind, operation.targetId).length === 0,
+          }, evidenceRef, checkedAt, modelRun === null || modelRun.status === 'cancelled'
+            ? 'stopping' : RUN_STORAGE_MAPPING[modelRun.status]) : null;
+          const validateTarget = () => {
+            if (model === null || operation.targetKind !== 'run') return;
+            const run = transaction.getExecutionRun(input.projectId, operation.targetId);
+            if (run.status === 'cancelled' && (model.kind !== 'allowed' || model.target !== 'stopped')) {
+              throw new StorageError('conflict', 'execution.stop', 'Stop target differs from model', {
+                details: { reason: 'model_facts_conflict' },
+              });
+            }
+          };
           if (confirmed) {
             transaction.settleExecutionStop({
               projectId: input.projectId,
@@ -265,6 +313,7 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
               forced: evidence.forced,
               checkedAtUtcMs: checkedAt,
             });
+            validateTarget();
             return { status: 'stopped' as const, interrupted: [] };
           }
           const changed: string[] = [];
@@ -277,7 +326,11 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
               hostInstanceId: attempt.hostInstanceId,
               executionVersion: attempt.executionVersion,
             };
-            if (transaction.interruptAttemptForStop({
+            const observed = byId.get(attempt.attemptId);
+            const current = observed ? safeAttempt(observed).attempt : null;
+            const sameExecution = current !== null && current.owner === identity.owner
+              && current.hostInstanceId === identity.hostInstanceId && current.executionVersion === identity.executionVersion;
+            if (sameExecution && transaction.interruptAttemptForStop({
               projectId: input.projectId,
               attemptId: attempt.attemptId,
               diagnosticRef: evidenceRef,
@@ -298,6 +351,7 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
             forced: evidence.forced,
             checkedAtUtcMs: checkedAt,
           });
+          validateTarget();
           return { status: 'uncertain' as const, interrupted: changed };
         });
 

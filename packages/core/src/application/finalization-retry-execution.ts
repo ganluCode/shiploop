@@ -57,6 +57,8 @@ import { validateStableId } from '../ports/validation.js';
 import type { ValidationContext } from '../ports/validation.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
 import { enqueueAuthorizedRunInTransaction } from './execution-dispatch.js';
+import { assertFinalizationRetryModel } from '../ports/run-verification-poc/fact-adapter.js';
+import type { RunGateSnapshot } from '../ports/run-verification-poc/run-machine.js';
 
 const OPERATION = FINALIZATION_RETRY_OPERATION;
 /** 与 ports/execution-store 的 Run 快照上限保持一致；超界在 prepare 即拒绝。 */
@@ -147,7 +149,7 @@ function budgetDetail(decision: BatchBudgetReservationDecision): string | null {
 }
 
 function occupancyUnresolved(facts: ExecutionResumeFacts): boolean {
-  return facts.activeAttempts.length > 0
+  return facts.dispatchOccupied === true || facts.activeAttempts.length > 0
     || facts.attemptsWithLeases.length > 0
     || facts.leases.some(lease => lease.state === 'held' || lease.state === 'quarantined');
 }
@@ -261,6 +263,17 @@ export function createFinalizationRetryExecutionService(
     throw new TypeError('FinalizationRetryExecution dependency facts is required');
   }
   const now = deps.nowMs ?? Date.now;
+  // Process-local preparation seal; never accepted from an envelope or serialized model.
+  const seals = new WeakMap<PreparedFinalizationRetryReady, { authority: string; snapshot: string }>();
+  const digestPrepared = (prepared: PreparedFinalizationRetryReady) => sha256(stableStringify(prepared));
+  function model(run: RunRecord, scope: FinalizationRetryScope, at: number) {
+    // Call sites occur only after the existing planner/authorization/occupancy/budget checks.
+    const proof = { result: 'confirmed' as const, reason: null, evidenceRef: scope.retryPlanDigest,
+      checkedRevision: run.revision, validUntilUtcMs: null };
+    const gates: RunGateSnapshot['gates'] = { authorization: proof, budget: proof, occupancy: proof, lease: proof, evidence: proof, git: proof };
+    return assertFinalizationRetryModel(run, scope, gates, at);
+  }
+
 
   async function prepareExecutionRetryFinal(
     projectId: string,
@@ -274,9 +287,19 @@ export function createFinalizationRetryExecutionService(
       throw error;
     }
 
+    const readAuthority = (): string | undefined => {
+      try {
+        return deps.facts.readFinalizationFence?.(projectId, payload.historicalRunId);
+      } catch (error) {
+        if (isStorageError(error, 'conflict') || isStorageError(error, 'not_found') || isStorageError(error, 'ownership')) return undefined;
+        throw error;
+      }
+    };
+    let authorityBefore = readAuthority();
     let planResult = await deps.planner.prepare({ projectId, ...payload });
     if (planResult.status === 'rejected' && planResult.reason === 'workspace_invalid'
       && await deps.recoverWorkspace?.({ projectId, ...payload })) {
+      authorityBefore = readAuthority();
       planResult = await deps.planner.prepare({ projectId, ...payload });
     }
     if (planResult.status === 'rejected') return rejected(planResult.reason, planResult.detail);
@@ -325,7 +348,7 @@ export function createFinalizationRetryExecutionService(
       },
       nowMs,
     );
-    if (!budget.allowed) return rejected('budget_exhausted', budgetDetail(budget));
+    if (!budget.allowed || budget.unconfirmedDimensions.length > 0) return rejected('budget_exhausted', budgetDetail(budget));
 
     const scopeDigest = batch.scopeSnapshot['previewDigest'];
     if (typeof scopeDigest !== 'string' || !/^[0-9a-f]{64}$/.test(scopeDigest)) {
@@ -389,6 +412,9 @@ export function createFinalizationRetryExecutionService(
       inputSnapshot,
       configSnapshot,
     };
+    if (!authorityBefore || authorityBefore !== deps.facts.readFinalizationFence?.(projectId, plan.historicalRunId)) return rejected('authorization_stale');
+    model(run, scope, nowMs);
+    seals.set(ready, { authority: authorityBefore, snapshot: digestPrepared(ready) });
     return ready;
   }
 
@@ -424,6 +450,12 @@ export function createFinalizationRetryExecutionService(
       || prepared.plan.workKey !== envelope.payload.workKey) {
       return reject('identity_mismatch');
     }
+
+    const seal = seals.get(prepared);
+    if (!seal || seal.snapshot !== digestPrepared(prepared)) return reject('authorization_stale');
+    // Existing trusted fence reads the owning transaction directly; no nested read transaction.
+    // It covers owner/lease/occupancy, budget/revisions, workspace, Tasks, approval and evidence.
+    if (seal.authority !== deps.facts.readFinalizationFence?.(projectId, prepared.historicalRunId)) return reject('authorization_stale');
 
     const project = transaction.getProject(projectId);
     if (project.status !== 'active') return reject('project_not_active');
@@ -511,8 +543,9 @@ export function createFinalizationRetryExecutionService(
       },
       nowMs,
     );
-    if (!budget.allowed) return reject('budget_exhausted', budgetDetail(budget));
+    if (!budget.allowed || budget.unconfirmedDimensions.length > 0) return reject('budget_exhausted', budgetDetail(budget));
 
+    model(run, prepared.scope, nowMs);
     let currentBatch = batch;
     if (batch.status === 'failed') {
       const reopened = transaction.reopenExecutionBatchForFinalizationRetry({

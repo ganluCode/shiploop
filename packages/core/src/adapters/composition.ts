@@ -1096,7 +1096,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
 
-    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
+    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs }, { runPause: true });
     const verificationStore = createSqliteVerificationStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     // P03-2 / F-006：执行输入准备服务（视图捕获 + 事务外采集/组装/发布 +
     // 正文复验；命令服务在同一装配内接线，最终重核/事件/回执在命令短写事务内）。

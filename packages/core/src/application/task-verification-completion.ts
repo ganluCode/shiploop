@@ -18,6 +18,8 @@
  * 不解除人工阻塞，也不建设 P03-9 的通用取消/重启恢复。
  */
 import { verificationReceipt } from './verification-observation.js';
+import { decideVerificationTransition } from '../ports/run-verification-poc/verification-machine.js';
+import { aggregateStoredVerification } from './verification-aggregate-service.js';
 import { createHash } from 'node:crypto';
 import type { ArtifactPublisher } from './artifact-publish.js';
 import { classifyStoredCodeAttempt } from './code-attempt-budget.js';
@@ -86,6 +88,50 @@ export function createTaskVerificationCompletionService(deps: {
         taskId: input.taskId, attemptKey: identity.attemptId },
       { projectId: identity.projectId, batchId: input.verificationBatchId, ...input.observation },
       input.failures);
+    // F-008：完成是业务写入前的模型边界。批次身份来自 SQLite，事件中的
+    // executionVersion 只作为待核对的提交意图；旧批次/旧版本在进入 commitTask
+    // 或 lifecycle 之前拒绝。机器结果和后续人工门禁保持两条事实链。
+    const machine = aggregateStoredVerification(deps.verification, {
+      projectId: identity.projectId,
+      batchId: input.verificationBatchId,
+      ...input.observation,
+      testCounts: input.observation.testCounts,
+    });
+    const modelIdentity = {
+      projectId: identity.projectId,
+      runId: input.runId,
+      attemptId: identity.attemptId,
+      owner: identity.owner,
+      hostInstanceId: identity.hostInstanceId,
+      executionVersion: identity.executionVersion,
+      verificationBatchId: input.verificationBatchId,
+    } as const;
+    const modelDecision = decideVerificationTransition('running', {
+      type: 'finish', verificationBatchId: input.verificationBatchId,
+      executionVersion: identity.executionVersion,
+    }, {
+      identity: modelIdentity,
+      currentIdentity: {
+        ...modelIdentity,
+        executionVersion: classified.batch.executionVersion,
+        verificationBatchId: classified.batch.id,
+      },
+      machine,
+      classification: classified.assessment.outcome,
+      evidence: 'current',
+      approval: 'allowed',
+      repair: 'denied',
+      stop: input.observation.runtime.stopped?.confirmed === true ? 'confirmed' : 'unknown',
+      observationDigest: classified.observationDigest,
+    });
+    if (modelDecision.kind === 'rejected') {
+      throw new StorageError('conflict', 'TaskVerificationCompletion.complete',
+        'Verification model rejected completion', { details: { reason: modelDecision.reason } });
+    }
+    if (modelDecision.target !== machine.status) {
+      throw new StorageError('conflict', 'TaskVerificationCompletion.complete',
+        'Verification model target differs from persisted result', { details: { reason: 'model_facts_conflict' } });
+    }
     // 2) 验证中 Attempt 的代码现场引用：已记录则复用（不可变、不覆盖），
     //    未记录则把批次核验过的代码身份发布为不可变制品并 CAS 记录。
     let attempt = deps.attempts.getAttempt(identity.projectId, identity.attemptId);

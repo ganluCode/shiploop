@@ -1,0 +1,5 @@
+{
+  "extends": "../../../../tsconfig.json",
+  "include": ["t006.test.ts", "stop-host.phase.test.ts"],
+  "exclude": []
+}
