@@ -196,7 +196,7 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
         .toEqual({recording_gaps:'["recording_failed:aborted"]'});
     } finally { f.close(); }
   });
-  it.each(['stopped', 'released', 'released-restarted', 'released-unknown', 'unknown', 'active-session', 'stale-task'] as const)(
+  it.each(['stopped', 'released', 'released-restarted', 'released-unknown', 'released-extended', 'released-extended-unknown', 'released-replaced', 'unknown', 'active-session', 'stale-task'] as const)(
     'recovers an exhausted code verifier only after same-writer stop verification: %s', async mode => {
       const f = await openBindingFixture();
       try {
@@ -224,12 +224,36 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-006 recovery reconcili
         f.session.database.prepare("UPDATE runs SET status='paused',reason='code_attempts_exhausted' WHERE id=?").run(f.runId);
         if (mode.startsWith('released')) f.session.database.transaction(() =>
           createSqliteDispatchRecovery(f.session).releaseForRun(f.runId, NOW, 'test_stopped'))();
+        if (mode === 'released-extended' || mode === 'released-extended-unknown' || mode === 'released-replaced') {
+          // An explicit verifier retry adds a trusted process after a persisted stop observation.
+          const previous = recoveryStack(f, { stopConfirmed: false, verificationCodeDigests: ['ab'.repeat(32)] });
+          expect(await previous.startup.recoverFailedVerification({ projectId: f.projectId, targetKind: 'run', targetId: f.runId }))
+            .toEqual({ settled: false });
+          const body = recordedEvidence(f);
+          expect(body.verificationProcesses).toHaveLength(1);
+          if (mode === 'released-replaced') {
+            expect(() => f.session.database.prepare('UPDATE verification_processes SET process_identity=? WHERE batch_id=?')
+              .run(JSON.stringify(processIdentity()), 'failed-code-check')).toThrow('verification process identity immutable');
+            const store = createSqliteWorkStartupRecoveryStore(f.session);
+            const target = store.fenceFailedVerificationTargets!(f.projectId, 'run', f.runId)[0]!;
+            for (const verificationProcesses of [[], [processIdentity()], [...target.verificationProcesses!, processIdentity()]]) {
+              expect(() => store.readObservation({ ...target, verificationProcesses }))
+                .toThrow('Recovery observation identity changed');
+            }
+            expect(f.query('SELECT status FROM managed_workspaces')).toEqual({ status: 'quarantined' });
+            return;
+          } else {
+            const extra = { ...processIdentity(), pid: 4243, processGroupId: 4243 };
+            f.session.database.prepare('INSERT INTO verification_processes (batch_id,check_key,process_identity) VALUES (?,?,?)')
+              .run('failed-code-check', 'retry', JSON.stringify(extra));
+          }
+        }
         const history = f.query('SELECT * FROM attempts WHERE id=?', a.id);
         const counters = f.query('SELECT attempts_created,runtime_starts FROM execution_batches');
-        const stack = recoveryStack(f, { stopConfirmed: mode !== 'unknown' && mode !== 'released-unknown', verificationCodeDigests: ['ab'.repeat(32)] });
+        const stack = recoveryStack(f, { stopConfirmed: mode !== 'unknown' && mode !== 'released-unknown' && mode !== 'released-extended-unknown', verificationCodeDigests: ['ab'.repeat(32)] });
         if (mode === 'released-restarted') createSqliteWorkStartupRecoveryStore(f.session).fence();
         const result = await stack.startup.recoverFailedVerification({ projectId: f.projectId, targetKind: 'run', targetId: f.runId });
-        const recovered = mode === 'stopped' || mode === 'released' || mode === 'released-restarted';
+        const recovered = mode === 'stopped' || mode === 'released' || mode === 'released-restarted' || mode === 'released-extended';
         expect(result).toEqual({ settled: recovered });
         expect(f.query('SELECT * FROM attempts WHERE id=?', a.id)).toEqual(history);
         expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toEqual(counters);

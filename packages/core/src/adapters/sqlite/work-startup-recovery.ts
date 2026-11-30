@@ -38,6 +38,17 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
   const now = options.nowUtcMs ?? Date.now;
   const dispatch = createSqliteDispatchRecovery(session, { nowUtcMs: now });
   const attempts = createSqliteAttemptAccess(session);
+  // Explicit verification recovery may append check processes after a persisted fence.
+  // Retain every historical identity, require the complete current trusted census,
+  // and let the caller passively prove all old/new writers stopped again.
+  function sameOrExtendedVerifierCensus(previous: WorkStartupRecoveryTarget['verificationProcesses'],
+    current: WorkStartupRecoveryTarget['verificationProcesses'], projectId: string, attemptId: string): boolean {
+    if (isDeepStrictEqual(previous, current)) return true;
+    if (!current || current.length <= (previous?.length ?? 0)
+      || !(previous ?? []).every(old => current.some(next => isDeepStrictEqual(old, next)))) return false;
+    try { return isDeepStrictEqual(current, readVerificationProcesses(session, projectId, attemptId)); }
+    catch { return false; }
+  }
   function findEvent(phase: RecoveryPhase, id: string) {
     const row = db.prepare<[string, string], Omit<PersistedStateEventRow, 'payload'> & { payload: string }>(`SELECT
       id, sequence, event_type AS eventType, aggregate_type AS aggregateType, aggregate_id AS aggregateId,
@@ -214,7 +225,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
               && old.attemptId === target.attemptId && old.owner === target.owner
               && old.hostInstanceId === target.hostInstanceId && old.executionVersion === target.executionVersion
               && old.executionStage === target.executionStage
-              && isDeepStrictEqual(old.verificationProcesses, target.verificationProcesses)) {
+              && sameOrExtendedVerifierCensus(old.verificationProcesses, target.verificationProcesses, target.projectId, target.attemptId)) {
               target = { ...target, processIdentity: validateWorkProcessIdentity(old.processIdentity) };
               const incomplete = gaps.indexOf('incomplete_resource_group');
               if (incomplete >= 0) gaps.splice(incomplete, 1);
@@ -324,7 +335,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
               || previous.hostInstanceId !== target.hostInstanceId || previous.executionVersion !== target.executionVersion
               || previous.executionStage !== target.executionStage
               || !isDeepStrictEqual(previous.processIdentity, processIdentity)
-              || !isDeepStrictEqual(previous.verificationProcesses, target.verificationProcesses) || !Array.isArray(previous.gaps)) {
+              || !sameOrExtendedVerifierCensus(previous.verificationProcesses, target.verificationProcesses, target.projectId, target.attemptId) || !Array.isArray(previous.gaps)) {
               throw new TypeError('Persisted recovery fence changed');
             }
             gaps.push(...previous.gaps);
@@ -420,9 +431,11 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
       const { phase: _phase, evidenceRef: _ref, ...evidence } = JSON.parse(row.payload) as WorkStartupRecoveryEvidence & { phase: string; evidenceRef: string | null };
       const { schemaVersion: _schema, kind: _kind, stopConfirmed: _stopped, observedAtUtcMs: _at,
         workspaceReconciled: _workspace, stopEvidenceRef: _stopRef, observationRevision: _revision, observationKind: _observationKind,
-        previousObservationAtUtcMs: _previousObservationAt, gaps, ...identity } = evidence;
-      const { gaps: currentGaps, stopEvidenceRef: _currentStopRef, ...currentIdentity } = target;
-      if (!isDeepStrictEqual(identity, currentIdentity) || currentGaps.some(gap => !gaps.includes(gap))) {
+        previousObservationAtUtcMs: _previousObservationAt, gaps, verificationProcesses: oldVerifierProcesses, ...identity } = evidence;
+      const { gaps: currentGaps, stopEvidenceRef: _currentStopRef, verificationProcesses: currentVerifierProcesses, ...currentIdentity } = target;
+      if (!isDeepStrictEqual(identity, currentIdentity)
+        || !sameOrExtendedVerifierCensus(oldVerifierProcesses, currentVerifierProcesses, target.projectId, target.attemptId)
+        || currentGaps.some(gap => !gaps.includes(gap))) {
         debugEvent('resume.observation.mismatch', { attemptId: target.attemptId,
           gaps: [...new Set([...Object.keys(identity), ...Object.keys(currentIdentity)])]
             .filter(key => !isDeepStrictEqual((identity as unknown as Record<string, unknown>)[key],
@@ -462,7 +475,7 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
           || fencedPayload.executionVersion !== evidence.executionVersion
           || fencedPayload.executionStage !== evidence.executionStage
           || !isDeeplyEqualProcessIdentity(fencedPayload.processIdentity, evidence.processIdentity)
-          || !isDeepStrictEqual(fencedPayload.verificationProcesses, evidence.verificationProcesses)
+          || !sameOrExtendedVerifierCensus(fencedPayload.verificationProcesses, evidence.verificationProcesses, evidence.projectId, evidence.attemptId)
           || !Array.isArray(fencedPayload.gaps) || (!reusedPlanningStop && fencedPayload.gaps.some(gap => !evidence.gaps.includes(String(gap))))) {
           throw new TypeError('Recovery process identity changed');
         }
