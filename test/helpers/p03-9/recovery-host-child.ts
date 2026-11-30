@@ -19,6 +19,7 @@ import { createFakeRuntime, fakeRuntimeCorrelationToken, createFakeRuntimeGate }
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
 import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src/ports/runtime-capabilities.ts';
 import { readChildConfig } from '../host/child-runtime.ts';
+import { processMatrixBackend } from '../process-matrix.ts';
 
 const send = process.send?.bind(process);
 if (!send) throw new Error('recovery-host-child 必须以 IPC 通道启动');
@@ -27,6 +28,8 @@ const config = readChildConfig();
 if (typeof config.dataRoot !== 'string' || typeof config.markerDir !== 'string') {
   throw new Error('recovery-host-child: dataRoot/markerDir 必须是字符串');
 }
+if (config.backend !== undefined && typeof config.backend !== 'string') throw new TypeError('Invalid recovery backend');
+const backend = processMatrixBackend(config.backend ?? 'native');
 const markerDir = config.markerDir;
 const markerPath = join(markerDir, 'runtime-starts.jsonl');
 mkdirSync(markerDir, { recursive: true });
@@ -80,6 +83,7 @@ if (gate === 'close') {
 
 const host = await startHost({
   dataRoot: config.dataRoot,
+  commandProcessBackend: backend,
   capabilityCatalog,
   env: {},
   workRuntimeFactory(context) {
@@ -93,6 +97,7 @@ const host = await startHost({
       ...(toolCommands === undefined ? {} : { toolCommands: toolCommands as never }),
       ...(toolCommands === undefined ? {} : {
         commandProcess: createCommandProcessAdapter({
+          backend,
           stopGraceMs: typeof config.stopGraceMs === 'number' ? config.stopGraceMs : 200,
           stopConfirmMs: typeof config.stopConfirmMs === 'number' ? config.stopConfirmMs : 1_000,
         }),

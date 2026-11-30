@@ -126,7 +126,13 @@ export const realStopProbe: StopEscalationProbe = {
       // ps -p exits nonzero for an absent PID; a successful full census distinguishes
       // absence from a failed probe without treating either failure as an empty group.
       const rows = await ps(['-axo', 'pid=,pgid=,stat=,lstart=,command=']);
-      const line = rows.split('\n').find(line => Number(line.trim().split(/\s+/)[0]) === pid);
+      if (!rows.trim()) return undefined;
+      const lines = rows.trim().split('\n');
+      if (lines.some(line => {
+        const fields = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
+        return fields === null || parseSupervisorRow(`${fields[1]} ${fields[2]} ${fields[4]}`, Number(fields[1])) === null;
+      })) return undefined;
+      const line = lines.find(line => Number(line.trim().split(/\s+/)[0]) === pid);
       if (line === undefined) return null;
       const fields = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/);
       if (fields === null) return undefined;
@@ -145,10 +151,12 @@ export const realStopProbe: StopEscalationProbe = {
   async listGroupMembers(processGroupId) {
     try {
       const rows = await ps(['-axo', 'pid=,pgid=']);
+      if (!rows.trim()) return undefined;
       const members: number[] = [];
       for (const row of rows.trim().split('\n')) {
-        const columns = row.trim().split(/\s+/);
-        if (columns.length >= 2 && Number(columns[1]) === processGroupId) members.push(Number(columns[0]));
+        const match = row.trim().match(/^(\d+)\s+(\d+)$/);
+        if (!match) return undefined;
+        if (Number(match[2]) === processGroupId) members.push(Number(match[1]));
       }
       return members;
     } catch {
@@ -180,6 +188,8 @@ export async function observeCommandProcessStopped(input: unknown,
 
 /** 可信装配选项：平台核对与有界停止预算/探测注入（不得放宽冻结上限）。 */
 export interface CommandProcessAdapterOptions {
+  /** Fixed private supervisor backend registry; never sourced from command input. */
+  readonly backend?: 'native' | 'execa';
   readonly platform?: string;
   /** 停止宽限（先请求正常停止后的 Host 兜底窗口；默认 10s，上限即冻结默认）。 */
   readonly stopGraceMs?: number;
@@ -187,6 +197,21 @@ export interface CommandProcessAdapterOptions {
   readonly stopConfirmMs?: number;
   /** 注入停止探测（可信装配/确定性测试；默认真实 /bin/ps 与 kill）。 */
   readonly stopProbe?: StopEscalationProbe;
+}
+
+export type CommandProcessBackend = 'native' | 'execa';
+export type TrustedCommandProcessFactory = (options: CommandProcessAdapterOptions) => CommandProcessPort;
+
+/**
+ * Trusted assembly captures the backend once. The optional creator is only for
+ * controlled composition tests; request data never reaches this boundary.
+ */
+export function createCommandProcessFactory(
+  backend: CommandProcessBackend | undefined = 'native',
+  creator: TrustedCommandProcessFactory = createCommandProcessAdapter,
+): () => CommandProcessPort {
+  if (backend !== 'native' && backend !== 'execa') throw new TypeError('Unknown command execution backend');
+  return () => creator({ backend });
 }
 
 /**
@@ -209,6 +234,8 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
       throw new TypeError(`createCommandProcessAdapter: ${name} 必须是 ${bounds[0]}..${bounds[1]} 的整数（冻结停止预算上限）`);
     }
   }
+  const backend = options.backend ?? 'native';
+  if (backend !== 'native' && backend !== 'execa') throw new TypeError('Unknown command execution backend');
   const stopProbe = options.stopProbe;
   if (stopProbe !== undefined && (stopProbe === null || typeof stopProbe !== 'object'
       || typeof stopProbe.readSupervisorRow !== 'function'
@@ -438,7 +465,7 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
         // No command input crosses into the supervisor until the durable Core acknowledgement.
         released = true;
         runtimeTimer = setTimeout(() => stop('timed_out'), request.timeoutMs);
-        child.send({ type: 'release', launchId, argv: request.argv, cwd: request.cwd, environment: request.environment },
+        child.send({ type: 'release', launchId, backend, argv: request.argv, cwd: request.cwd, environment: request.environment },
           (error) => { if (error) stop('supervisor_lost'); });
         child.stdin!.end(request.stdin);
       } catch (error) {

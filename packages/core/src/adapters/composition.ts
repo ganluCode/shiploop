@@ -267,7 +267,8 @@ import { createBaselinePartialOutputReader } from './fs/baseline-partial-output.
 import { createBaselineRepositoryGuard } from './fs/baseline-repository-guard.js';
 import { createGitPublicMetadataLock } from './fs/git-public-metadata-lock.js';
 import { createQueuedGitPublicMetadataLock } from './fs/git-metadata-queue.js';
-import { createCommandProcessAdapter, observeCommandProcessStopped } from './process/command-process.js';
+import { createCommandProcessFactory, observeCommandProcessStopped } from './process/command-process.js';
+import type { CommandProcessBackend } from './process/command-process.js';
 import { createProbeProcessAdapter } from './process/probe-process.js';
 import { assembleFeatureCloseout } from './feature-closeout.js';
 import { assembleFinalization, recoverStoppedFinalizationResources } from './finalization.js';
@@ -333,7 +334,8 @@ import { readRetainedIntegrationTarget } from './sqlite/retained-integration-tar
 import type { ExecutionBaselineAuthority } from '../application/execution-baseline-authority.js';
 
 // F-009 standalone process adapter; baseline execution orchestration is not assembled yet.
-export { createCommandProcessAdapter } from './process/command-process.js';
+export { createCommandProcessAdapter, createCommandProcessFactory } from './process/command-process.js';
+export type { CommandProcessBackend, TrustedCommandProcessFactory } from './process/command-process.js';
 export {
   createLocalProjectResourceCandidateSourceReader,
   createProjectResourceCandidateSourceReader,
@@ -351,6 +353,8 @@ export interface CoreApplicationOptions {
   readonly debugSourceRevision?: string;
   /** Host sets this under the writer lock, before any trusted adapter factory runs. */
   readonly workStartupRecoveryRequired?: boolean;
+  /** Trusted command backend selection; never sourced from task/model input. */
+  readonly commandProcessBackend?: CommandProcessBackend;
   /** P07-3：可信维护占用资格；检查发生在各写事务内。 */
   readonly maintenanceGate?: MaintenanceWriteGate;
   /** Trusted static adapter assembly; never a settings/argv/env field. */
@@ -607,6 +611,7 @@ const ALLOWED_OPTION_KEYS = [
   'gitImplementation',
   'debugHostInstanceId', 'debugSourceRevision', 'logLevel',
   'workStartupRecoveryRequired',
+  'commandProcessBackend',
   'maintenanceGate',
   'workRuntimeFactory',
   'workTaskVerificationFactory',
@@ -712,6 +717,10 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
   if (object.workStartupRecoveryRequired !== undefined && typeof object.workStartupRecoveryRequired !== 'boolean') {
     throw validationError(context, 'workStartupRecoveryRequired', 'Expected boolean');
   }
+  if (object.commandProcessBackend !== undefined && object.commandProcessBackend !== 'native' && object.commandProcessBackend !== 'execa') {
+    throw validationError(context, 'commandProcessBackend', 'native_or_execa');
+  }
+  const createProcessPort = createCommandProcessFactory(object.commandProcessBackend as CommandProcessBackend | undefined);
   const capabilityCatalog = requireCapabilityCatalog(object.capabilityCatalog, context);
   if (object.executionReadiness !== undefined && typeof object.executionReadiness !== 'function') {
     throw validationError(context, 'executionReadiness', 'Expected trusted offline inspection function');
@@ -1263,7 +1272,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       preparationPaths: pathService,
       planningInspectorForBinding: plannerInspector,
     });
-    const workspaceCommandProcess = executionDebug.instrument('process', createCommandProcessAdapter());
+    const workspaceCommandProcess = executionDebug.instrument('process', createProcessPort());
     const probeProcesses = createProbeProcessAdapter({ dataRoot: basePathService.dataRoot(), processes: workspaceCommandProcess });
     const confirmProbeIdentity = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
     if (typeof workspaceCommandProcess.recoverStop !== 'function') {
@@ -2188,7 +2197,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const baselineExecutionService = createBaselineExecutionService({
       commands: commandService, atomicStore, baselines: baselineStore, state: stateStore,
       inspector: repositoryInspector, workspace: baselineWorkspaceReader,
-      processes: createCommandProcessAdapter(), artifacts: artifactStore, files: artifactFileStore,
+      processes: workspaceCommandProcess, artifacts: artifactStore, files: artifactFileStore,
       repositoryGuard: createBaselineRepositoryGuard({ lock: gitPublicMetadataLock }),
       recoverPartialOutput: createBaselinePartialOutputReader(basePathService.dataRoot()),
       environmentDirectory: baselineEnvironmentDirectory,

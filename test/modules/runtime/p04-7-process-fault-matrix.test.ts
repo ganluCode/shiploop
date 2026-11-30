@@ -3,11 +3,12 @@ import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { matrixStopProbe, matrixWriter, processRows, until, withProcessMatrix } from '../../helpers/process-matrix.ts';
+import { matrixStopProbe, matrixWriter, processMatrixBackends, processRows, until, withProcessMatrix } from '../../helpers/process-matrix.ts';
 import type { CommandProcessIdentity } from '../../../packages/core/src/ports/command-process.ts';
 import { openProcessRecoveryFixture } from '../../helpers/process-recovery-matrix.ts';
 
 describe.skipIf(process.platform !== 'darwin')('P04-7 real process fault matrix', () => {
+  describe.each(processMatrixBackends)('backend %s', backend => {
   it('[case:graceful-tree] stops every writer normally and exports cleanup evidence', async () => {
     const manifest = await withProcessMatrix('graceful-tree', async matrix => {
       const handle = await matrix.start('graceful');
@@ -16,7 +17,7 @@ describe.skipIf(process.platform !== 'darwin')('P04-7 real process fault matrix'
       expect(await handle.result).toMatchObject({ exitCode: 0, reason: null, stop: { confirmed: true } });
       expect(await matrix.members(handle.identity)).toEqual([]);
       matrix.record('pass', { result: await handle.result });
-    });
+    }, backend);
     expect(manifest).toMatchObject({ status: 'pass', confirmed: true, processesGone: true, removed: true, unconfirmed: [] });
     expect(manifest.processes).toHaveLength(4);
     expect(manifest.files.map(file => file.path)).toEqual(expect.arrayContaining(['parent.writes', 'child.writes', 'grandchild.writes']));
@@ -59,9 +60,10 @@ describe.skipIf(process.platform !== 'darwin')('P04-7 real process fault matrix'
           expect(signals).toEqual([{ pgid: handle.identity.processGroupId, signal: 'SIGKILL' }]);
         }
         matrix.record('pass', { result: await handle.result, lastSnapshot: handle.query() });
-      });
+      }, backend);
     }, 20_000);
   }
+  });
 
   for (const mode of ['pending-ack', 'released'] as const) {
     it(`[case:host-loss-${mode}] restarts from durable facts after the real Host is killed`, async () => {

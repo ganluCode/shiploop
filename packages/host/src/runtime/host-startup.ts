@@ -95,6 +95,7 @@ const ALLOWED_OPTION_KEYS = [
   'workTaskVerificationFactory',
   'gitAgentRuntimeFactory',
   'workRecordingMode',
+  'commandProcessBackend',
   'batchDeliveryFactory',
   'featureDeliveryFactory',
   'integrationPlanFactory',
@@ -131,6 +132,8 @@ export interface HostStartOptions {
   readonly gitAgentRuntimeFactory?: CoreApplicationOptions['gitAgentRuntimeFactory'];
   /** Explicit trusted recording policy; omitted means required. Not a request/env/CLI option. */
   readonly workRecordingMode?: CoreApplicationOptions['workRecordingMode'];
+  /** Trusted command backend selection; never populated from CLI, environment, or requests. */
+  readonly commandProcessBackend?: CoreApplicationOptions['commandProcessBackend'];
   /** Static trusted adapters only; never read from argv, env or request fields. */
   readonly batchDeliveryFactory?: BatchDeliveryFactory;
   readonly featureDeliveryFactory?: FeatureDeliveryFactory;
@@ -239,6 +242,9 @@ function validateStartOptions(options: HostStartOptions): void {
   }
   if (options.workRecordingMode !== undefined && options.workRecordingMode !== 'required' && options.workRecordingMode !== 'best_effort') {
     throw invalidInput('required_or_best_effort', { field: 'workRecordingMode' });
+  }
+  if (options.commandProcessBackend !== undefined && options.commandProcessBackend !== 'native' && options.commandProcessBackend !== 'execa') {
+    throw invalidInput('invalid_command_process_backend', { field: 'commandProcessBackend' });
   }
   if (options.workToolAuthority !== undefined && (options.workToolAuthority === null
     || typeof options.workToolAuthority.currentBinding !== 'function' || typeof options.workToolAuthority.candidateContext !== 'function')) {
@@ -437,6 +443,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       ...(options.workTaskVerificationFactory === undefined ? {} : { workTaskVerificationFactory: options.workTaskVerificationFactory }),
       gitAgentRuntimeFactory: options.gitAgentRuntimeFactory,
       workRecordingMode: options.workRecordingMode,
+      ...(options.commandProcessBackend === undefined ? {} : { commandProcessBackend: options.commandProcessBackend }),
       batchDeliveryFactory: options.batchDeliveryFactory,
       featureDeliveryFactory: options.featureDeliveryFactory,
       integrationPlanFactory: options.integrationPlanFactory,
