@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "task_id": "F-009",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        { "file": "test/modules/p09/f09/t009.test.ts", "all": true, "level": "unit" }
+      ]
+    }
+  ],
+  "scope": "Codex fake CLI protocol samples, safety evidence helpers and Phase scenario index",
+  "phase_index": "test/index/phases/P09/features/P09-9/f009-phase-integration.json",
+  "phase_status": "not_run",
+  "groups": ["normal", "security", "audit"],
+  "cli_substitute": "test/helpers/harness-codex/fake-cli.mjs",
+  "scenarios": "test/helpers/harness-codex/scenarios.ts"
+}

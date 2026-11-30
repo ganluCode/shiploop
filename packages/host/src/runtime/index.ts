@@ -1,3 +1,6 @@
+export { createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES, CODEX_RECOVERY_CAPABILITIES } from './codex-capabilities.js';
+export type { CodexProbe } from './codex-capabilities.js';
+
 export { createNativeSecurityProjection } from './native-security.js';
 export type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityOptions, NativeSecurityConfiguration } from './native-security.js';
 export { createClaudePreToolUse } from './claude-pretooluse.js';
@@ -186,3 +189,12 @@ export type {
   ClaudePublishedResultReference, ClaudeResultNormalizationInput, ClaudeResultError,
   ClaudeNormalizedResult,
 } from './claude-result-normalization.js';
+
+export { createCodexAdapter } from './codex-adapter.js';
+export type { CodexAdapterOptions } from './codex-adapter.js';
+export { createCodexWorkRuntimeFactory } from './codex-work-runtime.js';
+export type { CodexTrustedRegistration, CodexWorkRuntimeFactoryOptions } from './codex-work-runtime.js';
+
+export { createCodexPreparation } from './codex-preparation.js';
+export type { CodexPreparationOptions, CodexNativeBinding } from './codex-preparation.js';
+export type { CodexRecoveryOptions, CodexRecoveryLease } from './codex-recovery.js';
