@@ -1,4 +1,5 @@
 import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
+import { classifyCheckFailures } from '../application/code-attempt-budget.js';
 import { randomUUID } from 'node:crypto';
 import { createWorkTaskVerificationConsumer } from '../application/work-task-verification.js';
 import { createNodeTaskVerificationExecutor } from '../application/node-task-verification.js';
@@ -172,8 +173,7 @@ export function assembleWorkTaskVerification(options: Dependencies & {
         taskId: attempt.taskId, runId: attempt.runId, verificationBatchId: checked.batchId,
         observation: { runtime: { result, stopped }, workspaceHeld: true, beforeIdentity: before, afterIdentity: after,
           testCounts: Object.fromEntries(checked.results.filter(check => check.testCount !== null).map(check => [check.checkKey, check.testCount!])) },
-        failures: Object.fromEntries(checked.results.filter(check => check.status === 'failed').map(check =>
-          [check.checkKey, check.reason === 'required_test_missing' ? 'required_test_missing' as const : 'code' as const])),
+        failures: classifyCheckFailures(checked.results),
       });
     },
   });

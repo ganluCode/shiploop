@@ -33,8 +33,11 @@ it('a real missing scoped test is a bounded code rework in the same workspace, n
     await core.workExecution.scan();
     await expect.poll(() => db.prepare("SELECT status FROM attempts ORDER BY rowid LIMIT 1").get(),
       { timeout: 30000 }).toMatchObject({ status: 'failed' });
-    const first = db.prepare('SELECT id,error_kind FROM attempts ORDER BY rowid LIMIT 1').get() as { id: string; error_kind: string };
+    const first = db.prepare('SELECT id,error_kind,code_ref FROM attempts ORDER BY rowid LIMIT 1').get() as { id: string; error_kind: string; code_ref: string };
     expect(first.error_kind).toBe('code_failure');
+    const scene = JSON.parse(readFileSync(join(fixture.box.dataRoot, 'projects', fixture.projectId, 'artifacts', first.code_ref, 'content'), 'utf8'));
+    expect(scene.assessment).toMatchObject({ stage: 'verification', outcome: 'code_failure',
+      failures: { 'missing-local': 'required_test_missing' } });
     expect(db.prepare('SELECT status,output_tail FROM check_results ORDER BY rowid LIMIT 1').get()).toMatchObject({
       status: 'failed', output_tail: expect.stringContaining('Missing confirmed test target: ' + target),
     });

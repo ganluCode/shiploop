@@ -13,6 +13,21 @@ import { aggregateMachineVerification } from './verification-aggregate.js';
 export type CheckFailureKind = 'code' | 'required_test_missing' | 'authentication' | 'configuration' | 'protocol' | 'timeout'
   | 'environment' | 'recording' | 'unknown';
 
+/** Only normalized verifier facts, never arbitrary stderr or model claims. */
+export function classifyCheckFailures(results: readonly { checkKey: string; status: string; reason: string | null; testCount: number | null }[]): Readonly<Record<string, CheckFailureKind>> {
+  return Object.fromEntries(results.filter(check => check.status !== 'passed').map(check => {
+    let kind: CheckFailureKind = 'unknown';
+    if (check.status === 'failed' && check.reason === 'required_test_missing') kind = 'required_test_missing';
+    else if (check.status === 'failed' && check.reason === 'check_failed') kind = Number.isSafeInteger(check.testCount) && check.testCount! > 0 ? 'code' : 'protocol';
+    else if (['invalid_test_target', 'test_target_outside_workspace', 'verification_environment_unavailable'].includes(check.reason ?? '')) kind = 'configuration';
+    else if (['test_runner_unavailable', 'missing_command', 'permission_denied', 'spawn_failed'].includes(check.reason ?? '')) kind = 'environment';
+    else if (['invalid_result_protocol', 'empty_check_set', 'test_report_unavailable'].includes(check.reason ?? '')) kind = 'protocol';
+    else if (check.reason === 'timed_out') kind = 'timeout';
+    else if (['evidence_incomplete', 'output_overflow'].includes(check.reason ?? '')) kind = 'recording';
+    return [check.checkKey, kind];
+  }));
+}
+
 /** Adapter-verified failure kinds, never inferred from output text or a nonzero exit alone. */
 export function classifyCodeAttempt(
   input: MachineVerificationInput,

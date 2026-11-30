@@ -53,6 +53,10 @@ it('only notifies committed started sessions and identifies the first start in a
     payload: JSON.stringify({ schemaVersion: 1, status: 'reserved', executionStage: 'runtime' }) };
   try {
     expect(deriveSessionStartNotification(db, row)).toBeNull();
+    for (const status of ['ended', 'stopped']) {
+      row.payload = JSON.stringify({ schemaVersion: 1, status, executionStage: 'runtime' });
+      expect(deriveSessionStartNotification(db, row)).toBeNull();
+    }
     row.payload = JSON.stringify({ schemaVersion: 1, status: 'started', executionStage: 'runtime' });
     expect(deriveSessionStartNotification(db, row)).toMatchObject({ kind: 'task_started', runId: 'r', taskId: 't', attemptId: 'a', runStarted: true });
     db.prepare('INSERT INTO state_events VALUES (?,?,?,?,?,?)').run(1, 'work.session.updated', 'r', row.payload, 'session', 's');

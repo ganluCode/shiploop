@@ -66,6 +66,8 @@ const verifyingAttempt = (taskId: string) =>
 function openCore(): Promise<CoreApplication> {
   return openFakeCoreApplication({
     dataRoot: fixture!.box.dataRoot,
+    // Each case supplies the verification batch explicitly, without a competing verifier.
+    workTaskVerificationFactory: null,
     capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers }]),
     nowUtcMs: () => BINDING_NOW,
     fake: {

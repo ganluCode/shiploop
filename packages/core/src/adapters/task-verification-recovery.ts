@@ -1,4 +1,5 @@
 import { sameWorkResourceWriter } from '../application/work-resource-renewal.js';
+import { classifyCheckFailures } from '../application/code-attempt-budget.js';
 import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -165,8 +166,7 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
         verificationBatchId: checked.batchId, verificationRecovery: true, assertDeliveryCurrent: assertCurrent,
         observation: { runtime: { result, stopped }, workspaceHeld: true, beforeIdentity: before, afterIdentity: after,
           testCounts: Object.fromEntries(checked.results.filter(check => check.testCount !== null).map(check => [check.checkKey, check.testCount!])) },
-        failures: Object.fromEntries(checked.results.filter(check => check.status === 'failed').map(check =>
-          [check.checkKey, check.reason === 'required_test_missing' ? 'required_test_missing' as const : 'code' as const])),
+        failures: classifyCheckFailures(checked.results),
       });
       if (completed.receipt.disposition === 'ignored') fail('verification_completion_not_applied');
       if (!completed.stopConfirmed) fail('verification_completion_stop_unconfirmed');

@@ -4,6 +4,17 @@ import { loadBuiltinPromptTemplates } from '../../../packages/core/src/adapters/
 import { validatePlanningCandidatePayload } from '../../../packages/core/src/ports/planning-candidates.ts';
 
 describe('Markdown prompt templates', () => {
+  it('distinguishes recovery launch from acceptance and binds rework to the candidate CLI', () => {
+    for (const locale of ['en-US', 'zh-CN'] as const) {
+      const text = loadBuiltinPromptTemplates(locale).render('task/rework.md', {
+        attemptId: 'current', previousAttemptId: 'previous', previousTaskId: 'task', worktreeId: 'workspace',
+        headCommit: 'head', codeDigest: 'digest', failures: 'frozen-check-reference', selection: 'new', decision: 'new',
+      });
+      for (const stage of ['Session started', 'Attempt completed', 'Task passed']) expect(text).toContain(stage);
+      expect(text).toContain(locale === 'zh-CN' ? '最小失败检查' : 'smallest failed check');
+      expect(text).toContain(locale === 'zh-CN' ? '旧的全局命令' : 'older globally installed executable');
+    }
+  });
   it('replaces explicit variables once and never evaluates supplied content', () => {
     const catalog = createPromptTemplateCatalog({ 'task.md': '# {{task.title}}\n{{task.body}}' });
     expect(catalog.render('task.md', { 'task.title': 'T', 'task.body': '{{task.title}} $(touch pwned)' }))

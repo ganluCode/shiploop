@@ -25,6 +25,7 @@ import type { BaselineEvidence } from './baseline-evidence.js';
 import { BASELINE_OUTPUT_MAX_BYTES, createBaselineEvidenceCollector } from './baseline-evidence.js';
 import { verificationReceipt } from './verification-observation.js';
 import { debugEvent } from './execution-debug.js';
+import { NODE_CHECK_DIAGNOSTIC_PREFIX, parseNodeCheckDiagnostic, type NodeCheckDiagnostic } from '../ports/node-check-diagnostic.js';
 
 import type { VerificationStopControl } from '../ports/verification-stop.js';
 
@@ -32,17 +33,18 @@ const RESULT_LINE = 'SHIPLOOP_NODE_CHECK_RESULT=';
 const RESULT_MAX_BYTES = 65_536;
 const CHECK_TIMEOUT_MAX_MS = 3_600_000;
 
-async function confirmsMissingTest(evidence: BaselineEvidence, argv: readonly string[]): Promise<boolean> {
+async function confirmsMissingTest(evidence: BaselineEvidence, argv: readonly string[], diagnostic?: NodeCheckDiagnostic | null): Promise<boolean> {
   if (evidence.exitCode !== 1 || evidence.signal !== null || evidence.tailTruncated) return false;
   const match = /^\[stderr\](?:Required test target missing|Missing confirmed test target): (test\/[\w./-]+\.test\.[cm]?[jt]sx?)\r?\n?$/.exec(evidence.tail);
+  const target = diagnostic?.code === 'required_test_missing' ? diagnostic.target : diagnostic ? null : match?.[1];
   // A diagnostic is not enough: the absent path must be a target of this
   // exact frozen command, and its missing components are independently read.
-  if (!match || !argv.includes(match[1]!)) return false;
+  if (!target || !argv.includes(target) || !/^test\/[\w./-]+\.test\.[cm]?[jt]sx?$/.test(target)) return false;
   let path = evidence.execution.cwd;
-  for (const part of match[1]!.split('/')) {
+  for (const part of target.split('/')) {
     if (!part || part === '.' || part === '..') return false;
   }
-  for (const part of match[1]!.split('/')) {
+  for (const part of target.split('/')) {
     path = join(path, part);
     try {
       if ((await lstat(path)).isSymbolicLink()) return false;
@@ -190,10 +192,27 @@ export async function observeNodeCheckProtocol(handle: CommandProcessHandle, exp
   readonly handle: CommandProcessHandle;
   readonly report: NodeCheckReport | null;
   readonly emptyCheck: boolean;
+  readonly diagnostic: NodeCheckDiagnostic | null;
+  readonly invalidDiagnostic: boolean;
 }> {
   let bytes = 0;
   let line = '';
   let found: unknown;
+  let diagnosticValue: unknown;
+  let diagnosticSeen = false;
+  let conflictingDiagnostic = false;
+  const observeLine = (candidate: string) => {
+    if (candidate.startsWith(NODE_CHECK_DIAGNOSTIC_PREFIX)) {
+      let value: unknown;
+      try { value = JSON.parse(candidate.slice(NODE_CHECK_DIAGNOSTIC_PREFIX.length)); } catch { value = null; }
+      if (diagnosticSeen && !isDeepStrictEqual(diagnosticValue, value)) conflictingDiagnostic = true;
+      diagnosticSeen = true;
+      diagnosticValue = value;
+    } else {
+      const parsed = protocolFrom(candidate);
+      if (parsed !== undefined) found = parsed;
+    }
+  };
   const output: AsyncIterable<CommandProcessOutput> = {
     async *[Symbol.asyncIterator]() {
       for await (const item of handle.output) {
@@ -203,21 +222,23 @@ export async function observeNodeCheckProtocol(handle: CommandProcessHandle, exp
           bytes += chunk.byteLength;
           line = (line + text).slice(-RESULT_MAX_BYTES);
           for (const candidate of line.split(/\r?\n/).slice(0, -1)) {
-            const parsed = protocolFrom(candidate);
-            if (parsed !== undefined) found = parsed;
+            observeLine(candidate);
           }
           line = line.includes('\n') ? line.slice(line.lastIndexOf('\n') + 1) : line;
-          const parsed = protocolFrom(line);
-          if (parsed !== undefined) found = parsed;
+          // Parse partial final lines only after stream completion; split JSON
+          // chunks must not become a permanent malformed diagnostic.
         }
         yield item;
       }
+      if (line) observeLine(line);
     },
   };
   const wrapped = { ...handle, output } as CommandProcessHandle;
   // Parsing is complete only after the bounded collector drains the process stream.
   return { handle: wrapped,
-    get report() { try { return found === undefined ? null : validateNodeCheckReport(found, expectedTargets); } catch { return null; } },
+    get report() { try { return diagnosticSeen || found === undefined ? null : validateNodeCheckReport(found, expectedTargets); } catch { return null; } },
+    get diagnostic() { return conflictingDiagnostic || found !== undefined ? null : parseNodeCheckDiagnostic(diagnosticValue, expectedTargets); },
+    get invalidDiagnostic() { return diagnosticSeen && (conflictingDiagnostic || found !== undefined || parseNodeCheckDiagnostic(diagnosticValue, expectedTargets) === null); },
     get emptyCheck() {
       if (!found || typeof found !== 'object' || (found as Record<string, unknown>).testCount !== 0) return false;
       try { validateNodeCheckReport({ ...found, testCount: 1 }, expectedTargets); return true; } catch { return false; }
@@ -443,10 +464,13 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       }
       else if (resultReason === 'cancelled' || resultReason === 'output_overflow') reason = resultReason;
       else if (!captured.integrity.complete || !captured.output || captured.report === null) reason = 'evidence_incomplete';
+      else if (observed.invalidDiagnostic) reason = 'invalid_result_protocol';
       else if (observed.emptyCheck) reason = 'empty_check_set';
-      else if (observed.report === null && await confirmsMissingTest(captured, check.argv)) {
+      else if (observed.report === null && await confirmsMissingTest(captured, check.argv, observed.diagnostic)) {
         status = 'failed';
         reason = 'required_test_missing';
+      } else if (observed.diagnostic && observed.diagnostic.code !== 'required_test_missing' && captured.exitCode === 1 && captured.signal === null) {
+        status = 'error'; reason = observed.diagnostic.code;
       } else if (observed.report === null) reason = 'invalid_result_protocol';
       else if (captured.exitCode === 0 && captured.signal === null) status = 'passed';
       else if (captured.exitCode !== 0) { status = 'failed'; reason = 'check_failed'; }
