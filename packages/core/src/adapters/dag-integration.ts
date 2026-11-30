@@ -634,9 +634,10 @@ export function assembleDagIntegration(options: {
             verificationWorkspace = { ...workspace, currentHead: facts.head, facts: { ...workspace.facts,
               head: facts.head, tree: facts.tree, parents: facts.parents } };
           }
-          const preparationRetry = !initial.row.verification_result && initial.row.verification_started
-            && (initial.row.reason === null
-              || ['integration_dependencies_missing', 'integration_dependencies_incomplete', 'verification_retry_authorized'].includes(initial.row.reason));
+          const preparationRetry = !initial.row.verification_result && initial.row.verification_started;
+          debugEvent('integration.reverification.admit', { projectId, runId: input.runId, operationId,
+            commandId: input.commandId, reason: initial.row.reason, actual: initial.row.verification_started,
+            allowed: Boolean(preparationRetry), result: initial.row.verification_result !== null });
           if (initial.row.verification_result || preparationRetry) {
             const target = verificationWorkspace;
             const failed = initial.row.verification_result

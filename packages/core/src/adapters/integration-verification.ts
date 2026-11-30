@@ -87,7 +87,6 @@ function createExecutor(options: IntegrationVerificationExecutorOptions, candida
       canonicalPath: workspace.path, gitCommonDir: workspace.gitCommonDir, repoIdentity: workspace.repoIdentity,
       branch: 'HEAD', baseCommit: workspace.targetBase };
     options.assertOutsideTransaction();
-    const git = options.driverFor(input.projectId).open(baseline, () => options.assertOutsideTransaction());
     let codeDigest: string | undefined;
     let contentIdentity: unknown;
     const inspect = async () => {
@@ -109,6 +108,9 @@ function createExecutor(options: IntegrationVerificationExecutorOptions, candida
       const currentContent = { codeDigest: bytes.codeDigest, ignoredDigest: bytes.ignoredDigest, contents: bytes.contents };
       if (codeDigest === undefined) { codeDigest = bytes.codeDigest; contentIdentity = structuredClone(currentContent); }
       else if (!isDeepStrictEqual(contentIdentity, currentContent)) fail('source_changed');
+      // Git observation has its own bounded budget; test execution must not
+      // consume that budget between before/after identity checks.
+      const git = options.driverFor(input.projectId).open(baseline, () => options.assertOutsideTransaction());
       const facts = await git.facts();
       if (facts.head !== workspace.currentHead || facts.tree !== workspace.facts.tree) fail('source_changed');
       if (!candidate) {

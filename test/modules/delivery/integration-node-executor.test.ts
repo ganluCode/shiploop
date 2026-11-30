@@ -82,6 +82,25 @@ it.each([false, true])('matches each check report to its own target (wrong targe
   expect(f.start).toHaveBeenCalledTimes(2);
 });
 
+it('does not reuse a Git observation budget across a long check', async () => {
+  const f = fixture();
+  let checkEpoch = 0;
+  Object.assign(f.deps, { driverFor: () => ({ open: () => {
+    const openedAt = checkEpoch;
+    return { ...f.git, facts: async () => {
+      if (openedAt !== checkEpoch) throw new Error('git_budget_exhausted');
+      return f.git.facts();
+    } };
+  } }) });
+  f.start.mockImplementation(async (_request, confirm) => {
+    await confirm(f.handle.identity);
+    checkEpoch++;
+    return f.handle;
+  });
+  await expect(createNodeIntegrationVerificationExecutor(f.deps).start(f.input))
+    .resolves.toMatchObject({ status: 'passed', stopped: true });
+});
+
 it('[case:integration-node-exec-fences] refuses revoked authorization, expired budget, changed Git and incomplete coverage before checks', async () => {
   for (const mode of ['authority', 'deadline', 'head', 'coverage']) {
     const f = fixture();

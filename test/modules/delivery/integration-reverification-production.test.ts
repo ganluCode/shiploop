@@ -58,7 +58,7 @@ it.each([false, true, 'preparation'] as const)('reacquires released integration 
       await mkdir(join(workspace, 'node_modules/fixture-package'), { recursive: true });
       await writeFile(join(workspace, 'node_modules/fixture-package/package.json'), JSON.stringify({ name: 'fixture-package', version: '1.0.0' }));
       await writeFile(join(workspace, 'node_modules/.package-lock.json'), JSON.stringify(lock));
-      f.db.prepare('UPDATE integration_execution_claims SET reason=NULL WHERE operation_id=?').run(claim.operation_id);
+      f.db.prepare("UPDATE integration_execution_claims SET reason='git_budget_exhausted' WHERE operation_id=?").run(claim.operation_id);
     } else {
       expect(claim?.verification_result, JSON.stringify(claim)).toBeTruthy();
       expect(JSON.parse(claim.verification_result)).toMatchObject({ status: 'failed', stopped: true });
