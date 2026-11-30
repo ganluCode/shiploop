@@ -607,7 +607,11 @@ function effectiveSettingsHumanLine(effective: EffectiveSettingsResult): string 
   return (
     `shiploop config effective: configured=${String(effective.configured)} ` +
     `defaultStrategy=${String(hasDefault)} modelMap=${modelCount} ` +
-    `purposeStrategies=${purposeCount} policies=${policyCount}\n`
+    `purposeStrategies=${purposeCount} policies=${policyCount}\n` +
+    (effective.target === undefined ? '' : `scope=${JSON.stringify(effective.target)} resolution=current_defaults (new Task boundary; existing sessions keep frozen input)\n`) +
+    [...Object.entries(effective.strategies.modelMap), ...(effective.strategies.defaultStrategy ? [['defaultStrategy', effective.strategies.defaultStrategy] as const] : []),
+      ...(effective.explicitTaskStrategy ? [['explicitTaskStrategy', effective.explicitTaskStrategy] as const] : [])]
+      .map(([key, entry]) => entry === undefined ? '' : `${key}: runtime=${entry.strategy.runtime} provider=${entry.strategy.provider} model=${entry.strategy.model} source=${entry.source.scopeType ?? entry.source.kind}:${entry.source.scopeId ?? ''}/${entry.source.sourceKey} revision=${entry.source.scopeRevision}\n`).join('')
   );
 }
 
@@ -1732,7 +1736,11 @@ async function executeConfigCommand(
       return emitSuccess(io, command, result, settingsCurrentHumanLine(result));
     }
     case 'config.effective': {
-      const result = await client.getEffectiveSettings(command.projectId);
+      const selector = command.taskId !== undefined ? { taskId: command.taskId }
+        : command.featureId !== undefined ? { featureId: command.featureId }
+        : command.phaseId !== undefined ? { phaseId: command.phaseId } : undefined;
+      const result = selector === undefined ? await client.getEffectiveSettings(command.projectId)
+        : await client.getEffectiveSettings(command.projectId, selector);
       return emitSuccess(io, command, result, effectiveSettingsHumanLine(result));
     }
     case 'config.export': {

@@ -336,6 +336,8 @@ import type { ExecutionBaselineAuthority } from '../application/execution-baseli
 // F-009 standalone process adapter; baseline execution orchestration is not assembled yet.
 export { createCommandProcessAdapter, createCommandProcessFactory } from './process/command-process.js';
 export type { CommandProcessBackend, TrustedCommandProcessFactory } from './process/command-process.js';
+export { createHarnessProcessLauncher, createProcessBackedHarness } from './process/harness-process.js';
+export type { HarnessProcessOptions, HarnessProcessLaunch, HarnessProcessLauncher, HarnessProcess } from './process/harness-process.js';
 export {
   createLocalProjectResourceCandidateSourceReader,
   createProjectResourceCandidateSourceReader,

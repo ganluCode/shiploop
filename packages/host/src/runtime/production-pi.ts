@@ -145,13 +145,23 @@ export async function productionPiOptions(dataRoot: string, commandProcessBacken
             }
           }
           const projectSkills = gitAgent ? undefined : await context.loadSelectedSkills?.(request.projectId);
-          const projectPolicies = context.effectiveSettings?.(request.projectId).policies;
-          const execution = { ...config.execution, ...projectPolicies?.piExecution?.value };
+          const frozenConfiguration = context.executionConfiguration?.(request);
+          const projectPolicies = frozenConfiguration === undefined
+            ? context.effectiveSettings?.(request.projectId).policies
+            : undefined;
+          const piAgent = frozenConfiguration?.payload.policies?.piAgent ?? projectPolicies?.piAgent?.value;
+          const piExecution = frozenConfiguration?.payload.policies?.piExecution ?? projectPolicies?.piExecution?.value;
+          const harness = frozenConfiguration?.payload.harness;
+          if (harness?.codemode === true && piExecution?.codemode === false) {
+            throw new RuntimeError('permission', 'production_harness_codemode_denied');
+          }
+          const execution = { ...config.execution, ...piExecution,
+            ...(harness?.codemode === undefined ? {} : { codemode: harness.codemode }) };
           for (const key of ['maxRequests', 'commandTimeoutMs'] as const) {
             if (config.execution?.[key] !== undefined && execution[key] !== undefined) execution[key] = Math.min(config.execution[key]!, execution[key]!);
           }
           const invocationConfig = parseProductionPiConfig({ ...config,
-            pi_agent: { ...config.pi_agent, ...projectPolicies?.piAgent?.value }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
+            pi_agent: { ...config.pi_agent, ...piAgent }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
           const bootstrap: ProductionPiBootstrap = { config: invocationConfig, dataRoot, cwd, invocationId: request.invocationId, bodies, projectSkills,
             requiredInputs: requiredInputs.map(body => body.ref),
             ...(projectDocuments ? { projectDocuments } : {}),

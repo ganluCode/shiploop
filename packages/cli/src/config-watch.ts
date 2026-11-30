@@ -57,15 +57,15 @@ export async function watchProjectConfig(options: {
       operation: current ? 'settings.project.update' : 'settings.project.create',
       scope: { kind: 'project', projectId }, ...(current ? { expectedRevision: current.revision } : {}), payload };
     report('pending', { commandId, expectedRevision: revision });
-    let receipt: Awaited<ReturnType<HostClient['submitCommand']>>;
+    let receipt: Awaited<ReturnType<HostClient['submitCommand']>> | undefined;
     try { receipt = await client.submitCommand(input); }
-    catch {
-      // Unknown outcomes are resolved using the original identity; never mint another ID.
+    catch { report('connection_error', { commandId, reason: 'outcome_unknown_query_original_receipt' }); }
+    while (!receipt || receipt.status === 'accepted') {
+      if (signal?.aborted) return 0;
+      try { await delay(options.intervalMs ?? 1000, undefined, { signal }); }
+      catch { if (signal?.aborted) return 0; throw new Error('config_watch_wait_failed'); }
       try { receipt = await client.getReceipt(commandId); }
-      catch { report('connection_error', { commandId, reason: 'outcome_unknown_query_original_receipt' }); return 3; }
-    }
-    if (receipt.status === 'accepted') {
-      report('connection_error', { commandId, reason: 'unexpected_async_settings_receipt' }); return 3;
+      catch { receipt = undefined; }
     }
     if (receipt.status === 'rejected') {
       const conflict = receipt.error.code === 'conflict';

@@ -363,6 +363,12 @@ export function validateMergedProjectSettingsWrite(
   global: { readonly revision: number; readonly payload: SettingsPayload } | null,
   capabilityCatalog: RuntimeCapabilityCatalog,
 ): void {
+  for (const kind of ['phase', 'feature', 'task'] as const) {
+    for (const override of Object.values(payload.objectOverrides?.[kind] ?? {})) {
+      validateMergedProjectSettingsWrite(operation, projectId, { schemaVersion: SETTINGS_SCHEMA_VERSION, ...override },
+        nextScopeRevision, global, capabilityCatalog);
+    }
+  }
   const merged = mergeEffectiveSettings({
     global:
       global === null ? null : { scopeRevision: global.revision, payload: global.payload },
@@ -569,8 +575,9 @@ export function createConfigurationService(deps: ConfigurationServiceDeps): Conf
       const global = await readGlobalSnapshot();
       const project = await readProjectSnapshot(id);
       return mergeEffectiveSettings({
-        global: global === null ? null : { scopeRevision: global.revision, payload: global.payload },
-        project: project === null ? null : { scopeRevision: project.revision, payload: project.payload },
+        target: { projectId: id },
+        global: global === null ? null : { scopeId: 'global', scopeRevision: global.revision, payload: global.payload },
+        project: project === null ? null : { scopeId: id, scopeRevision: project.revision, payload: project.payload },
       });
     },
 

@@ -127,6 +127,7 @@ import {
 import type { ConfigurationService } from './configuration-service.js';
 import type { ExportedSettings } from './configuration-service.js';
 import { mergeEffectiveSettings } from './effective-settings.js';
+import { queryObjectEffectiveSettings } from './object-effective-settings.js';
 import type { EffectiveSettings } from './effective-settings.js';
 import { evaluatePlanApprovalValidity } from '../ports/plan-approval-verification.js';
 import { resolveCurrentCheckPolicyDigest } from './plan-approval-verification.js';
@@ -384,7 +385,7 @@ export interface QueryService {
   /** settings.project.get：project.read 或 settings.project.read + 目标可见。 */
   getProjectSettings(principal: unknown, projectId: unknown): Promise<PublicSettingsState>;
   /** settings.project.effective：P01 有效配置合并与逐项来源；configured:false 明确未配置。 */
-  getEffectiveSettings(principal: unknown, projectId: unknown): Promise<EffectiveSettings>;
+  getEffectiveSettings(principal: unknown, projectId: unknown, selector?: unknown): Promise<EffectiveSettings>;
   /** settings.global.export：P01 脱敏导出（引用原样、不解析）。 */
   exportGlobalSettings(principal: unknown): Promise<ExportedSettings>;
   /** settings.project.export：同上，项目 scope。 */
@@ -1178,13 +1179,14 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
       }
     },
 
-    async getEffectiveSettings(principal: unknown, projectId: unknown): Promise<EffectiveSettings> {
+    async getEffectiveSettings(principal: unknown, projectId: unknown, selector?: unknown): Promise<EffectiveSettings> {
       assertTrustedPrincipal(principal);
       const operation = SETTINGS_PROJECT_EFFECTIVE_OPERATION;
       try {
         const id = requireProjectId(projectId, operation);
         authorizeProjectSettingsRead(principal, id, operation);
         try {
+          if (selector !== undefined) return queryObjectEffectiveSettings(id, selector, planReads, snapshots);
           return await configurationService.getEffectiveSettings(id);
         } catch (error) {
           // 项目缺失折算为与不可见相同的 forbidden；配置损坏等其余错误原样传播。

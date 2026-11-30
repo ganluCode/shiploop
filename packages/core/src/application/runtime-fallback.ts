@@ -6,6 +6,20 @@
  * 修改 settings。选择结果只是一份下一执行所需的策略快照；新 Attempt 的创建和
  * 停止核验由后续 Core 编排负责。
  */
+import type { HarnessFallbackPolicyV1 } from '../ports/settings-schema.js';
+
+/** 将 Harness fallback 的显式政策映射到既有 RuntimeFallbackPolicyV1。 */
+export function mapHarnessFallbackPolicy(policy: HarnessFallbackPolicyV1['policy'] | undefined): RuntimeFallbackPolicyV1 {
+  switch (policy) {
+    case 'on_quota': return { switchOn: ['quota_blocked'] };
+    case 'on_authentication': return { switchOn: ['authentication'] };
+    case 'on_transient': return { switchOn: ['transient_connection', 'transient_server'] };
+    case 'always': return { switchOn: ['quota_blocked', 'transient_connection', 'transient_server', 'authentication'] };
+    case undefined: return { switchOn: [] };
+  }
+}
+
+
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
 import { validateRuntimeStrategyCapabilities } from '../ports/runtime-capabilities.js';
 import type { RuntimeRegistry } from '../ports/runtime-registry.js';

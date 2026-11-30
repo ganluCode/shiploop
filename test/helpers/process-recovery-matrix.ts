@@ -79,9 +79,12 @@ export function classifyHostRecoveryEvidence(id: HostRecoveryScenario,
 
 /** Real Git/SQLite/input authorization. Only the crash/fault facts below are deliberately seeded. */
 export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped',
-  options: RecoveryProcessOptions = {}) {
+  optionsOrBeforeClaim: RecoveryProcessOptions | ((binding: Awaited<ReturnType<typeof openBindingFixture>>) => Promise<void>) = {}) {
+  const options = typeof optionsOrBeforeClaim === 'function' ? {} : optionsOrBeforeClaim;
+  const beforeClaim = typeof optionsOrBeforeClaim === 'function' ? optionsOrBeforeClaim : undefined;
   const wiring = recoveryProcessWiring(options);
   const f = await openBindingFixture({ secondTask: true });
+  try { await beforeClaim?.(f); } catch (error) { f.session.close(); throw error; }
   let now = NOW;
   const claimed = f.claimTask('t-1');
   if (launch) f.launch(claimed);

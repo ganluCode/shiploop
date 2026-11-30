@@ -396,6 +396,26 @@ export interface SettingsChangeSummary {
   readonly policies: readonly string[];
   /** Core-managed resource summary only; no credential/source references or text. */
   readonly resources?: { readonly count: number; readonly digest: string };
+  readonly objectOverrides?: readonly string[];
+}
+
+/** Generic replacement preserves Core resources and edits object entries only explicitly. */
+export function retainProjectSettingsSections(current: SettingsPayload | undefined, next: SettingsPayload): SettingsPayload {
+  const before = current?.objectOverrides;
+  const edits = next.objectOverrides;
+  const objectOverrides: { phase?: Record<string, import('./settings-schema.js').SettingsObjectOverrideV1>;
+    feature?: Record<string, import('./settings-schema.js').SettingsObjectOverrideV1>;
+    task?: Record<string, import('./settings-schema.js').SettingsObjectOverrideV1> } = {};
+  for (const kind of ['phase', 'feature', 'task'] as const) {
+    if (before?.[kind] === undefined && edits?.[kind] === undefined && edits?.remove?.[kind] === undefined) continue;
+    const entries = { ...before?.[kind], ...edits?.[kind] };
+    for (const id of edits?.remove?.[kind] ?? []) delete entries[id];
+    objectOverrides[kind] = entries;
+  }
+  return { ...next,
+    ...(current?.projectResources === undefined ? {} : { projectResources: current.projectResources }),
+    ...(before === undefined && edits === undefined ? {} : { objectOverrides }),
+  };
 }
 
 const STRATEGY_FIELD_PREFIX = 'payload.strategies.';
@@ -411,6 +431,10 @@ export function settingsChangeSummary(payload: SettingsPayload): SettingsChangeS
       count: payload.projectResources.resources.length,
       digest: computeProjectResourceConfigurationDigest({ ...payload.projectResources, revision: 0 }),
     } }),
+    ...(payload.objectOverrides === undefined ? {} : { objectOverrides: [
+      ...(['phase', 'feature', 'task'] as const).flatMap(kind => Object.keys(payload.objectOverrides?.[kind] ?? {}).map(id => `${kind}:${id}`)),
+      ...(['phase', 'feature', 'task'] as const).flatMap(kind => (payload.objectOverrides?.remove?.[kind] ?? []).map(id => `${kind}:${id}`)),
+    ].sort() }),
   };
 }
 

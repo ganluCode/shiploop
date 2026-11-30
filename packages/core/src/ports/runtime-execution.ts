@@ -171,7 +171,7 @@ export interface RuntimeWorkAccessSnapshot {
   readonly invocationId: string;
   readonly executionVersion: number;
   readonly owner: RuntimeExecutionOwner;
-  readonly strategy: { readonly runtime: 'pi'; readonly provider: string; readonly model: string };
+  readonly strategy: { readonly runtime: string; readonly provider: string; readonly model: string };
   readonly permissions: RuntimeExecutionPermissions;
   readonly grantId: string;
   readonly policyDigest: string;
@@ -264,9 +264,8 @@ export function validateRuntimeWorkAccessSnapshot(value: unknown, expected: {
   const snapshotPermissions = permissions(raw.permissions);
   const strategyRaw = requirePlainObject(raw.strategy, requestContext, `${field}.strategy`);
   rejectUnknownKeys(strategyRaw, ['runtime', 'provider', 'model'], requestContext, `${field}.strategy`);
-  if (strategyRaw.runtime !== 'pi') throw validationError(requestContext, `${field}.strategy.runtime`, 'pi_runtime_required');
   const strategy: RuntimeWorkAccessSnapshot['strategy'] = {
-    runtime: 'pi',
+    runtime: validateStableId(strategyRaw.runtime, requestContext, `${field}.strategy.runtime`),
     provider: requireNonEmptyString(strategyRaw.provider, requestContext, `${field}.strategy.provider`),
     model: requireNonEmptyString(strategyRaw.model, requestContext, `${field}.strategy.model`),
   };
@@ -644,7 +643,14 @@ function publicBody(value: unknown, field: string): string {
 
 function eventPayload(kind: RuntimeEventKind, value: unknown): RuntimeEventPayload {
   const field = 'event.payload';
-  const raw = adapterObject(value, payloadKeys(kind), field);
+  // Accept both the v1 wire payload and the typed, already-normalized payload.
+  if (kind === 'usage' && typeof value === 'object' && value !== null && 'usage' in value) {
+    const normalized = adapterObject(value, ['kind', 'usage'], field);
+    if (normalized.kind !== kind) throw protocolError('payload_kind_mismatch', `${field}.kind`);
+    return { kind, usage: validateRuntimeUsageReport(normalized.usage, `${field}.usage`) };
+  }
+  const raw = adapterObject(value, [...payloadKeys(kind), 'kind'], field);
+  if (raw.kind !== undefined && raw.kind !== kind) throw protocolError('payload_kind_mismatch', `${field}.kind`);
   switch (kind) {
     case 'message': {
       const role = raw.role;

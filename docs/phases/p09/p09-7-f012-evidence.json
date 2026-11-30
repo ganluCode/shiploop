@@ -1,0 +1,429 @@
+{
+  "schemaVersion": 1,
+  "kind": "shiploop.p09-7.f012.evidence-index",
+  "feature": "P09-7",
+  "task": "F-012",
+  "requirements": {
+    "artifactId": "dd389aaa-0140-4a53-a859-db3b4944bc43",
+    "version": 1,
+    "sha256": "c842523fd3ed52316a1a0f822c1843f72a38556097a7a1d574f8c27ed8157216",
+    "scope": "固定受管设计/PRD组合；本文件不复制正文"
+  },
+  "contract": {
+    "harnessContractVersion": 2,
+    "legacyAdapterContractVersion": 1,
+    "requestSchemaVersion": 1,
+    "eventSchemaVersion": 1,
+    "resultSchemaVersion": 1,
+    "stopEvidenceSchemaVersion": 1,
+    "piAdapterVersion": "0.1.0",
+    "piSdkVersion": "1.5.0",
+    "fakeRuntimeDefaultAdapterVersion": "1.0",
+    "localContractFixtureAdapterVersion": "local-contract"
+  },
+  "nodeMatrix": [
+    {
+      "version": "22.19.0",
+      "supported": "^22.19.0",
+      "taskLocal": "executed",
+      "featureGate": "not_run",
+      "phaseMatrix": "not_run",
+      "ci": "not_run",
+      "evidence": "Task 局部 t012 在 Node v22.19.0 执行；Feature/Phase/CI 未执行"
+    },
+    {
+      "version": "24.14.1",
+      "supported": "^24.14.1",
+      "taskLocal": "not_run",
+      "featureGate": "not_run",
+      "phaseMatrix": "not_run",
+      "ci": "not_run",
+      "evidence": "本机存在 v24.14.1，但本 Task 未在该版本执行；not_run"
+    },
+    {
+      "version": "26.7.0",
+      "supported": "^26.7.0",
+      "taskLocal": "not_run",
+      "featureGate": "not_run",
+      "phaseMatrix": "not_run",
+      "ci": "not_run",
+      "evidence": "本机未安装 Node 26.7.0；未升级工具链，not_run"
+    }
+  ],
+  "platformMatrix": [
+    {
+      "platform": "macOS 26.6.2 (arm64)",
+      "taskLocalDocCheck": "executed",
+      "processCrossLayer": "not_run",
+      "phaseMatrix": "not_run",
+      "ci": "not_run"
+    }
+  ],
+  "taskLocalCheck": {
+    "command": "node packages/core/src/adapters/process/scoped-check.ts p09-f07-t012 test/modules/p09/f07/t012.test.ts",
+    "node": "22.19.0",
+    "status": "executed",
+    "exitCode": 0,
+    "testCount": 11,
+    "baselineHead": "f0b5ec932cb47989c5e5a34b2650753d5c2963e9",
+    "evidence": "Task 局部 t012 exit 0，11 tests passed；Feature/Phase/CI/真实模型 and 正式 Host 均 not_run"
+  },
+  "layers": [
+    {
+      "id": "task-local",
+      "status": "executed",
+      "scope": "test/modules/p09/f07/t012.test.ts only",
+      "evidence": "Node 22.19.0 定向检查 exit 0；不重跑 t001～t011"
+    },
+    {
+      "id": "feature-gate",
+      "status": "not_run",
+      "scope": "F-001～F-012 Task 索引领受信并集 + typecheck/build/check:boundaries",
+      "evidence": "由 Core 在全部 Task 通过后执行；本次 not_run"
+    },
+    {
+      "id": "phase-integration",
+      "status": "not_run",
+      "scope": "Phase 必需场景去重清单及受影响真实回归",
+      "evidence": "真实 Host/SQLite/Git/进程组合 not_run；F-010 四个 Phase 文件未交付"
+    },
+    {
+      "id": "ci-full-repo",
+      "status": "not_run",
+      "scope": "全仓历史回归、release-ci、node-compatibility CI",
+      "evidence": "仅核对 workflow 配置；无 CI 运行记录"
+    }
+  ],
+  "evidence": [
+    {
+      "path": "test/modules/p09/f07/t001.test.ts",
+      "role": "F-001 公共 Harness 类型、Schema、能力、生命周期与显式 v1 桥接映射",
+      "sha256": "a067ecc97f85d9277044ca05daa8da53e2c41de6293a0358722199d5e9ebd5aa"
+    },
+    {
+      "path": "test/modules/p09/f07/t002.test.ts",
+      "role": "F-002 通用 Work 访问绑定、可信准备与冻结/脱敏边界",
+      "sha256": "c8f5ba01a2deb483bfdbef29e45b6ab32f3e147528de247bd7a0ca91c8ea54d0"
+    },
+    {
+      "path": "test/modules/p09/f07/t003.test.ts",
+      "role": "F-003 prepare/start/send 单次投递、并发重入、失败冲突与取消竞争",
+      "sha256": "3c4d1ba2b18f49ec8f14f5f283dd82da43e6c2277f64b43cda1ef9b62eacad0b"
+    },
+    {
+      "path": "test/modules/p09/f07/t004.test.ts",
+      "role": "F-004 cancel/stop 幂等、超时、usage/watermark 与独立停止证据",
+      "sha256": "1b491918fe76b44511735fb9e579cc9678cc1355b915cbf860268af1b41c92d5"
+    },
+    {
+      "path": "test/modules/p09/f07/t005.test.ts",
+      "role": "F-005 Runtime 事件边界与未知 payload 诊断拒绝",
+      "sha256": "f1b9c72f09edf87c84484389aa9a395d9704f89ba53159c174dc054c95735210"
+    },
+    {
+      "path": "test/modules/p09/f07/t006.test.ts",
+      "role": "F-006 usage 只读快照与最终结果口径一致",
+      "sha256": "f0859e669755abaf386dc276e84fb337048c63bcbce8ea4473453d20bcea0ae7"
+    },
+    {
+      "path": "test/modules/p09/f07/t007.test.ts",
+      "role": "F-007 纯内存 Fake Harness 与可注入 Adapter 契约检查",
+      "sha256": "172b3047d500832b1dcb359f52bb21958ec1a3d09f2c5db6a939d5256458971f"
+    },
+    {
+      "path": "test/modules/p09/f07/t008.test.ts",
+      "role": "F-008 Pi v1 显式桥接与首次 send 单次投递",
+      "sha256": "14ca98802d7d5f01b94a20935e2d2f9915356d8d0aa4ef910b9fdb4ab3a673db"
+    },
+    {
+      "path": "test/modules/p09/f07/t009.test.ts",
+      "role": "F-009 可信注册、Work/Host 装配、无 SDK 加载与 Codex/Claude 注入边界",
+      "sha256": "03d06cab003da52338db216a99ee55798bd03ff84e214d5df60e8a1ff566d6aa"
+    },
+    {
+      "path": "test/modules/p09/f07/t010.test.ts",
+      "role": "F-010 正常执行/观测场景的纯装配检查",
+      "sha256": "b9c32c75fd01885a70d8ee32aac99843b9ff65364e76b4d08a546c6eb2163126"
+    },
+    {
+      "path": "test/modules/p09/f07/t011.test.ts",
+      "role": "F-011 故障场景、命名屏障、fencing/隔离/清理辅助器",
+      "sha256": "7231fc5f629f63abf64f2e8f505c995617e72cee10791b80fafedf4370053858"
+    },
+    {
+      "path": "test/modules/p09/f07/t012.test.ts",
+      "role": "F-012 文档、版本矩阵、去重场景、SHA 与真实索引守护",
+      "sha256": "b83b181b6cea111d738d401367ef38669b6b21f7fb306bbd9c2f25f3a3305bcb"
+    },
+    {
+      "path": "test/phase/p09/harness-faults.test.ts",
+      "role": "F-011 Phase 必需入口；本 Task 不执行",
+      "sha256": "7a7d3f156e858a0b9cadaa5ae28b156928340331bd4512d9285b01db07008462"
+    },
+    {
+      "path": "test/helpers/harness-f010/scenarios.ts",
+      "role": "F-010 Phase 场景/证据纯数据夹具",
+      "sha256": "cad59604d9a2d997170a4c0b768740597589f58691b62a444b28b52385c2ec96"
+    },
+    {
+      "path": "test/helpers/harness-faults/scenarios.ts",
+      "role": "F-011 故障场景/屏障纯数据夹具",
+      "sha256": "b68159e0e13bb9a6f36f713b7b2b0e03047de6c49a277fb50306a905a53a26cb"
+    },
+    {
+      "path": "test/helpers/harness-faults/phase-fixture.ts",
+      "role": "F-011 Phase 真实资源装配入口",
+      "sha256": "e017ea8a789289148fa23c2c3d2d71efd8723a3c26f96fffee1e3867dda51b8f"
+    },
+    {
+      "path": "test/helpers/harness-faults/writer.mjs",
+      "role": "F-011 离线受监督父子 Runner",
+      "sha256": "80d9a78a15bea670a63c5164dbbc5db103f5e94f5e26b07b4f4242c7d99c928f"
+    },
+    {
+      "path": "test/helpers/p03-6/stopping-fixture.ts",
+      "role": "既有停止/恢复真实资源夹具",
+      "sha256": "c35acc8c7021715b3ad72ab1756e53e82002b845944067c1de363de821268eb9"
+    },
+    {
+      "path": "test/helpers/p03-6/input-binding-fixture.ts",
+      "role": "既有输入绑定/授权真实资源夹具",
+      "sha256": "192881b6a61af0dda829988d95b54cc86e4b410c59fdae5cebe38f12e087ac71"
+    },
+    {
+      "path": "test/helpers/process-matrix.ts",
+      "role": "OS 进程清点与有界条件等待辅助器",
+      "sha256": "e317d3818f5f91f378eb5c3d3b0d01a6ad81078918f1881c0ed7b2e6267a1f23"
+    },
+    {
+      "path": "packages/core/src/ports/harness-runtime.ts",
+      "role": "Harness v2 公共契约与纯校验",
+      "sha256": "a94b839b1c8bd8632ac97103b8f83f43ccd723c8d0ffa58b2a67e8e3b1be16d2"
+    },
+    {
+      "path": "packages/core/src/ports/harness-runtime.md",
+      "role": "Harness 契约迁移说明与 v1 边界",
+      "sha256": "4f917d9626ccb2be280249efdd40fd31dfae1c1fd816bb4123300dc3aa3456ad"
+    },
+    {
+      "path": "packages/core/src/ports/runtime-contract-version.ts",
+      "role": "legacy adapter contractVersion=1 来源",
+      "sha256": "8217e2ab17fe55fcbba57be6dd1f16b30ff3d5a2aeaf53bd93372ec083e14be6"
+    },
+    {
+      "path": "packages/core/src/ports/runtime-registry.ts",
+      "role": "可信静态注册与 v1/v2 版本归一化",
+      "sha256": "0e6611ae7912fb353a6c758e5eaa76d5670b60b010a1e371cbdd59a1b3754b1e"
+    },
+    {
+      "path": "packages/core/src/application/harness-execution.ts",
+      "role": "单次执行 scope、admission 与投递幂等",
+      "sha256": "0590b0aad804c322a8f4f3e22ca4eaf725bd75f55b7b5650d7b61ae2b6df4151"
+    },
+    {
+      "path": "packages/core/src/application/harness-control.ts",
+      "role": "cancel/stop/超时/水位控制边界",
+      "sha256": "94527d223739d8c506aedc5f9fb9d3f3bf298feab73e0102100f1acd88d1b02a"
+    },
+    {
+      "path": "packages/core/src/application/legacy-harness-bridge.ts",
+      "role": "显式 v1 桥接与 legacy_start_on_first_send",
+      "sha256": "2a43bd42193f3e77ce8ebc12b471a12b7447b4422e57b71268d9b05360d7a9a3"
+    },
+    {
+      "path": "packages/core/src/application/harness-preparation.ts",
+      "role": "通用准备/冻结/私有上下文入口",
+      "sha256": "58c1203812af298b8171ad7852d21e88c97d03ce117833b69cf514eed23c84d7"
+    },
+    {
+      "path": "packages/core/src/adapters/fake-harness.ts",
+      "role": "F-007 纯内存 Fake Harness",
+      "sha256": "23c500011881ccc41e6afc8ed4a9c91671d8047d815d03d905c8acd4ec339b58"
+    },
+    {
+      "path": "packages/core/src/adapters/harness-contract-testing.ts",
+      "role": "F-007 可注入 Adapter 契约检查夹具",
+      "sha256": "7c6a64b867bbd7c65240660943def32ef72bfdec41e0c23612a05e78a7a062fb"
+    },
+    {
+      "path": "packages/core/src/adapters/testing.ts",
+      "role": "Fake/FakeHarness/契约检查的测试装配入口",
+      "sha256": "326c1dd71b2980864c30db2c9ced3a28ef0d3b860f90a9ea642cb4c41ea976ff"
+    },
+    {
+      "path": "packages/host/src/runtime/pi-work-runtime.ts",
+      "role": "Pi Work 工厂与 createPiHarnessBridge 生产装配",
+      "sha256": "fdd86818a06dcc403ec0110962a28eb39db06fc918aefc159bbc29c6f981fe99"
+    },
+    {
+      "path": "packages/host/src/runtime/pi-adapter.ts",
+      "role": "PI_ADAPTER_VERSION=0.1.0 与 Pi v1 描述符",
+      "sha256": "cf13d230883b1eff47c3a38b9cf6f13f47197e2546b617351f1f108a3674a2e5"
+    },
+    {
+      "path": "packages/host/src/runtime/pi-sdk-contract.ts",
+      "role": "PI_SDK_VERSION=1.5.0 与原生 Session 格式",
+      "sha256": "31636e3e284fdd0c79256ce96c2e1d8b02d1e81da7ebe25c2e302a8ad60b4b89"
+    },
+    {
+      "path": "packages/core/src/index.ts",
+      "role": "Core 公共导出（含 harness-runtime 与通用桥接）",
+      "sha256": "f45907fd038065277d44c423be15c8141b5aaf10b1556d18ccb64f191850e048"
+    },
+    {
+      "path": "packages/host/src/runtime/index.ts",
+      "role": "Host Runtime 公共导出（Pi 工厂/桥接）",
+      "sha256": "4ece17027039a7735f6c5e89fc6dbe704fe019de6bdae7116bcd373580c5ad7b"
+    },
+    {
+      "path": "docs/acceptance/p09-7-f010-normal-observation-scenarios.md",
+      "role": "F-010 场景/索引/回归登记",
+      "sha256": "8f915e4c7b7bfa33d9f22f1e3ceae094fadf2050c06f1d57f73a081d7a2fd7c0"
+    },
+    {
+      "path": "docs/acceptance/p09-7-fault-scenarios.md",
+      "role": "F-011 故障场景/证据/清理登记",
+      "sha256": "433b2e446d8b0b9fe92382fea4cd336045e3f1e049871800553b9642646f330f"
+    },
+    {
+      "path": "docs/acceptance/phase-test-scope.md",
+      "role": "既有分层验收与全仓回归说明",
+      "sha256": "4eb672cc3a904a0f575a8d74c9c408f40af21d39ec4810db20806eb49ba83928"
+    },
+    {
+      "path": "package.json",
+      "role": "engines.node/npm、os、scripts 与锁定的 vitest/typescript",
+      "sha256": "22e386a90420da393fdcb178cb028f6d90e3110081626f7e2b9a10f51cee0e5b"
+    },
+    {
+      "path": ".nvmrc",
+      "role": "发布基线 Node 22.19.0",
+      "sha256": "3151949a8b43e7df5385b69fbaeb5652bbdc7f7924e4278d550348f42b103f13"
+    },
+    {
+      "path": ".node-version",
+      "role": "发布基线 Node 22.19.0",
+      "sha256": "3151949a8b43e7df5385b69fbaeb5652bbdc7f7924e4278d550348f42b103f13"
+    },
+    {
+      "path": ".github/workflows/node-compatibility.yml",
+      "role": "Node 22/24/26 与 macos-15 配置；仅配置，未执行",
+      "sha256": "41bfa0c5eec48de9a72e986a20cccf1aa0b774a998f6a58f62f563c95b51f802"
+    },
+    {
+      "path": "distribution-compatibility.json",
+      "role": "分发工具链/平台声明；仅身份，不是运行证据",
+      "sha256": "c5dc9ef3f51ef29e55c7e7353341f43717226173d370cba6517973af4e7e65e7"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/feature.json",
+      "role": "Feature Task 索引并集 F-001～F-012",
+      "sha256": "39ef2456863d18931840249c651a28c434a7ad10bca2a0ccf80b05b081047c9e"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/tasks/F-008.json",
+      "role": "F-008 Task 局部索引",
+      "sha256": "70ddad8f085debb63e9157426998b1e23d8c6fc381e96721f21ce136ce64da6a"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/tasks/F-009.json",
+      "role": "F-009 Task 局部索引",
+      "sha256": "5b1116bac621e0fe15620368e45c62bd7ab792e63b5e768f0cd57315fd2fc9ae"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/tasks/F-010.json",
+      "role": "F-010 Task 局部索引",
+      "sha256": "295b4346623e47ece6e394c605fb1ad193cf695d85c685f1ff2921fb52c5f07c"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/tasks/F-011.json",
+      "role": "F-011 Task 局部索引",
+      "sha256": "18b1b0e4123cf7514cd83f03ebab77ab0f38ff2fb5d22fe6add08129a9d5e9ab"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/tasks/F-012.json",
+      "role": "F-012 Task 局部索引",
+      "sha256": "4951f594664f48b015d86cecf93b9721e9beb186ae7ea2c9bfd72f2435316ace"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/f008-phase-integration.json",
+      "role": "F-008 Phase 真实 Pi 场景索引",
+      "sha256": "c01a2bf492904141bc1d568413742e60d26cf43bda63c736c71089cdaad3dcc9"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/f010-phase-integration.json",
+      "role": "F-010 Phase 索引；四个资产当前未交付",
+      "sha256": "369d49159b4008ca598bfee3e0c74948227b2244e87170d0626e7e4ddfa9dfce"
+    },
+    {
+      "path": "test/index/phases/P09/features/P09-7/f011-phase-integration.json",
+      "role": "F-011 Phase 真实故障入口索引",
+      "sha256": "95ccf9b7d47e26a4958e2173ac66784d10c2558ff138fecc31170d4073ee37c6"
+    }
+  ],
+  "absentAssets": [
+    {
+      "path": "test/phase/p09/harness-normal-execution.test.ts",
+      "registeredBy": "F-010",
+      "reason": "F-010 Phase 索引已登记，但当前基线没有该文件；不得作为可运行入口或通过证据"
+    },
+    {
+      "path": "test/phase/p09/harness-result-usage.test.ts",
+      "registeredBy": "F-010",
+      "reason": "F-010 Phase 索引已登记，但当前基线没有该文件；不得作为可运行入口或通过证据"
+    },
+    {
+      "path": "test/phase/p09/harness-sensitive-observation.test.ts",
+      "registeredBy": "F-010",
+      "reason": "F-010 Phase 索引已登记，但当前基线没有该文件；不得作为可运行入口或通过证据"
+    },
+    {
+      "path": "test/phase/p09/harness-recorder-failure.test.ts",
+      "registeredBy": "F-010",
+      "reason": "F-010 Phase 索引已登记，但当前基线没有该文件；不得作为可运行入口或通过证据"
+    }
+  ],
+  "featureGateAttempt": {
+    "command": "npm run typecheck",
+    "status": "failed",
+    "exitCode": 1,
+    "newF012Diagnostics": 0,
+    "note": "不是完整 Feature 门禁；诊断均为既有文件，未修复、未声明通过",
+    "existingBlockers": [
+      "test/modules/p09/f07/t010.test.ts 引用不存在的 assertEvidenceEnvelope，F-010 Task 局部入口会失败",
+      "t006/t007/t010 与既有 runtime/host/fixture 文件存在与本次无关的类型诊断"
+    ]
+  },
+  "blockers": [
+    {
+      "id": "f010-phase-assets-missing",
+      "status": "not_run",
+      "owner": "F-010",
+      "detail": "四个 Phase 入口已登记但文件不存在，Phase 必须先补交付资产"
+    },
+    {
+      "id": "f010-task-import-broken",
+      "status": "failed",
+      "owner": "F-010",
+      "detail": "t010 导入 assertEvidenceEnvelope，helper 未导出；Feature 门禁并集会失败"
+    },
+    {
+      "id": "pre-existing-typecheck-diagnostics",
+      "status": "failed",
+      "owner": "baseline",
+      "detail": "npm run typecheck exit 1；新 F-012 文件无诊断，既有文件未在本 Task 修复"
+    },
+    {
+      "id": "f002-f008-no-dedicated-phase-entry",
+      "status": "not_run",
+      "owner": "F-002/F-008",
+      "detail": "当前复用既有真实回归文件，缺少专门 Phase 入口；Phase 必须核对 case 覆盖并补充证据"
+    }
+  ],
+  "focusedTypecheck": {
+    "command": "tsc -p <temporary tsconfig including only t012.test.ts and matrix.ts>",
+    "status": "passed",
+    "exitCode": 0,
+    "note": "仅新增 F-012 文件及其导入依赖；临时配置检查后删除；不是 Feature 门禁"
+  }
+}

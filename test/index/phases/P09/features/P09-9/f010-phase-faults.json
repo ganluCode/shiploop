@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "task_id": "F-010",
+  "phase_status": "not_run",
+  "scope": "Codex fault parameters, observable barriers and evidence shape; real Core/Host/SQLite/process execution remains a Phase requirement",
+  "groups": [
+    { "id": "duplicate-command", "status": "not_run", "entry": "test/modules/p09/f09/t010.test.ts" },
+    { "id": "timeout-cancel-orphan", "status": "not_run", "entry": "test/modules/p09/f09/t010.test.ts" },
+    { "id": "native-resume-boundary", "status": "not_run", "entry": "test/modules/p09/f09/t010.test.ts" }
+  ],
+  "phase_requirements": [
+    "real Core/Host commandId idempotency and SQLite settlement",
+    "supervised fake CLI child process and stop confirmation",
+    "persistent launch identity reprobe and native resume source",
+    "Node/macOS matrix and real Codex CLI remain not_run"
+  ]
+}

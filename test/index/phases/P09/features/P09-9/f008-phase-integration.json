@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "task_id": "F-008",
+  "phase_status": "not_run",
+  "scope": "Codex real process, fake CLI resource composition and cross-layer Core/Host/SQLite evidence belong to F-009/F-010 Phase execution; no future test filename is assumed",
+  "impact": [
+    "Host static runtime registration and public export",
+    "Core RuntimeRegistry, Harness Port, Recorder, settlement, recovery recording and independent stop evidence",
+    "Pi default route and Core vendor dependency boundary"
+  ],
+  "scenarios": [
+    "offline Codex factory composition without Pi SDK",
+    "real fake CLI process and temporary dataRoot smoke",
+    "repeat command, cancellation, unknown stop and recovery evidence"
+  ],
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": []
+    }
+  ]
+}

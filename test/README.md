@@ -366,3 +366,5 @@ main 不重复运行单元/集成全量及 Node 版本矩阵；直接 push main 
   集成 `not_run` 缺口；真实 Pi、Host/SQLite/进程/恢复和存量产品闭环仍须独立 Phase 验收，
   不能由局部测试、Feature 门禁或脚本自报完成替代。范围说明见
   [F-009 live 入口](../docs/phases/p08/p08-2-live-acceptance-entry.md)。
+
+- P09-10 F010: `test/modules/p09/f10/t010.test.ts` checks pure scenario/evidence construction only. Required Phase entries: `test/phase/p09/claude-normal-execution.test.ts`, `claude-authorization.test.ts`, `claude-redaction.test.ts`. See `docs/phases/p09/p09-10-t010-claude-phase-scenarios.md`. Phase/native/model/matrix remain not_run until independently executed.

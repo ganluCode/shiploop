@@ -4,7 +4,7 @@ import type { ProfileExecutionSnapshot } from './project-profile.js';
 import { validateWorkProcessIdentity } from './work-resources.js';
 import type { CommandProcessIdentity } from './command-process.js';
 import { validateRuntimeFallbackAttemptMetadata, type RuntimeFallbackAttemptMetadata } from './runtime-fallback-switch.js';
-import type { PreparedExecutionInputGroup, ExecutionInputGroupBodyRef } from './execution-input-prepare.js';
+import { validateExecutionConfigurationSnapshot, type PreparedExecutionInputGroup, type ExecutionInputGroupBodyRef } from './execution-input-prepare.js';
 import {
   validatePlanningAttemptInputSnapshot,
   type PlanningAttemptInputSnapshot,
@@ -165,7 +165,7 @@ export function validateAttemptInputSnapshot(value: unknown): AttemptInputSnapsh
     return validatePlanningAttemptInputSnapshot(value);
   }
   const raw = object(value, ['schemaVersion', 'projectId', 'featureId', 'taskId', 'group', 'requiredInputs',
-    'digests', 'approval', 'taskRevision', 'promptBytes', 'tokenEstimate', 'preparedAtUtcMs', 'profile', 'knowledge', 'knowledgeBudget', 'rework', 'recovery', 'runtimeFallback', 'strategyBinding', 'selectedStrategy'], 'inputSnapshot');
+    'digests', 'approval', 'taskRevision', 'promptBytes', 'tokenEstimate', 'preparedAtUtcMs', 'profile', 'knowledge', 'knowledgeBudget', 'rework', 'recovery', 'runtimeFallback', 'strategyBinding', 'selectedStrategy', 'configuration'], 'inputSnapshot');
   if ((raw.strategyBinding !== undefined) !== (raw.selectedStrategy !== undefined)) {
     throw validationError(context, 'inputSnapshot.strategyBinding', 'selected_strategy_required');
   }
@@ -200,6 +200,7 @@ export function validateAttemptInputSnapshot(value: unknown): AttemptInputSnapsh
   });
   if (requiredInputs.some(ref => ref.projectId !== projectId)) throw validationError(context, 'inputSnapshot.requiredInputs', 'project_mismatch');
   const result: PreparedExecutionInputGroup = {
+    ...(raw.configuration === undefined ? {} : { configuration: validateExecutionConfigurationSnapshot(raw.configuration) }),
     schemaVersion: raw.schemaVersion as number, projectId, featureId: id(raw.featureId, 'inputSnapshot.featureId'), taskId: id(raw.taskId, 'inputSnapshot.taskId'),
     ...(raw.strategyBinding === undefined ? {} : { strategyBinding: member(raw.strategyBinding, ['task_start'] as const, 'inputSnapshot.strategyBinding') }),
     ...(raw.selectedStrategy === undefined ? {} : { selectedStrategy: validateRuntimeStrategy(raw.selectedStrategy, context, 'inputSnapshot.selectedStrategy') }),
