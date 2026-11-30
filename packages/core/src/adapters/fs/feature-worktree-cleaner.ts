@@ -184,6 +184,14 @@ export function createFeatureWorktreeCleaner(options: {
     }
     try {
       gates.fence();
+      if (checkpoint.unfinishedProcesses.length !== 0) {
+        isolated = true;
+        throw new Error('previous_git_stop_unconfirmed');
+      }
+      if (binding.id !== baseline.repositoryBindingId || binding.bindingRevision !== baseline.repositoryBindingRevision
+        || binding.repoIdentity !== baseline.repoIdentity || binding.gitCommonDir !== baseline.gitCommonDir) {
+        throw new Error('repository_binding_mismatch');
+      }
       if (await realpath(binding.canonicalPath) !== binding.canonicalPath) throw new Error('source_path_changed');
       if ((await git(['rev-parse', '--path-format=absolute', '--git-common-dir'])).output.trim() !== baseline.gitCommonDir) {
         throw new Error('source_common_dir_changed');
