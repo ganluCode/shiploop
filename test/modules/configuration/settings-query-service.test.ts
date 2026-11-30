@@ -319,6 +319,7 @@ describe('F-011 getEffectiveSettings (F-009 merge + sources)', () => {
           endpointRef: 'endpoint://shiploop/project-endpoint',
         });
         expect(effective.strategies.defaultStrategy?.source).toEqual({
+          scopeType: 'project', scopeId: project.id,
           kind: 'project_default',
           scopeRevision: 1,
           sourceKey: 'defaultStrategy',
@@ -331,6 +332,7 @@ describe('F-011 getEffectiveSettings (F-009 merge + sources)', () => {
           model: 'gpt-global-low',
         });
         expect(effective.strategies.modelMap.low?.source).toEqual({
+          scopeType: 'global', scopeId: 'global',
           kind: 'global_default',
           scopeRevision: 1,
           sourceKey: 'modelMap.low',

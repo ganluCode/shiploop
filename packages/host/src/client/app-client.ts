@@ -985,7 +985,7 @@ export interface HostClientApplication {
   getGlobalSettings(): Promise<PublicSettingsState>;
   exportGlobalSettings(): Promise<ExportedSettings>;
   getProjectSettings(projectId: string): Promise<PublicSettingsState>;
-  getEffectiveSettings(projectId: string): Promise<EffectiveSettings>;
+  getEffectiveSettings(projectId: string, selector?: { readonly phaseId?: string; readonly featureId?: string; readonly taskId?: string }): Promise<EffectiveSettings>;
   exportProjectSettings(projectId: string): Promise<ExportedSettings>;
   /**
    * P07-3 / F-014：备份创建命令（global scope + data.backup）。返回 accepted
@@ -3317,10 +3317,23 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       return validateAppQueryResponse('settings.project.get', json);
     },
 
-    async getEffectiveSettings(projectId: string): Promise<EffectiveSettings> {
-      const id = requireProjectId('settings.project.effective', projectId);
-      const json = await getJson('settings.project.effective', `${PROJECTS_ROUTE}/${id}/settings/effective`);
-      return validateAppQueryResponse('settings.project.effective', json);
+    async getEffectiveSettings(projectId, selector): Promise<EffectiveSettings> {
+      const op = 'settings.project.effective';
+      const id = requireProjectId(op, projectId);
+      const params = new URLSearchParams();
+      if (selector !== undefined) {
+        const object = rejectUnknownInputKeys(op, selector, ['phaseId', 'featureId', 'taskId']);
+        const entries = Object.entries(object).filter(([, value]) => value !== undefined);
+        if (entries.length !== 1) throw invalidInput(op, 'scope_conflict', 'selector');
+        for (const [key, value] of entries) params.set(key, requireStableIdInput(op, value, key));
+      }
+      const query = params.size === 0 ? '' : `?${params.toString()}`;
+      const result = validateAppQueryResponse(op, await getJson(op, `${PROJECTS_ROUTE}/${id}/settings/effective${query}`));
+      if (selector !== undefined && (result.target?.projectId !== id ||
+          [...params].some(([key, value]) => result.target?.[key as 'phaseId' | 'featureId' | 'taskId'] !== value))) {
+        throw new HostProtocolError('response_malformed', op, undefined, { details: { reason: 'scope_mismatch' } });
+      }
+      return result;
     },
 
     async exportProjectSettings(projectId: string): Promise<ExportedSettings> {

@@ -92,7 +92,7 @@ export function readSettingsFile(file: string, commandId: AppCliCommandId, json:
       if (document.errors.length || document.warnings.length || document.directives?.yaml.version !== '1.2') throw new Error('invalid_yaml');
       visit(document, (_key, node, path) => {
         if (path.length > 64) throw new Error('config_depth_limit');
-        if (isAlias(node) || ('anchor' in node && node.anchor) || ('tag' in node && node.tag)) throw new Error('invalid_yaml');
+        if (isAlias(node) || (typeof node === 'object' && node !== null && (('anchor' in node && node.anchor) || ('tag' in node && node.tag)))) throw new Error('invalid_yaml');
       });
       text = JSON.stringify(document.toJS({ maxAliasCount: 0, mapAsMap: false }));
     }

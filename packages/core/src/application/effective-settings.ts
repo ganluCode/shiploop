@@ -123,6 +123,7 @@ export interface EffectivePolicies {
  * `assessSettingsConfiguration`）。
  */
 export interface EffectiveSettings {
+  readonly target?: { readonly projectId: string; readonly phaseId?: string; readonly featureId?: string; readonly taskId?: string };
   /** Current defaults describe future selection, never a persisted Attempt/Session snapshot. */
   readonly resolution?: 'current_defaults';
   readonly localeSource?: EffectiveSource;

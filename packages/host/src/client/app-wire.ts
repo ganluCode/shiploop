@@ -1195,7 +1195,16 @@ function validateSettingsState(operation: HostOperation, value: unknown): Public
 function validateEffectiveSettings(operation: HostOperation, value: unknown): EffectiveSettings {
   const object = requirePlain(operation, value);
   exactKeys(operation, object, ['configured', 'schemaVersion', 'locale', 'strategies', 'policies',
-    'resolution', 'localeSource', 'explicitTaskStrategy', 'harness']);
+    'resolution', 'localeSource', 'explicitTaskStrategy', 'harness', 'target']);
+  if (object.target !== undefined) {
+    const target = requirePlain(operation, object.target);
+    exactKeys(operation, target, ['projectId', 'phaseId', 'featureId', 'taskId']);
+    requireNonEmptyString(operation, target.projectId, 'effective_target_invalid');
+    for (const key of ['phaseId', 'featureId', 'taskId']) {
+      if (target[key] !== undefined) requireNonEmptyString(operation, target[key], 'effective_target_invalid');
+    }
+    if (target.taskId !== undefined && target.featureId === undefined) malformed(operation, 'effective_target_invalid');
+  }
   if (object.resolution !== undefined && object.resolution !== 'current_defaults') malformed(operation, 'effective_resolution_invalid');
   if (object.locale !== undefined && object.locale !== 'en-US' && object.locale !== 'zh-CN') malformed(operation, 'locale_invalid');
   if (typeof object.configured !== 'boolean') {
@@ -1219,6 +1228,7 @@ function validateEffectiveSettings(operation: HostOperation, value: unknown): Ef
     'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu', 'workspaceCleanup']);
   // Validate values and provenance together, not merely the outer response vocabulary.
   const identities = new Map<string, string>();
+  const scopeIds = new Map<string, string>();
   const sourceOf = (value: unknown, key: string) => {
     const source = requirePlain(operation, value);
     exactKeys(operation, source, ['kind', 'scopeType', 'scopeId', 'scopeRevision', 'sourceKey']);
@@ -1230,9 +1240,19 @@ function validateEffectiveSettings(operation: HostOperation, value: unknown): Ef
       if ((source.scopeType === 'global') !== (source.kind === 'global_default')
         || (source.scopeType === 'global' && source.scopeId !== 'global')) malformed(operation, 'effective_source_invalid');
       const identity = JSON.stringify([source.scopeId, source.scopeRevision]);
-      const previous = identities.get(String(source.scopeType));
+      const scopeType = String(source.scopeType);
+      const scopeId = String(source.scopeId);
+      if (scopeIds.has(scopeType) && scopeIds.get(scopeType) !== scopeId) malformed(operation, 'effective_source_identity_mismatch');
+      scopeIds.set(scopeType, scopeId);
+      if (object.target !== undefined && scopeType !== 'global') {
+        const expected = (object.target as Record<string, unknown>)[`${scopeType}Id`];
+        if (expected !== scopeId) malformed(operation, 'effective_source_identity_mismatch');
+      }
+      // Object overrides use the settings revision; explicit strategy uses the Task row revision.
+      const revisionScope = `${scopeType}:${key === 'explicitStrategy' ? 'task-copy' : 'settings'}`;
+      const previous = identities.get(revisionScope);
       if (previous !== undefined && previous !== identity) malformed(operation, 'effective_source_identity_mismatch');
-      identities.set(String(source.scopeType), identity);
+      identities.set(revisionScope, identity);
     }
     return source;
   };

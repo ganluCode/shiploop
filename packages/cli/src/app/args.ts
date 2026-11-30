@@ -807,7 +807,7 @@ const SPECS: Readonly<Record<AppCliCommandId, AppCommandSpec>> = Object.freeze({
   'config.effective': {
     command: 'config',
     commandId: 'config.effective',
-    valueFlags: ['--project'],
+    valueFlags: ['--project', '--phase', '--feature', '--task'],
     boolFlags: [],
     repeatableFlags: [],
     minPositionals: 0,
@@ -2793,6 +2793,9 @@ export interface ParsedConfigEffective {
   readonly kind: 'command';
   readonly command: 'config';
   readonly commandId: 'config.effective';
+  readonly phaseId?: string;
+  readonly featureId?: string;
+  readonly taskId?: string;
   readonly json: boolean;
   readonly startTimeoutMs: number;
   readonly dataRoot?: string;
@@ -4937,7 +4940,11 @@ function buildConfig(scan: ScanResult, state: ParseState, spec: AppCommandSpec):
         requireOption(scan, '--project', state, 'project'),
         state,
       );
-      return { ...base, command: 'config', commandId: 'config.effective', projectId };
+      const selected = (['phase', 'feature', 'task'] as const).filter(key => takeOption(scan, `--${key}`) !== undefined);
+      if (selected.length > 1) fail(state, 'scope_conflict', 'selector');
+      const selector = selected[0];
+      return { ...base, command: 'config', commandId: 'config.effective', projectId,
+        ...(selector === undefined ? {} : { [`${selector}Id`]: requirePlanId(takeOption(scan, `--${selector}`)!, state, `${selector}Id`) }) };
     }
     case 'config.export': {
       const { scope, projectId } = resolveScope(scan, state);
