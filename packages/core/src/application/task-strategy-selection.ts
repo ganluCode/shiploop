@@ -35,7 +35,7 @@
  * purposeStrategies.planner → defaultStrategy 受控回退，无条目拒绝；不取
  * modelMap 复杂度路由，也不改编码策略优先级）。
  */
-import { mergeEffectiveSettings } from './effective-settings.js';
+import { EFFECTIVE_SCOPE_KEYS, mergeEffectiveSettings } from './effective-settings.js';
 import type { EffectiveStrategyEntry } from './effective-settings.js';
 import {
   SETTINGS_SCHEMA_VERSION,
@@ -107,7 +107,7 @@ export interface TaskStrategySelection {
   readonly configSourceKey: string;
 }
 
-const SELECT_TASK_STRATEGY_KEYS = ['global', 'project', 'complexity', 'userOverride'] as const;
+const SELECT_TASK_STRATEGY_KEYS = [...EFFECTIVE_SCOPE_KEYS, 'complexity', 'userOverride', 'taskEdit'] as const;
 const TASK_EXECUTION_CONFIG_KEYS = [
   'schemaVersion',
   'runtime',
@@ -235,7 +235,7 @@ export function selectTaskStrategy(input: unknown): TaskStrategySelection {
   // 0) 有效政策解析（与策略条目来源正交）：配置了 maxCodeAttempts 即捕获进副本；
   //    未配置不注入字段（使用时按 ports/execution-budget 缺省解析含首次共三次）。
   //    userOverride 路径同样解析（来源非法仍 fail-closed 拒绝，不因覆盖而忽略）。
-  const effective = mergeEffectiveSettings({ global: object.global, project: object.project });
+  const effective = mergeEffectiveSettings(Object.fromEntries(EFFECTIVE_SCOPE_KEYS.map(key => [key, object[key]])));
   const maxCodeAttempts = effective.policies.executionLimits?.value.maxCodeAttempts;
   const timeLimits: CapturedTimeLimits = {
     ...(effective.policies.executionLimits?.value.workTimeoutMs === undefined
@@ -250,12 +250,26 @@ export function selectTaskStrategy(input: unknown): TaskStrategySelection {
 
   // 1) 明确完整用户覆盖：优先于全部默认解析；不完整/未知键/秘密正文/非法引用在
   //    条目校验阶段明确拒绝，不回退、不从默认条目拼补。
-  if (object.userOverride !== undefined) {
-    const strategy = validateConfiguredRuntimeStrategy(object.userOverride, context, 'userOverride');
+  const explicit = [
+    ...(effective.explicitTaskStrategy === undefined ? [] : [effective.explicitTaskStrategy.strategy]),
+    ...(object.userOverride === undefined ? [] : [validateConfiguredRuntimeStrategy(object.userOverride, context, 'userOverride')]),
+    ...(object.taskEdit === undefined ? [] : [validateConfiguredRuntimeStrategy(object.taskEdit, context, 'taskEdit')]),
+  ];
+  // Compare normalized values independent of object property insertion order; arrays remain ordered.
+  const canonical = (value: unknown): string => {
+    if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+    if (value !== null && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`).join(',')}}`;
+    return JSON.stringify(value);
+  };
+  if (explicit.some(strategy => canonical(strategy) !== canonical(explicit[0]))) {
+    throw validationError(context, 'task.explicitStrategy', 'task_explicit_strategy_conflict');
+  }
+  if (explicit[0] !== undefined) {
     return {
-      executionConfig: copyExecutionConfig(strategy, maxCodeAttempts, timeLimits, harness),
+      executionConfig: copyExecutionConfig(explicit[0], maxCodeAttempts, timeLimits, harness),
       configSource: 'user_override',
-      configSourceKey: TASK_STRATEGY_USER_OVERRIDE_SOURCE_KEY,
+      configSourceKey: object.userOverride !== undefined ? TASK_STRATEGY_USER_OVERRIDE_SOURCE_KEY
+        : object.taskEdit !== undefined ? 'task_edit' : 'task.explicitStrategy',
     };
   }
 
@@ -397,7 +411,7 @@ export interface PlanningPurposeStrategySelection {
   readonly configSourceKey: string;
 }
 
-const SELECT_PLANNING_PURPOSE_STRATEGY_KEYS = ['global', 'project'] as const;
+const SELECT_PLANNING_PURPOSE_STRATEGY_KEYS = EFFECTIVE_SCOPE_KEYS;
 
 /**
  * 为一次性规划选择 planner 用途完整策略副本（纯函数；输入边界为 unknown）。
@@ -424,7 +438,7 @@ export function selectPlanningPurposeStrategy(input: unknown): PlanningPurposeSt
   const object = requirePlainObject(input, context, 'input');
   rejectUnknownKeys(object, SELECT_PLANNING_PURPOSE_STRATEGY_KEYS, context, 'input');
 
-  const effective = mergeEffectiveSettings({ global: object.global, project: object.project });
+  const effective = mergeEffectiveSettings(Object.fromEntries(EFFECTIVE_SCOPE_KEYS.map(key => [key, object[key]])));
   const purposeEntry = effective.strategies.purposeStrategies[PLANNING_PURPOSE_STRATEGY_KEY];
   if (purposeEntry !== undefined) {
     return {

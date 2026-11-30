@@ -35,6 +35,7 @@
 import {
   SETTINGS_SCHEMA_VERSION,
   validateSettingsPayload,
+  validateConfiguredRuntimeStrategy,
 } from '../ports/settings-schema.js';
 import { resolveWorkflowLocale, type WorkflowLocale } from '../ports/locale.js';
 import type {
@@ -56,6 +57,7 @@ import {
   requirePlainObject,
   validatePositiveInteger,
   validationError,
+  requireNonEmptyString,
 } from '../ports/validation.js';
 import type { ValidationContext } from '../ports/validation.js';
 
@@ -71,6 +73,8 @@ export type EffectiveSourceKind = 'global_default' | 'project_default';
  * 来源仅说明出处，不是执行时动态引用。
  */
 export interface EffectiveSource {
+  readonly scopeType?: 'global' | 'project' | 'phase' | 'feature' | 'task';
+  readonly scopeId?: string;
   readonly kind: EffectiveSourceKind;
   readonly scopeRevision: number;
   readonly sourceKey: string;
@@ -119,6 +123,10 @@ export interface EffectivePolicies {
  * `assessSettingsConfiguration`）。
  */
 export interface EffectiveSettings {
+  /** Current defaults describe future selection, never a persisted Attempt/Session snapshot. */
+  readonly resolution?: 'current_defaults';
+  readonly localeSource?: EffectiveSource;
+  readonly explicitTaskStrategy?: EffectiveStrategyEntry;
   readonly locale?: WorkflowLocale;
   readonly harness?: EffectivePolicySection<HarnessConfigurationV1>;
   readonly configured: boolean;
@@ -133,6 +141,11 @@ export interface EffectiveSettings {
  * 缺省/传 null 表示该 scope 无配置记录。
  */
 export interface EffectiveSettingsScopeInput {
+  readonly scopeId?: string;
+  readonly projectId?: string;
+  readonly phaseId?: string;
+  readonly featureId?: string;
+  readonly explicitStrategy?: unknown;
   readonly scopeRevision: unknown;
   readonly payload: unknown;
 }
@@ -141,9 +154,93 @@ export interface EffectiveSettingsScopeInput {
 export interface MergeEffectiveSettingsInput {
   readonly global?: EffectiveSettingsScopeInput | null;
   readonly project?: EffectiveSettingsScopeInput | null;
+  readonly phase?: EffectiveSettingsScopeInput | null;
+  readonly feature?: EffectiveSettingsScopeInput | null;
+  readonly task?: EffectiveSettingsScopeInput | null;
+  /** Stable associations supplied by the trusted Core read view; no ancestor discovery. */
+  readonly target?: {
+    readonly projectId?: string;
+    readonly phaseId?: string;
+    readonly featureId?: string;
+    readonly taskId?: string;
+  };
 }
 
 const MODEL_COMPLEXITY_KEYS = ['low', 'medium', 'high'] as const satisfies readonly ModelComplexity[];
+
+/** Object associations must come from the caller's trusted read view, never discovery. */
+export const EFFECTIVE_SCOPE_KEYS = ['global', 'project', 'phase', 'feature', 'task', 'target'] as const;
+
+/** Pure layered resolver. Legacy two-scope inputs retain their exact result shape. */
+export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
+  const context: ValidationContext = { operation: EFFECTIVE_SETTINGS_MERGE_OPERATION };
+  const object = requirePlainObject(input, context, 'input');
+  rejectUnknownKeys(object, EFFECTIVE_SCOPE_KEYS, context, 'input');
+  const scoped = ['phase', 'feature', 'task'].some(key => object[key] != null);
+  const identified = object.target !== undefined || scoped || ['global', 'project'].some(key => {
+    const value = object[key];
+    return typeof value === 'object' && value !== null && 'scopeId' in value;
+  });
+  if (!identified) return mergeTwoScopes({ global: object.global, project: object.project });
+  const target = object.target === undefined ? {} : requirePlainObject(object.target, context, 'target');
+  rejectUnknownKeys(target, ['projectId', 'phaseId', 'featureId', 'taskId'], context, 'target');
+  for (const key of Object.keys(target)) {
+    if (target[key] !== undefined) requireNonEmptyString(target[key], context, `target.${key}`);
+  }
+  if (scoped) requireNonEmptyString(target.projectId, context, 'target.projectId');
+  let result: EffectiveSettings = { ...mergeTwoScopes({}), resolution: 'current_defaults' };
+  for (const kind of ['global', 'project', 'phase', 'feature', 'task'] as const) {
+    if (object[kind] == null) continue;
+    const scope = requirePlainObject(object[kind], context, kind);
+    rejectUnknownKeys(scope, ['scopeId', 'scopeRevision', 'payload', 'projectId', 'phaseId', 'featureId', 'explicitStrategy'], context, kind);
+    const scopeId = requireNonEmptyString(scope.scopeId, context, `${kind}.scopeId`);
+    const expectedId = kind === 'global' ? 'global' : target[`${kind}Id`];
+    if (expectedId !== undefined && scopeId !== expectedId) throw validationError(context, `${kind}.scopeId`, 'scope_identity_mismatch');
+    if (kind !== 'global' && kind !== 'project') {
+      if (expectedId === undefined) throw validationError(context, `${kind}.scopeId`, 'missing_target_identity');
+      if (scope.projectId !== target.projectId) throw validationError(context, `${kind}.projectId`, 'scope_project_mismatch');
+      if (kind === 'feature' && scope.phaseId !== target.phaseId) throw validationError(context, `${kind}.phaseId`, 'scope_parent_mismatch');
+      if (kind === 'task' && (target.featureId === undefined || scope.featureId !== target.featureId)) throw validationError(context, `${kind}.featureId`, 'scope_parent_mismatch');
+    }
+    // Optional association metadata is still authoritative: never ignore a contradictory ancestor.
+    const allowedParents = kind === 'task' ? ['projectId', 'phaseId', 'featureId']
+      : kind === 'feature' ? ['projectId', 'phaseId'] : kind === 'phase' || kind === 'project' ? ['projectId'] : [];
+    for (const parent of ['projectId', 'phaseId', 'featureId'] as const) {
+      if (scope[parent] !== undefined && (!allowedParents.includes(parent) || scope[parent] !== target[parent])) {
+        throw validationError(context, `${kind}.${parent}`, 'scope_parent_mismatch');
+      }
+    }
+    if (scope.explicitStrategy !== undefined && kind !== 'task') throw validationError(context, `${kind}.explicitStrategy`, 'task_only_field');
+    const revision = validatePositiveInteger(scope.scopeRevision, context, `${kind}.scopeRevision`);
+    const source = (sourceKey: string): EffectiveSource => ({ kind: kind === 'global' ? 'global_default' : 'project_default',
+      scopeType: kind, scopeId, scopeRevision: revision, sourceKey });
+    const single = mergeTwoScopes({ [kind === 'global' ? 'global' : 'project']: { scopeRevision: revision, payload: scope.payload } });
+    const annotate = <T extends { readonly source: EffectiveSource }>(entry: T): T => ({ ...entry, source: source(entry.source.sourceKey) });
+    const entries = <T extends { readonly source: EffectiveSource }>(map: Record<string, T>): Record<string, T> =>
+      Object.fromEntries(Object.entries(map).map(([key, entry]) => [key, annotate(entry)]));
+    const policies = Object.fromEntries(Object.entries(single.policies).map(([key, entry]) => [key, annotate(entry)]));
+    const defaultStrategy = single.strategies.defaultStrategy === undefined ? result.strategies.defaultStrategy : annotate(single.strategies.defaultStrategy);
+    const explicitTaskStrategy = scope.explicitStrategy === undefined ? result.explicitTaskStrategy : {
+      strategy: validateConfiguredRuntimeStrategy(scope.explicitStrategy, context, `${kind}.explicitStrategy`), source: source('explicitStrategy') };
+    const rawPayload = requirePlainObject(scope.payload, context, `${kind}.payload`);
+    const locale = single.harness?.value.locale ?? (kind === 'global' && rawPayload.locale !== undefined ? single.locale : undefined);
+    result = {
+      ...result,
+      configured: result.configured || single.configured || explicitTaskStrategy !== undefined,
+      strategies: {
+        ...(defaultStrategy === undefined ? {} : { defaultStrategy }),
+        modelMap: { ...result.strategies.modelMap, ...entries(single.strategies.modelMap) },
+        purposeStrategies: { ...result.strategies.purposeStrategies, ...entries(single.strategies.purposeStrategies) },
+        agentOverrides: { ...result.strategies.agentOverrides, ...entries(single.strategies.agentOverrides) },
+      },
+      policies: { ...result.policies, ...policies },
+      ...(single.harness === undefined ? {} : { harness: annotate(single.harness) }),
+      ...(explicitTaskStrategy === undefined ? {} : { explicitTaskStrategy }),
+      ...(locale === undefined ? {} : { locale, localeSource: source(single.harness?.value.locale === undefined ? 'locale' : 'harness.locale') }),
+    };
+  }
+  return result;
+}
 const STRATEGY_PURPOSE_KEYS = ['planner', 'judge', 'review'] as const satisfies readonly StrategyPurpose[];
 
 interface ValidatedScopeInput {
@@ -228,7 +325,7 @@ function pickPolicySection<T extends object>(
  * 校验（scopeRevision + schemaVersion=2 payload）；任一来源非法即带字段定位
  * 抛 StorageError(kind='validation')，绝不悄悄忽略或降级成另一来源。
  */
-export function mergeEffectiveSettings(input: unknown): EffectiveSettings {
+function mergeTwoScopes(input: unknown): EffectiveSettings {
   const context: ValidationContext = { operation: EFFECTIVE_SETTINGS_MERGE_OPERATION };
   const object = requirePlainObject(input, context, 'input');
   rejectUnknownKeys(object, ['global', 'project'], context, 'input');

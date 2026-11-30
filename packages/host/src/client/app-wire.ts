@@ -1194,7 +1194,9 @@ function validateSettingsState(operation: HostOperation, value: unknown): Public
 /** 有效配置/导出投影的结构把关（深度语义校验是服务端职责，客户端校验封套）。 */
 function validateEffectiveSettings(operation: HostOperation, value: unknown): EffectiveSettings {
   const object = requirePlain(operation, value);
-  exactKeys(operation, object, ['configured', 'schemaVersion', 'locale', 'strategies', 'policies']);
+  exactKeys(operation, object, ['configured', 'schemaVersion', 'locale', 'strategies', 'policies',
+    'resolution', 'localeSource', 'explicitTaskStrategy', 'harness']);
+  if (object.resolution !== undefined && object.resolution !== 'current_defaults') malformed(operation, 'effective_resolution_invalid');
   if (object.locale !== undefined && object.locale !== 'en-US' && object.locale !== 'zh-CN') malformed(operation, 'locale_invalid');
   if (typeof object.configured !== 'boolean') {
     malformed(operation, 'effective_configured_invalid');
@@ -1215,6 +1217,71 @@ function validateEffectiveSettings(operation: HostOperation, value: unknown): Ef
   const policies = requirePlain(operation, object.policies);
   exactKeys(operation, policies, ['executionLimits', 'verification', 'securityPolicy', 'deliveryPolicy',
     'retentionPolicy', 'featureAutoFix', 'piAgent', 'piExecution', 'feishu', 'workspaceCleanup']);
+  // Validate values and provenance together, not merely the outer response vocabulary.
+  const identities = new Map<string, string>();
+  const sourceOf = (value: unknown, key: string) => {
+    const source = requirePlain(operation, value);
+    exactKeys(operation, source, ['kind', 'scopeType', 'scopeId', 'scopeRevision', 'sourceKey']);
+    if (!['global_default', 'project_default'].includes(String(source.kind)) || source.sourceKey !== key
+      || !Number.isSafeInteger(source.scopeRevision) || Number(source.scopeRevision) < 1) malformed(operation, 'effective_source_invalid');
+    if (source.scopeType !== undefined || source.scopeId !== undefined || object.resolution !== undefined) {
+      if (!['global', 'project', 'phase', 'feature', 'task'].includes(String(source.scopeType))) malformed(operation, 'effective_source_invalid');
+      requireNonEmptyString(operation, source.scopeId, 'effective_source_invalid');
+      if ((source.scopeType === 'global') !== (source.kind === 'global_default')
+        || (source.scopeType === 'global' && source.scopeId !== 'global')) malformed(operation, 'effective_source_invalid');
+      const identity = JSON.stringify([source.scopeId, source.scopeRevision]);
+      const previous = identities.get(String(source.scopeType));
+      if (previous !== undefined && previous !== identity) malformed(operation, 'effective_source_identity_mismatch');
+      identities.set(String(source.scopeType), identity);
+    }
+    return source;
+  };
+  const entryValue = (value: unknown, key: string, member: 'strategy' | 'value') => {
+    const entry = requirePlain(operation, value);
+    exactKeys(operation, entry, [member, 'source']);
+    const source = sourceOf(entry.source, key);
+    return { value: entry[member], source };
+  };
+  const checkPayload = (payload: unknown, source: Record<string, unknown>) => {
+    try {
+      validateSettingsPayload(payload, { operation, entity: source.kind === 'global_default'
+        ? { type: 'global_settings', id: 'global' } : { type: 'project_settings' } });
+    } catch { malformed(operation, 'effective_value_invalid'); }
+  };
+  let configured = false;
+  if (strategies.defaultStrategy !== undefined) {
+    const entry = entryValue(strategies.defaultStrategy, 'defaultStrategy', 'strategy');
+    checkPayload({ schemaVersion: SETTINGS_SCHEMA_VERSION, strategies: { defaultStrategy: entry.value } }, entry.source);
+    configured = true;
+  }
+  for (const mapKey of ['modelMap', 'purposeStrategies', 'agentOverrides']) {
+    const map = requirePlain(operation, strategies[mapKey]);
+    for (const [key, value] of Object.entries(map)) {
+      const entry = entryValue(value, `${mapKey}.${key}`, 'strategy');
+      checkPayload({ schemaVersion: SETTINGS_SCHEMA_VERSION, strategies: { [mapKey]: { [key]: entry.value } } }, entry.source);
+      configured = true;
+    }
+  }
+  for (const [key, value] of Object.entries(policies)) {
+    const entry = entryValue(value, `policies.${key}`, 'value');
+    checkPayload({ schemaVersion: SETTINGS_SCHEMA_VERSION, policies: { [key]: entry.value } }, entry.source);
+  }
+  if (object.harness !== undefined) {
+    const entry = entryValue(object.harness, 'harness', 'value');
+    checkPayload({ schemaVersion: SETTINGS_SCHEMA_VERSION, harness: entry.value }, entry.source);
+  }
+  if (object.explicitTaskStrategy !== undefined) {
+    const entry = entryValue(object.explicitTaskStrategy, 'explicitStrategy', 'strategy');
+    if (entry.source.scopeType !== 'task') malformed(operation, 'effective_source_invalid');
+    checkPayload({ schemaVersion: SETTINGS_SCHEMA_VERSION, strategies: { defaultStrategy: entry.value } }, entry.source);
+    configured = true;
+  }
+  if (object.localeSource !== undefined) {
+    const source = requirePlain(operation, object.localeSource);
+    if (!['locale', 'harness.locale'].includes(String(source.sourceKey)) || object.locale === undefined) malformed(operation, 'effective_source_invalid');
+    sourceOf(source, String(source.sourceKey));
+  }
+  if (configured !== object.configured) malformed(operation, 'effective_configured_invalid');
   return value as EffectiveSettings;
 }
 
