@@ -1,6 +1,6 @@
 import { openSync, closeSync, readSync, fstatSync, constants } from 'node:fs';
 import { extname } from 'node:path';
-import { parseDocument } from 'yaml';
+import { isAlias, parseDocument, visit } from 'yaml';
 import { AppCliParseError, parseAppInputJson } from './app/args.js';
 import type { AppCliCommandId } from './app/args.js';
 
@@ -22,7 +22,7 @@ function normalizeStrategy(value: unknown): void {
     value.model = model;
   }
   // An explicit provider makes model an opaque ID (e.g. an OpenRouter org/model).
-  if (value.runtime === 'pi' && value.credentialRef === undefined
+  if ((value.runtime === 'pi' || value.runtime === 'pi_agent') && value.credentialRef === undefined
     && typeof value.provider === 'string' && value.provider.length > 0) {
     value.credentialRef = `credential://pi/${value.provider}`;
   }
@@ -42,6 +42,20 @@ function normalizeConfigStrategies(payload: Record<string, unknown>): void {
   }
   if (record(payload.policies) && record(payload.policies.featureAutoFix)) {
     normalizeStrategy(payload.policies.featureAutoFix.strategy);
+  }
+  if (record(payload.harness)) {
+    normalizeStrategy(payload.harness);
+    if (record(payload.harness.fallback) && Array.isArray(payload.harness.fallback.strategies)) {
+      payload.harness.fallback.strategies.forEach(normalizeStrategy);
+    }
+  }
+  if (record(payload.objectOverrides)) {
+    for (const kind of ['phase', 'feature', 'task']) {
+      const entries = payload.objectOverrides[kind];
+      if (record(entries)) for (const override of Object.values(entries)) {
+        if (record(override)) normalizeConfigStrategies(override);
+      }
+    }
   }
 }
 
@@ -76,6 +90,10 @@ export function readSettingsFile(file: string, commandId: AppCliCommandId, json:
     if (['.yaml', '.yml'].includes(extname(file).toLowerCase())) {
       const document = parseDocument(text, { version: '1.2', schema: 'core', uniqueKeys: true, strict: true, merge: false });
       if (document.errors.length || document.warnings.length || document.directives?.yaml.version !== '1.2') throw new Error('invalid_yaml');
+      visit(document, (_key, node, path) => {
+        if (path.length > 64) throw new Error('config_depth_limit');
+        if (isAlias(node) || ('anchor' in node && node.anchor) || ('tag' in node && node.tag)) throw new Error('invalid_yaml');
+      });
       text = JSON.stringify(document.toJS({ maxAliasCount: 0, mapAsMap: false }));
     }
     const parsed = parseAppInputJson(text, { commandId, json });
@@ -84,6 +102,8 @@ export function readSettingsFile(file: string, commandId: AppCliCommandId, json:
     return parsed;
   } catch (error) {
     if (error instanceof AppCliParseError) throw error;
-    throw new AppCliParseError('invalid_input', 'invalid_input_file', { command: 'config', commandId, json }, 'input');
+    const safeReasons = new Set(['config_file_limit', 'config_depth_limit', 'config_secret_field', 'invalid_yaml', 'invalid_model_shorthand']);
+    const reason = error instanceof Error && safeReasons.has(error.message) ? error.message : 'invalid_input_file';
+    throw new AppCliParseError('invalid_input', 'invalid_input_file', { command: 'config', commandId, json }, `input.${reason}`);
   } finally { if (fd !== undefined) closeSync(fd); }
 }
