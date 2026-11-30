@@ -371,8 +371,14 @@ describe('P05-7 F-004 deterministic integration application', () => {
       }
       if (failure === 'dirty') writeFileSync(join(real.repo, 'dirty.txt'), 'dirty\n');
       const result = await f.makeService(real.adapter).start(real.request);
-      expect(result.outcome).toBe('blocked');
-      expect(result.reason).toBe(failure === 'conflict' ? 'merge_conflict' : failure === 'baseline' ? 'target_head_drift' : 'source_dirty');
+      if (failure === 'baseline') {
+        // Source HEAD may advance; isolated integration still consumes the frozen base.
+        expect(result.outcome).toBe('pending_verification');
+        expect(existsSync(join(real.path, 'drift.txt'))).toBe(false);
+      } else {
+        expect(result.outcome).toBe('blocked');
+        expect(result.reason).toBe(failure === 'conflict' ? 'merge_conflict' : 'source_dirty');
+      }
       for (const commit of real.shas) expect(git(real.repo, 'cat-file', '-t', commit)).toBe('commit');
       if (failure === 'conflict') {
         expect(result.steps).toHaveLength(1);

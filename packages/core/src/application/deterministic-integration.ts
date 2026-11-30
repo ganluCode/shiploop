@@ -34,7 +34,9 @@ export interface IntegrationStartAuthorization {
 }
 
 export interface DeterministicIntegrationService {
-  start(request: IntegrationStartRequest, options?: { readonly signal?: AbortSignal }): Promise<IntegrationExecutionObservation>;
+  start(request: IntegrationStartRequest, options?: { readonly signal?: AbortSignal;
+    /** Trusted DAG recovery only, after read-only reconciliation proves no workspace exists. */
+    readonly retryUncreatedPreparation?: boolean }): Promise<IntegrationExecutionObservation>;
 }
 
 export function createDeterministicIntegrationService(deps: {
@@ -151,7 +153,11 @@ export function createDeterministicIntegrationService(deps: {
       }
       if (!registered.created) {
         const recorded = deps.journal.read(tx, request.projectId, request.operationId);
-        if (recorded && recorded.outcome !== 'merging') return { operation: registered.operation, recorded };
+        const retryUncreated = options?.retryUncreatedPreparation === true
+          && registered.operation.status === 'pending' && recorded?.outcome === 'blocked'
+          && recorded.reason === 'source_dirty' && recorded.workspace === null && recorded.steps.length === 0;
+        if (recorded && recorded.outcome !== 'merging' && !retryUncreated) return { operation: registered.operation, recorded };
+        if (retryUncreated) return { operation: registered.operation, recorded: null };
         fail('reconciliation_required');
       }
       return { operation: registered.operation, recorded: null };
@@ -166,7 +172,8 @@ export function createDeterministicIntegrationService(deps: {
     });
     const record = (observation: IntegrationExecutionObservation) => deps.atomic.transact(OP, tx => {
       current(tx, request, authorization);
-      deps.journal.append(tx, request.projectId, request.operationId, started.operation.revision, observation);
+      deps.journal.append(tx, request.projectId, request.operationId, started.operation.revision, observation,
+        options?.retryUncreatedPreparation === true ? true : undefined);
       return observation;
     });
     check();
@@ -183,6 +190,9 @@ export function createDeterministicIntegrationService(deps: {
         workspace: prepared.workspace, steps: prepared.workspace?.steps ?? [] });
     }
     validateIntegrationObservation({ outcome: 'merging', reason: null, workspace: prepared.workspace, steps: [] }, authorization.intent);
+    if (options?.retryUncreatedPreparation === true) {
+      record({ outcome: 'merging', reason: null, workspace: prepared.workspace, steps: [] });
+    }
     const merged = await deps.workspace.merge(prepared.workspace);
     check();
     return record({ outcome: merged.status === 'succeeded' ? 'pending_verification' : merged.status === 'unknown' ? 'unknown' : 'blocked',

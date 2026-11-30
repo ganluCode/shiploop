@@ -413,6 +413,19 @@ export function assembleDagIntegration(options: {
         readAuthorization:(_request,tx)=>{options.assertCanDispatch();const auth=tx?context.authorize(tx,projectId,operationId):readAuth(projectId,operationId);return {intent:auth.intent,approvalCurrent:true,ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases};},
         verifyWriterStopped:()=>stopped(projectId,operationId)});
       const result=await recovery.reconcile({projectId,operationId}); observation=result.observation;
+      if (result.outcome === 'pending' && result.reasonCode === 'workspace_missing'
+        && observation?.outcome === 'blocked' && observation.reason === 'source_dirty'
+        && observation.workspace === null && observation.steps.length === 0) {
+        // No Git writer/worktree was admitted. Reuse the frozen operation only;
+        // prepare still checks absence, source cleanliness, identity and locks.
+        const service=createDeterministicIntegrationService({atomic,journal,workspace,nowUtcMs:now,
+          readAuthorization:tx=>{const auth=authorize(tx);return {intent:auth.intent,approvalCurrent:true,budgetAllowed:true,
+            ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases,writerIdentity:{operationId}};},
+          verifyWriterStopped:()=>stopped(projectId,operationId)});
+        observation=await service.start({projectId,operationId,commandId:randomUUID(),
+          expectedFeatureRevision:admission.intent.expectedFeatureRevision,inputDigest:admission.intent.integrationPlan!.inputDigest},
+          {retryUncreatedPreparation:true});
+      }
       if (result.outcome === 'blocked' || result.outcome === 'unknown' || !observation) {
         integrationFailure(result.reasonCode ?? 'integration_pending');
       }

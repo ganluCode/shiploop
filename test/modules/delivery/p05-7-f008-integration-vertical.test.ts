@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createGitCommitDriver } from '../../../packages/core/src/adapters/fs/git-commit-driver.ts';
@@ -166,6 +167,51 @@ describe('P05-7 F-008 real SQLite/Git vertical acceptance matrix', () => {
       f.close();
     }
   });
+
+  it('retries only stopped uncreated source-dirty preparation using the same frozen integration', async () => {
+    const f = await openIntegrationFixture();
+    try {
+      const real = createRealInputs(f);
+      writeFileSync(join(real.repo, 'repair.txt'), 'preserved repair\n');
+      const blocked = await f.service(realWorkspace()).start(f.request);
+      expect(blocked).toMatchObject({ outcome: 'blocked', reason: 'source_dirty', workspace: null, steps: [] });
+      expect(existsSync(real.path)).toBe(false);
+      git(real.repo, 'add', 'repair.txt'); git(real.repo, 'commit', '-m', 'preserve repair');
+      const sourceHead = git(real.repo, 'rev-parse', 'HEAD');
+      const resumed = await f.service(realWorkspace()).start({ ...f.request, commandId: randomUUID() },
+        { retryUncreatedPreparation: true });
+      expect(resumed.outcome).toBe('pending_verification');
+      expect(resumed.steps.map(step => step.inputSha)).toEqual(real.shas);
+      expect(git(real.repo, 'rev-parse', 'HEAD')).toBe(sourceHead);
+      expect(readFileSync(join(real.repo, 'repair.txt'), 'utf8')).toBe('preserved repair\n');
+      expect(existsSync(join(real.path, 'repair.txt'))).toBe(false);
+      expect(f.box.session.database.prepare('SELECT COUNT(*) AS n FROM git_operations').get()).toEqual({ n: 1 });
+      expect(f.operations.getGitOperation(f.box.projectId, real.plan.integrationId).status).toBe('pending');
+    } finally { f.close(); }
+  }, 90_000);
+
+  it.each(['dirty', 'stopped-unknown', 'approval', 'existing-directory'] as const)(
+    'retains preparation gates on source-dirty retry: %s', async gate => {
+      const f = await openIntegrationFixture();
+      try {
+        const real = createRealInputs(f);
+        writeFileSync(join(real.repo, 'repair.txt'), 'keep\n');
+        expect(await f.service(realWorkspace()).start(f.request)).toMatchObject({ reason: 'source_dirty' });
+        if (gate !== 'dirty') { git(real.repo, 'add', 'repair.txt'); git(real.repo, 'commit', '-m', 'preserve repair'); }
+        if (gate === 'stopped-unknown') f.setStopped(false);
+        if (gate === 'approval') f.authorization.approvalCurrent = false;
+        if (gate === 'existing-directory') { mkdirSync(real.path); writeFileSync(join(real.path, 'keep.txt'), 'foreign\n'); }
+        const retried = f.service(realWorkspace()).start({ ...f.request, commandId: randomUUID() },
+          { retryUncreatedPreparation: true });
+        if (gate === 'stopped-unknown' || gate === 'approval') {
+          await expect(retried).rejects.toMatchObject({ details: { reason: gate === 'approval' ? 'approval_not_current' : 'previous_writer_stop_unconfirmed' } });
+        } else {
+          expect(await retried).toMatchObject({ outcome: 'blocked', reason: gate === 'dirty' ? 'source_dirty' : 'workspace_creation_failed' });
+        }
+        expect(existsSync(join(real.path, '.git'))).toBe(false);
+        if (gate === 'existing-directory') expect(readFileSync(join(real.path, 'keep.txt'), 'utf8')).toBe('foreign\n');
+      } finally { f.close(); }
+    }, 90_000);
 
   it('[case:f008-real-process-and-lock-block] records unconfirmed writer and native Git lock as blocking facts without starting Git', async () => {
     const f = await openIntegrationFixture();
