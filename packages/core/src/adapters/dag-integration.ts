@@ -549,8 +549,12 @@ export function assembleDagIntegration(options: {
     const body = Buffer.concat(chunks);
     if (createHash('sha256').update(body).digest('hex') !== ref.digest) integrationFailure('verification_evidence_incomplete');
     const report = JSON.parse(body.toString('utf8')) as {results?: {checkKey:string;status:string;reason:string|null;exitCode:number|null;testCount:number|null;outputRef:unknown;reportRef:unknown}[]};
-    return (report.results ?? []).map(({checkKey,status,reason,exitCode,testCount,outputRef,reportRef}) =>
-      ({checkKey,status,reason,exitCode,testCount,outputRef,reportRef}));
+    const results = report.results ?? [];
+    const failures = results.filter(result => result.status !== 'passed');
+    return { checks: failures.slice(0, 8).map(({checkKey,status,reason,exitCode,testCount,outputRef,reportRef}) =>
+      ({checkKey,status,reason,exitCode,testCount,outputRef,reportRef})),
+      checkSummary: { total: results.length, failed: failures.length, truncated: failures.length > 8 },
+      verificationResultRef: ref };
   }
   return {ensure,
     async resolveConflicts(input: import('../ports/commands.js').ValidatedIntegrationStartPayload & { projectId: string; expectedRevision: number; commandId: string }) {
@@ -580,6 +584,17 @@ export function assembleDagIntegration(options: {
           }
           if (replay.result) {
             if (replay.result.status !== 'passed') {
+              if (!await stopped(projectId, operationId)) integrationFailure('stop_unconfirmed');
+              atomic.transact('DagIntegration.reconcileReverificationReceipt', tx => {
+                const auth = context.authorize(tx, projectId, operationId);
+                const op = tx.getGitOperation(projectId, operationId);
+                const plan = tx.getIntegrationPlan(projectId, auth.row.source_plan_id);
+                if (op.status !== 'failed' || op.reasonCode !== 'verification_failed'
+                  || op.actualCommit !== replay.result!.commitSha || op.actualTree !== replay.result!.treeSha
+                  || plan.inputDigest !== replay.result!.inputDigest || replay.result!.stopped !== true) integrationFailure('reverification_identity_changed');
+                if (auth.row.verification_result === null) db.prepare('UPDATE integration_execution_claims SET verification_result=?,revision=revision+1 WHERE project_id=? AND operation_id=?')
+                  .run(JSON.stringify(replay.result), projectId, operationId);
+              });
               failedChecks = await verificationSummary(projectId, replay.result.verificationResult);
               return;
             }
@@ -591,6 +606,22 @@ export function assembleDagIntegration(options: {
         }
         if (resolution!.retryVerification) {
           if (!await stopped(projectId, operationId)) integrationFailure('stop_unconfirmed');
+          atomic.transact('DagIntegration.recoverReverificationEvidence', tx => {
+            const auth = context.authorize(tx, projectId, operationId);
+            const op = tx.getGitOperation(projectId, operationId);
+            if (auth.row.verification_result !== null || op.status !== 'failed' || op.reasonCode !== 'verification_failed') return;
+            const saved = db.prepare('SELECT attempt_id FROM integration_reverification_attempts WHERE project_id=? AND operation_id=? AND result IS NOT NULL ORDER BY started_at DESC,attempt_id DESC LIMIT 1')
+              .get(projectId, operationId) as { attempt_id: string } | undefined;
+            const attempt = saved && reverifications.read(projectId, saved.attempt_id);
+            const source = tx.getIntegrationPlan(projectId, auth.row.source_plan_id);
+            if (!attempt?.result || attempt.result.stopped !== true || attempt.result.status === 'passed'
+              || attempt.runId !== input.runId || attempt.ownerId !== auth.row.owner_id || attempt.ownerVersion !== auth.row.owner_version
+              || attempt.head !== op.actualCommit || attempt.tree !== op.actualTree || source.status !== 'blocked'
+              || attempt.inputDigest !== source.inputDigest || attempt.policyDigest !== integrationHash(auth.current.policy)
+              || attempt.sourcePlanRevision !== source.revision) integrationFailure('reverification_identity_changed');
+            db.prepare('UPDATE integration_execution_claims SET verification_result=?,revision=revision+1 WHERE project_id=? AND operation_id=? AND verification_result IS NULL')
+              .run(JSON.stringify(attempt.result), projectId, operationId);
+          });
           const claim = context.claim(projectId, operationId);
           if (claim.row.verification_result) atomic.transact('DagIntegration.reauthorizeVerification', tx => {
             const auth = context.reauthorizeVerification(tx, projectId, operationId);
@@ -706,6 +737,8 @@ export function assembleDagIntegration(options: {
               }
               reverifications.settleInTransaction(projectId, input.commandId, result);
               if (preparationRetry) {
+                db.prepare('UPDATE integration_execution_claims SET verification_result=?,revision=revision+1 WHERE project_id=? AND operation_id=? AND verification_result IS NULL')
+                  .run(JSON.stringify(result), projectId, operationId);
                 tx.finalizeGitOperation({ projectId, operationId, expectedRevision: candidate.operation.revision,
                   status: result.status === 'passed' ? 'succeeded' : 'failed',
                   actualCommit: result.commitSha, actualTree: result.treeSha,
@@ -806,7 +839,7 @@ export function assembleDagIntegration(options: {
       }
       options.wake();
       return { outcome: failedChecks ? 'verification_failed' : verificationAuthorized ? 'verification_authorized' : 'resolved', operationId: input.operationId, runId: input.runId,
-        commit, runtimeCalled: false, ...(failedChecks ? { checks: failedChecks } : {}) };
+        commit, runtimeCalled: false, ...(failedChecks ?? {}) };
     },
     async prepareRepairContext(projectId: string, repairId: string): Promise<IntegrationRepairContextReceipt> {
       if (!accepting) integrationFailure('integration_quiescing');

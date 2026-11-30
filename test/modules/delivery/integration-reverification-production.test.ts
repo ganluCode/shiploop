@@ -16,8 +16,8 @@ it.each([false, true, 'preparation'] as const)('reacquires released integration 
     verificationPolicy: { checkDefinitions: [check], fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'] } });
   try {
     const projectId = f.fixture.projectId;
-    const submit = (operation: string, payload: unknown, expectedRevision?: number) => f.core.commandService.submit(f.owner, {
-      schemaVersion: 5, commandId: randomUUID(), issuedAt: new Date(BINDING_NOW).toISOString(), operation,
+    const submit = (operation: string, payload: unknown, expectedRevision?: number, commandId = randomUUID()) => f.core.commandService.submit(f.owner, {
+      schemaVersion: 5, commandId, issuedAt: new Date(BINDING_NOW).toISOString(), operation,
       scope: { kind: 'project', projectId }, ...(expectedRevision === undefined ? {} : { expectedRevision }), payload });
     await f.core.workExecution.scan();
     const upstream = f.db.prepare('SELECT status,delivery_status FROM features WHERE id=?').get(f.fixture.featureId);
@@ -84,6 +84,15 @@ it.each([false, true, 'preparation'] as const)('reacquires released integration 
       expect(context.resources.listOwnerInTransaction(projectId, owner).every(lease => lease.state === 'released')).toBe(true);
     });
     }
+    if (unlimited === 'preparation') {
+      const commandId = randomUUID();
+      const failed = await submit('git.operation.start', payload, revision, commandId);
+      expect(failed.status, JSON.stringify(failed)).toBe('completed');
+      expect((failed as any).result).toMatchObject({ outcome: 'verification_failed', checkSummary: { total: 1, failed: 1, truncated: false } });
+      expect((await submit('git.operation.start', payload, revision, commandId)).replayed).toBe(true);
+      const saved = f.db.prepare('SELECT verification_result FROM integration_execution_claims WHERE operation_id=?').get(claim.operation_id) as { verification_result: string };
+      expect(JSON.parse(saved.verification_result)).toMatchObject({ status: 'failed', stopped: true });
+    }
     await writeFile(marker, 'allow checks');
     const result = await submit('git.operation.start', payload, revision);
     expect(result.status, JSON.stringify(result)).toBe('completed');
@@ -91,6 +100,6 @@ it.each([false, true, 'preparation'] as const)('reacquires released integration 
     expect(f.db.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual(before);
     expect(f.db.prepare('SELECT status,delivery_status FROM features WHERE id=?').get(f.fixture.featureId)).toEqual(upstream);
     expect(f.db.prepare('SELECT status,reason_code FROM git_operations WHERE id=?').get(claim.operation_id))
-      .toEqual(unlimited === 'preparation' ? { status: 'succeeded', reason_code: null } : op);
+      .toEqual(unlimited === 'preparation' ? { status: 'failed', reason_code: 'verification_failed' } : op);
   } finally { await rm(marker, { force: true }); await f.close(); }
 }, 240000);
