@@ -1,5 +1,6 @@
 /** Trusted static Work assembly. Executable/environment are code dependencies, never project settings. */
-import { createStaticRuntimeRegistry, RuntimeError } from 'shiploop-core';
+import { createStaticRuntimeRegistry, RuntimeError, createLegacyHarnessBridge } from 'shiploop-core';
+import type { HarnessCapabilities, HarnessV1Bridge, LegacyHarnessBridgeOptions } from 'shiploop-core';
 import type { WorkInferencePreflightAssembly } from 'shiploop-core';
 import type { WorkRuntimeFactory, WorkFailureRoutingAssembly } from 'shiploop-core/assembly';
 import {
@@ -15,7 +16,11 @@ export type PiWorkRuntimeOptions = Pick<PiRuntimeAdapterOptions, 'providers' | '
     readonly inferencePreflight?: WorkInferencePreflightAssembly;
     readonly failureRouting?: WorkFailureRoutingAssembly };
 
-/** Trusted static startup only; optional approved failure routing is delegated to Core. */
+export type PiHarnessBridgeOptions = Omit<LegacyHarnessBridgeOptions, 'notStartedReason'>;
+export function createPiHarnessBridge(options: PiHarnessBridgeOptions): HarnessV1Bridge {
+  return createLegacyHarnessBridge({ ...options, notStartedReason: 'pi_harness_not_started' });
+}
+
 export function createPiWorkRuntimeFactory(options: PiWorkRuntimeOptions): WorkRuntimeFactory {
   // Snapshot mutable caller arrays before the application becomes active.
   const descriptor = createPiRuntimeDescriptor(options);
@@ -27,14 +32,19 @@ export function createPiWorkRuntimeFactory(options: PiWorkRuntimeOptions): WorkR
       throw new RuntimeError('configuration', 'pi_capability_declarations_required');
     }
     const runner = createPiRunnerAdapter({ ...options, argv, environment, confirm: context.commitCommandIdentity });
-    const entries = [{ descriptor, adapter: { async start(request: Parameters<typeof runner.start>[0]) {
+    const adapter = { async start(request: Parameters<typeof runner.start>[0]) {
       if (request.strategy.runtime !== PI_RUNTIME_ID) throw new RuntimeError('configuration', 'descriptor_runtime_mismatch');
       assertPiStartupCompatible(request, descriptor);
       if (request.permissions.grants.some(grant => !descriptor.permissionGrants.includes(grant))) {
         throw new RuntimeError('permission', 'grant_not_enforceable');
       }
       return runner.start(request);
-    } } }];
+    } };
+    const capabilities: HarnessCapabilities = { initialInput: 'supported', cancel: 'supported', stop: 'supported', usage: 'supported',
+      permissions: Object.fromEntries(descriptor.permissionGrants.map(grant => [grant, 'supported' as const])),
+      isolation: Object.fromEntries(descriptor.isolationModes.map(mode => [mode, 'supported' as const])),
+      recovery: { conversation: 'unsupported', checkpoint: 'unsupported' } };
+    const entries = [{ descriptor, adapter, capabilities, bridge: createPiHarnessBridge({ source: adapter, capabilities }) }];
     // Same registry contract as Core, including unknown IDs and complete catalog agreement.
     createStaticRuntimeRegistry(entries, context.capabilityCatalog);
     return {

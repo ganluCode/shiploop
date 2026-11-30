@@ -9,8 +9,8 @@
  *
  * 契约要点：
  * - RuntimeAdapterDescriptor 声明适配器契约版本、provider/model 面、可落实的
- *   权限授予与隔离模式；契约版本不等于 RUNTIME_ADAPTER_CONTRACT_VERSION 一律
- *   拒绝（contract_version_incompatible），不静默兼容；
+ *   权限授予与隔离模式；仅接受 legacy v1 与 Harness v2；未知版本
+ *   拒绝（contract_version_incompatible），v1 显式 bridge 才进入新版生命周期；
  * - createStaticRuntimeRegistry 以可信装配注入的 { descriptor, adapter } 数组
  *   构建内存注册表：adapter 必须是带 start 函数的注入对象——字符串/模块路径
  *   一律拒绝（adapter_must_be_injected），不从项目脚本或任意模块说明符加载；
@@ -23,17 +23,20 @@
 import type { ProviderCapabilityDescriptor, RuntimeCapabilityCatalog } from './runtime-capabilities.js';
 import { stableStringify } from './feature-plan.js';
 import type { RuntimeAdapter } from './runtime-execution.js';
+import { HARNESS_CONTRACT_VERSION, validateHarnessAdapter, validateHarnessCapabilities } from './harness-runtime.js';
+import type { HarnessAdapter, HarnessCapabilities, HarnessV1Bridge } from './harness-runtime.js';
 import { requireNonEmptyString, rejectUnknownKeys, requirePlainObject, validateStableId, validationError } from './validation.js';
 import type { ValidationContext } from './validation.js';
 
-/** 适配器契约版本：句柄/事件/结果/停止证据协议代次，严格相等才兼容。 */
-export const RUNTIME_ADAPTER_CONTRACT_VERSION = 1;
+/** Legacy 方法版本仍为 1；数据 Schema 版本不随 Harness 方法版本改变。 */
+import { RUNTIME_ADAPTER_CONTRACT_VERSION } from './runtime-contract-version.js';
+export { RUNTIME_ADAPTER_CONTRACT_VERSION } from './runtime-contract-version.js';
 
 /** 适配器描述符：稳定 ID、契约版本与实际可落实的 provider/权限/隔离面。 */
 export interface RuntimeAdapterDescriptor {
   readonly schemaVersion: 1;
   readonly runtimeId: string;
-  readonly contractVersion: typeof RUNTIME_ADAPTER_CONTRACT_VERSION;
+  readonly contractVersion: typeof RUNTIME_ADAPTER_CONTRACT_VERSION | typeof HARNESS_CONTRACT_VERSION;
   readonly adapterVersion: string;
   /** 适配器所绑定的外部 SDK 版本；无外部 SDK 时省略。 */
   readonly sdkVersion?: string;
@@ -44,7 +47,10 @@ export interface RuntimeAdapterDescriptor {
 
 export interface RuntimeRegistryEntry {
   readonly descriptor: RuntimeAdapterDescriptor;
-  readonly adapter: RuntimeAdapter;
+  readonly adapter: RuntimeAdapter | HarnessAdapter;
+  readonly capabilities?: HarnessCapabilities;
+  readonly bridge?: HarnessV1Bridge;
+  readonly harness?: HarnessAdapter;
 }
 
 export interface RuntimeRegistry {
@@ -94,13 +100,13 @@ export function validateRuntimeAdapterDescriptor(value: unknown): RuntimeAdapter
   if (raw.schemaVersion !== 1) {
     descriptorError(`${field}.schemaVersion`, 'unsupported_schema_version');
   }
-  if (raw.contractVersion !== RUNTIME_ADAPTER_CONTRACT_VERSION) {
+  if (raw.contractVersion !== RUNTIME_ADAPTER_CONTRACT_VERSION && raw.contractVersion !== HARNESS_CONTRACT_VERSION) {
     descriptorError(`${field}.contractVersion`, 'contract_version_incompatible');
   }
   return {
     schemaVersion: 1,
     runtimeId: validateStableId(raw.runtimeId, context, `${field}.runtimeId`),
-    contractVersion: RUNTIME_ADAPTER_CONTRACT_VERSION,
+    contractVersion: raw.contractVersion,
     adapterVersion: requireNonEmptyString(raw.adapterVersion, context, `${field}.adapterVersion`),
     ...(raw.sdkVersion === undefined
       ? {}
@@ -136,7 +142,7 @@ export function createStaticRuntimeRegistry(
   for (const [index, item] of entries.entries()) {
     const field = `entries[${index}]`;
     const raw = requirePlainObject(item, context, field);
-    rejectUnknownKeys(raw, ['descriptor', 'adapter'], context, field);
+    rejectUnknownKeys(raw, ['descriptor', 'adapter', 'capabilities', 'bridge'], context, field);
     const descriptor = validateRuntimeAdapterDescriptor(raw.descriptor);
     const adapter = raw.adapter;
     if (typeof adapter !== 'object' || adapter === null ||
@@ -161,7 +167,32 @@ export function createStaticRuntimeRegistry(
         descriptorError(`${field}.descriptor.${key}`, reason);
       }
     }
-    registered.set(descriptor.runtimeId, { descriptor, adapter: adapter as RuntimeAdapter });
+    let harness: HarnessAdapter | undefined;
+    let capabilities: HarnessCapabilities | undefined;
+    if (descriptor.contractVersion === HARNESS_CONTRACT_VERSION || raw.bridge !== undefined) {
+      const normalized = validateHarnessAdapter({ contractVersion: descriptor.contractVersion, adapter }, raw.bridge);
+      harness = Object.freeze({ prepare: normalized.prepare.bind(normalized), start: normalized.start.bind(normalized) });
+      capabilities = validateHarnessCapabilities(raw.capabilities);
+      for (const grant of descriptor.permissionGrants) {
+        if (capabilities.permissions[grant] !== 'supported') descriptorError(`${field}.capabilities`, 'permission_grants_mismatch');
+      }
+      for (const mode of descriptor.isolationModes) {
+        if (capabilities.isolation[mode] !== 'supported') descriptorError(`${field}.capabilities`, 'isolation_modes_mismatch');
+      }
+    } else if (raw.capabilities !== undefined) {
+      descriptorError(`${field}.bridge`, 'legacy_bridge_required');
+    }
+    const legacy = adapter as RuntimeAdapter;
+    const snapshot = structuredClone(descriptor);
+    const freeze = (value: object): void => {
+      Object.values(value).forEach(child => { if (child && typeof child === 'object') freeze(child); }); Object.freeze(value);
+    };
+    freeze(snapshot);
+    if (capabilities) freeze(capabilities);
+    registered.set(descriptor.runtimeId, Object.freeze({ descriptor: snapshot,
+      adapter: harness ?? legacy,
+      ...(harness ? { harness, capabilities } : {}),
+    }));
   }
   return {
     resolve(runtimeId: string): RuntimeRegistryEntry | undefined {

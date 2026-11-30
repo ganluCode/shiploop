@@ -96,6 +96,15 @@ export * from './application/work-recovery-continuation.js';
 export * from './ports/planning-migration.js';
 export * from './application/planning-recovery.js';
 export * from './ports/runtime-execution.js';
+export * from './ports/harness-runtime.js';
+export { createLegacyHarnessBridge } from './application/legacy-harness-bridge.js';
+export type { LegacyHarnessBridgeOptions } from './application/legacy-harness-bridge.js';
+export { createHarnessPreparation, createWorkspaceBoundHarness } from './application/harness-preparation.js';
+export { createHarnessCommandController, createCommandControlledHarness, decideHarnessCommand } from './application/harness-commands.js';
+export type { HarnessCommand, HarnessCommandRule, HarnessCommandPolicy, HarnessCommandOptions,
+  HarnessCommandController, HarnessCommandRegistration } from './application/harness-commands.js';
+export type { HarnessWorkspaceOptions, HarnessWorkspaceInspection } from './application/harness-workspace.js';
+export type { HarnessPreparation, HarnessPreparationOptions, HarnessPrivateContext } from './application/harness-preparation.js';
 export * from './ports/usage-diagnostics.js';
 export * from './ports/runtime-failure.js';
 export * from './ports/runtime-inference-preflight.js';
@@ -106,6 +115,7 @@ export * from './application/runtime-request-retry.js';
 export * from './ports/runtime-retry.js';
 export * from './ports/runtime-registry.js';
 export * from './application/runtime-execution.js';
+export type { HarnessScopeOptions, HarnessExecutionScope, HarnessSession } from './application/harness-execution.js';
 export * from './application/git-agent-runtime-supervision.js';
 export * from './application/git-agent-repair-recovery.js';
 export * from './application/git-agent-repair-attempt-runner.js';
@@ -281,3 +291,7 @@ export { createStructuredLogger, projectLogFields, summarizeLogTokens } from './
 export type { LogProjection } from './application/structured-log.js';
 export type * from './ports/execution-debug.js';
 export { debugEvent, debugSpan, withDebugScope } from './application/execution-debug.js';
+
+export type { HarnessEnvironmentOptions, HarnessEnvironmentBinding, HarnessEnvironmentAuthorization } from './application/harness-environment.js';
+
+export type { HarnessCommandAuditOptions, HarnessCommandEvidence } from './application/harness-command-audit.js';

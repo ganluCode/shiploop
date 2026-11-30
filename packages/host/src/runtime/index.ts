@@ -1,3 +1,8 @@
+export { createNativeSecurityProjection } from './native-security.js';
+export type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityOptions, NativeSecurityConfiguration } from './native-security.js';
+export { createClaudePreToolUse } from './claude-pretooluse.js';
+export type { ClaudeHookAssembly } from './claude-pretooluse.js';
+
 /**
  * F-006 runtime 面公共出口（纯 re-export；import 无副作用）。
  */
@@ -105,7 +110,8 @@ export { createPiGitAgentRuntimeAdapter } from './pi-git-agent-adapter.js';
 export { productionPiGitAgentRuntime, createProductionPiGitAgentDriver } from './production-pi-git-agent.js';
 export type { ProductionGitAgentAuthority, ProductionGitAgentBinding, ProductionGitAgentRecord } from './production-pi-git-agent.js';
 export type { PiGitAgentRuntimeDriver, PiGitAgentRuntimeOptions } from './pi-git-agent-adapter.js';
-export { createPiWorkRuntimeFactory } from './pi-work-runtime.js';
+export { createPiWorkRuntimeFactory, createPiHarnessBridge } from './pi-work-runtime.js';
+export type { PiWorkRuntimeOptions, PiHarnessBridgeOptions } from './pi-work-runtime.js';
 export {
   createPiAuthenticationCatalog,
   createPiEnvironmentAuthenticationSource,
@@ -113,7 +119,6 @@ export {
   PI_AUTHENTICATION_MAX_FILE_BYTES,
   PI_AUTHENTICATION_MAX_KEY_BYTES,
 } from './pi-authentication.js';
-export type { PiWorkRuntimeOptions } from './pi-work-runtime.js';
 export {
   PI_NATIVE_SESSION_FORMAT,
   PI_NATIVE_SESSION_FORMAT_VERSION,
@@ -157,3 +162,27 @@ export type { HostWorkToolAccess, HostWorkToolAuthentication } from './work-tool
 // P05-1 / F-006：规划候选受限提交的 Pi 自定义工具桥（可信装配注入）。
 export { createPlanningCandidateSubmitTool, PLANNING_SUBMIT_TOOL_NAME } from './work-submission-tools.js';
 export type { PlanningCandidateSubmitToolOptions } from './work-submission-tools.js';
+
+export { createSecureHarnessWorkRuntimeFactory } from './secure-harness.js';
+export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarnessTools } from './secure-harness.js';
+
+export { CLAUDE_CLI_PROFILE, negotiateClaudeCli, mapClaudeCliFailure, createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js';
+export type { ClaudeCliProbe, ClaudeCliProbeInput } from './claude-cli-contract.js';
+export {
+  ClaudeStreamDecoder, ClaudeStreamMapper, mapClaudeStderr,
+  CLAUDE_STREAM_MAX_EVENTS, CLAUDE_STREAM_MAX_OUTPUT_BYTES, CLAUDE_STREAM_MAX_RECORD_BYTES,
+} from './claude-stream-protocol.js';
+export type {
+  ClaudeMappedRecord, ClaudeStreamDecoderOptions, ClaudeStreamMapperOptions, ClaudeStreamRequestIdentity,
+} from './claude-stream-protocol.js';
+export { createClaudeHarnessConnection } from './claude-harness-adapter.js';
+export type { ClaudeHarnessConnectionOptions } from './claude-harness-adapter.js';
+export {
+  normalizeClaudeResult, normalizeClaudeUsage,
+} from './claude-result-normalization.js';
+export type {
+  ClaudeNativeTerminal, ClaudeProcessFacts, ClaudeUsageObservation, ClaudeFinalUsage,
+  ClaudeUsageNormalizationInput, ClaudeUsageNormalization, ClaudeResultPublisher,
+  ClaudePublishedResultReference, ClaudeResultNormalizationInput, ClaudeResultError,
+  ClaudeNormalizedResult,
+} from './claude-result-normalization.js';

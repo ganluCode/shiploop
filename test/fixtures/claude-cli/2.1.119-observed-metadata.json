@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "observedAt": "2026-11-29T04:46:50.308582+00:00",
+  "version": "2.1.119",
+  "probes": [
+    {
+      "argv": [
+        "--version"
+      ],
+      "exitCode": 0,
+      "stdoutSha256": "7492fe5c9b7d009abcdc3d1ef9d4fac55f19ae2dc26ac7e9fae23fd0df33d091"
+    },
+    {
+      "argv": [
+        "--help"
+      ],
+      "exitCode": 0,
+      "stdoutSha256": "dc5782ec48bb3718298cef4db4f998a39a3348b00d618d8133ae115b2b0ab8cd"
+    }
+  ],
+  "executableSha256": "31db3444309d5d0f8b85e8782e2dcd86f31f7e48c1a1e83d69b09268c7b4f9a2",
+  "requiredFlagsObserved": [
+    "--print",
+    "--input-format",
+    "--output-format",
+    "--verbose",
+    "--settings",
+    "--setting-sources",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "--permission-mode",
+    "--model"
+  ],
+  "bareSkipsHooks": true,
+  "hookFieldPresence": {
+    "request": [
+      "hook_event_name",
+      "tool_name",
+      "tool_input",
+      "tool_use_id"
+    ],
+    "response": [
+      "hookSpecificOutput",
+      "hookEventName",
+      "permissionDecision",
+      "permissionDecisionReason"
+    ],
+    "decisions": [
+      "allow",
+      "deny",
+      "ask",
+      "defer"
+    ]
+  },
+  "resultFieldPresence": [
+    "type=result",
+    "subtype=success",
+    "is_error",
+    "duration_ms",
+    "duration_api_ms"
+  ],
+  "interpretation": "Help and executable schema field presence only; no actual hook request, policy enforcement, result stream or model was exercised",
+  "modelCalls": 0,
+  "nativePermissionValidation": "not_run",
+  "phaseP09_13": "not_run",
+  "webDocumentation": "unavailable: official documentation returned HTTP403; unverified version assertions are not included"
+}

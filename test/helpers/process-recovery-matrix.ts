@@ -19,8 +19,10 @@ import { git } from './git-repo.ts';
 import { matrixFileInventory } from './process-matrix.ts';
 
 /** Real Git/SQLite/input authorization. Only the crash/fault facts below are deliberately seeded. */
-export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped') {
+export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped',
+  beforeClaim?: (binding: Awaited<ReturnType<typeof openBindingFixture>>) => Promise<void>) {
   const f = await openBindingFixture({ secondTask: true });
+  try { await beforeClaim?.(f); } catch (error) { f.session.close(); throw error; }
   let now = NOW;
   const claimed = f.claimTask('t-1');
   if (launch) f.launch(claimed);

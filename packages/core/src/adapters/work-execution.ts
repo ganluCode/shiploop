@@ -112,7 +112,9 @@ export interface WorkFailureRoutingAssembly {
   authorize(context: { projectId: string; runId: string; taskId: string; source: string; strategy: RuntimeStrategyV1 }): Promise<boolean>;
 }
 
-/** A function supplied by trusted code only; never serialized in settings or commands. */
+/** Trusted static v2 or explicitly bridged v1 entries. Never serialized in settings or commands.
+ * assembleWorkExecution validates these entries and supplies the same RuntimeExecutionService
+ * to ExecutionService, Recorder and Core settlement; no vendor-specific execution branch. */
 export type WorkRuntimeFactory = (context: WorkRuntimeContext) => {
   readonly entries: readonly RuntimeRegistryEntry[];
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;

@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "task_id": "F-011",
+  "phase_status": "not_run",
+  "delivery_status": "incomplete",
+  "scope": "production Claude connector in a Core test strategy slot; recovery entry currently synthetic adapter boundary only",
+  "groups": [
+    "replay",
+    "stop",
+    "hooks-security",
+    "recovery"
+  ],
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/phase/p09/claude-fault-replay.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/phase/p09/claude-fault-stop.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/phase/p09/claude-fault-hooks-security.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/phase/p09/claude-fault-recovery.test.ts",
+          "all": true,
+          "level": "integration"
+        }
+      ]
+    }
+  ],
+  "required_base_regressions": [
+    "test/phase/p09/harness-faults.test.ts",
+    "test/phase/p09/harness-recovery-orphan.test.ts",
+    "test/phase/p09/harness-recovery-lease.test.ts",
+    "test/phase/p09/harness-recovery-timeout.test.ts",
+    "test/modules/runtime/command-process-recovery-reprobe.test.ts",
+    "test/modules/runtime/supervised-process-stopping.test.ts",
+    "test/modules/runtime/p03-6-execution-uncertainty.test.ts",
+    "test/modules/runtime/p04-1-pi-stopping.test.ts"
+  ],
+  "regression_selection": "Phase owner selects real process groups; never run from Task t011",
+  "dimensions": {
+    "node": [
+      "^22.19.0",
+      "^24.14.1",
+      "^26.7.0"
+    ],
+    "platform": [
+      "darwin"
+    ]
+  },
+  "known_gaps": [
+    "ClaudeStreamMapper discards native usage; known-usage fault assertions are retained",
+    "Claude connector rejects recovery sources; synthetic driver is not Core-authorized recovery proof",
+    "Complete Phase matrix remains not_run; local green cannot sign Phase"
+  ]
+}

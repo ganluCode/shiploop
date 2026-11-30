@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "task_id": "F-010",
+  "phase_status": "not_run",
+  "scope": "seeded Core identity, real Claude connector/hook, supervised synthetic CLI and loopback read; full native acceptance pending",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        {
+          "file": "test/phase/p09/claude-normal-execution.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/phase/p09/claude-authorization.test.ts",
+          "all": true,
+          "level": "integration"
+        },
+        {
+          "file": "test/phase/p09/claude-redaction.test.ts",
+          "all": true,
+          "level": "integration"
+        }
+      ]
+    }
+  ]
+}
