@@ -306,6 +306,23 @@ export interface SettingsPoliciesV2 {
   readonly retentionPolicy?: RetentionPolicyV2;
 }
 
+export interface SettingsObjectOverrideV1 {
+  readonly strategies?: ProjectStrategiesV1;
+  readonly harness?: HarnessConfigurationV1;
+  readonly policies?: SettingsPoliciesV2;
+}
+
+export interface SettingsObjectOverridesV1 {
+  readonly phase?: Readonly<Record<string, SettingsObjectOverrideV1>>;
+  readonly feature?: Readonly<Record<string, SettingsObjectOverrideV1>>;
+  readonly task?: Readonly<Record<string, SettingsObjectOverrideV1>>;
+  readonly remove?: {
+    readonly phase?: readonly string[];
+    readonly feature?: readonly string[];
+    readonly task?: readonly string[];
+  };
+}
+
 export interface SettingsPayloadV2 {
   /** Global workflow language; omitted values resolve to en-US. */
   readonly locale?: WorkflowLocale;
@@ -315,6 +332,8 @@ export interface SettingsPayloadV2 {
   readonly policies?: SettingsPoliciesV2;
   /** Project-only, Core-managed resource section. Generic settings writes cannot supply it. */
   readonly projectResources?: ProjectResourceSettings;
+  /** Project-only object overrides; stored in this same project settings row/revision. */
+  readonly objectOverrides?: SettingsObjectOverridesV1;
 }
 
 /** 当前唯一支持的 payload 形态；未来版本以判别联合扩展。 */
@@ -328,7 +347,7 @@ export type SettingsScope =
   | { readonly kind: 'global' }
   | { readonly kind: 'project'; readonly projectId: string };
 
-const PAYLOAD_KEYS = ['schemaVersion', 'locale', 'strategies', 'harness', 'policies', 'projectResources'] as const;
+const PAYLOAD_KEYS = ['schemaVersion', 'locale', 'strategies', 'harness', 'policies', 'projectResources', 'objectOverrides'] as const;
 const STRATEGIES_KEYS = ['defaultStrategy', 'modelMap', 'purposeStrategies', 'agentOverrides'] as const;
 const STRATEGY_ENTRY_KEYS = ['runtime', 'provider', 'model', 'credentialRef', 'endpointRef'] as const;
 const MODEL_MAP_KEYS = ['low', 'medium', 'high'] as const;
@@ -922,6 +941,44 @@ function validateSettingsPolicies(
   return result;
 }
 
+function validateObjectOverrides(value: unknown, context: ValidationContext, field: string): SettingsObjectOverridesV1 {
+  const raw = requirePlainObject(value, context, field);
+  rejectUnknownKeys(raw, ['phase', 'feature', 'task', 'remove'], context, field);
+  const result: { phase?: Record<string, SettingsObjectOverrideV1>; feature?: Record<string, SettingsObjectOverrideV1>; task?: Record<string, SettingsObjectOverrideV1>; remove?: SettingsObjectOverridesV1['remove'] } = {};
+  for (const kind of ['phase', 'feature', 'task'] as const) {
+    if (raw[kind] === undefined) continue;
+    const entries = requirePlainObject(raw[kind], context, `${field}.${kind}`);
+    if (Object.keys(entries).length > 1000) throw validationError(context, `${field}.${kind}`, 'object_override_limit');
+    const out: Record<string, SettingsObjectOverrideV1> = {};
+    for (const [id, item] of Object.entries(entries)) {
+      validateStableId(id, context, `${field}.${kind}.${id}`);
+      const override = requirePlainObject(item, context, `${field}.${kind}.${id}`);
+      rejectUnknownKeys(override, ['strategies', 'harness', 'policies'], context, `${field}.${kind}.${id}`);
+      const normalized: { strategies?: ProjectStrategiesV1; harness?: HarnessConfigurationV1; policies?: SettingsPoliciesV2 } = {};
+      if (override.strategies !== undefined) normalized.strategies = validateProjectStrategies(override.strategies, context, `${field}.${kind}.${id}.strategies`);
+      if (override.harness !== undefined) normalized.harness = validateHarnessConfiguration(override.harness, context, `${field}.${kind}.${id}.harness`);
+      if (override.policies !== undefined) normalized.policies = validateSettingsPolicies(override.policies, context, `${field}.${kind}.${id}.policies`);
+      out[id] = normalized;
+    }
+    result[kind] = out;
+  }
+  if (raw.remove !== undefined) {
+    const remove = requirePlainObject(raw.remove, context, `${field}.remove`);
+    rejectUnknownKeys(remove, ['phase', 'feature', 'task'], context, `${field}.remove`);
+    const normalized: { phase?: string[]; feature?: string[]; task?: string[] } = {};
+    for (const kind of ['phase', 'feature', 'task'] as const) {
+      if (remove[kind] === undefined) continue;
+      if (!Array.isArray(remove[kind]) || remove[kind].length > 1000) throw validationError(context, `${field}.remove.${kind}`, '必须是最多 1000 项稳定 ID 数组');
+      const ids = (remove[kind] as unknown[]).map((id, index) => validateStableId(id, context, `${field}.remove.${kind}[${index}]`));
+      if (ids.some(id => result[kind]?.[id] !== undefined)) throw validationError(context, `${field}.remove.${kind}`, 'object_override_set_remove_conflict');
+      if (new Set(ids).size !== ids.length) throw validationError(context, `${field}.remove.${kind}`, 'ID 不得重复');
+      normalized[kind] = ids;
+    }
+    result.remove = normalized;
+  }
+  return result;
+}
+
 /**
  * 校验外部输入是否为受支持的当前配置 payload（schemaVersion=2 限定结构）。
  * 返回规范化后的新对象（不与输入共享引用）；失败抛 StorageError(kind='validation')，
@@ -945,6 +1002,7 @@ export function validateSettingsPayload(value: unknown, context: ValidationConte
     harness?: HarnessConfigurationV1;
     policies?: SettingsPoliciesV2;
     projectResources?: ProjectResourceSettings;
+    objectOverrides?: SettingsObjectOverridesV1;
   } = {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
   };
@@ -966,9 +1024,13 @@ export function validateSettingsPayload(value: unknown, context: ValidationConte
   if (object.projectResources !== undefined) {
     result.projectResources = validateProjectResourceSettings(object.projectResources, context);
     if (context.entity?.type === 'global_settings'
-      || (context.entity?.projectId !== undefined && context.entity.projectId !== result.projectResources.projectId)) {
+      || (context.entity?.projectId !== undefined && context.entity?.projectId !== result.projectResources.projectId)) {
       throw validationError(context, 'payload.projectResources', 'Resources require the same project scope');
     }
+  }
+  if (object.objectOverrides !== undefined) {
+    if (context.entity?.type === 'global_settings') throw validationError(context, 'payload.objectOverrides', 'object overrides require project scope');
+    result.objectOverrides = validateObjectOverrides(object.objectOverrides, context, 'payload.objectOverrides');
   }
   return result;
 }

@@ -363,6 +363,12 @@ export function validateMergedProjectSettingsWrite(
   global: { readonly revision: number; readonly payload: SettingsPayload } | null,
   capabilityCatalog: RuntimeCapabilityCatalog,
 ): void {
+  for (const kind of ['phase', 'feature', 'task'] as const) {
+    for (const override of Object.values(payload.objectOverrides?.[kind] ?? {})) {
+      validateMergedProjectSettingsWrite(operation, projectId, { schemaVersion: SETTINGS_SCHEMA_VERSION, ...override },
+        nextScopeRevision, global, capabilityCatalog);
+    }
+  }
   const merged = mergeEffectiveSettings({
     global:
       global === null ? null : { scopeRevision: global.revision, payload: global.payload },

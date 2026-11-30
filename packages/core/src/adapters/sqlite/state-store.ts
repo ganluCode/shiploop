@@ -80,6 +80,7 @@ import {
   PROJECT_SETTINGS_CREATED_EVENT_TYPE,
   PROJECT_SETTINGS_UPDATED_EVENT_TYPE,
   projectMetadataChangedFields,
+  retainProjectSettingsSections,
   settingsChangeSummary,
   validateCreateProjectInput,
   validateCreateProjectSettingsInput,
@@ -868,15 +869,34 @@ export function createSqliteStateAccess(
    */
   function assertTaskCheckBindingOwnership(projectId: string, payload: import('../../ports/settings-schema.js').SettingsPayload, operation: string): void {
     const scopes = payload.policies?.verification?.taskChecksByFeature;
-    if (scopes === undefined) return;
-    const database = session.database;
-    const feature = database.prepare('SELECT 1 FROM features WHERE project_id = ? AND id = ?');
-    const task = database.prepare("SELECT 1 FROM tasks WHERE project_id = ? AND feature_id = ? AND id = ? AND kind <> 'planning'");
-    for (const [featureId, bindings] of Object.entries(scopes)) {
-      if (!feature.get(projectId, featureId) || Object.keys(bindings).some(taskId => !task.get(projectId, featureId, taskId))) {
-        throw new StorageError('validation', operation, 'Task check bindings must belong to the configured project and Feature', {
-          details: { field: 'payload.policies.verification.taskChecksByFeature', reason: 'task_check_scope_mismatch' },
-        });
+    if (scopes !== undefined) {
+      const database = session.database;
+      const feature = database.prepare('SELECT 1 FROM features WHERE project_id = ? AND id = ?');
+      const task = database.prepare("SELECT 1 FROM tasks WHERE project_id = ? AND feature_id = ? AND id = ? AND kind <> 'planning'");
+      for (const [featureId, bindings] of Object.entries(scopes)) {
+        if (!feature.get(projectId, featureId) || Object.keys(bindings).some(taskId => !task.get(projectId, featureId, taskId))) {
+          throw new StorageError('validation', operation, 'Task check bindings must belong to the configured project and Feature', {
+            details: { field: 'payload.policies.verification.taskChecksByFeature', reason: 'task_check_scope_mismatch' },
+          });
+        }
+      }
+    }
+    const overrides = payload.objectOverrides;
+    if (overrides === undefined) return;
+    const db = session.database;
+    const queries = {
+      phase: db.prepare('SELECT 1 FROM phases WHERE project_id = ? AND id = ?'),
+      feature: db.prepare('SELECT 1 FROM features f LEFT JOIN phases p ON p.id = f.phase_id AND p.project_id = f.project_id WHERE f.project_id = ? AND f.id = ? AND (f.phase_id IS NULL OR p.id IS NOT NULL)'),
+      task: db.prepare("SELECT 1 FROM tasks t JOIN features f ON f.id = t.feature_id AND f.project_id = t.project_id LEFT JOIN phases p ON p.id = f.phase_id AND p.project_id = f.project_id WHERE t.project_id = ? AND t.id = ? AND t.kind <> 'planning' AND (f.phase_id IS NULL OR p.id IS NOT NULL)"),
+    } as const;
+    for (const kind of ['phase', 'feature', 'task'] as const) {
+      const ids = [...Object.keys(overrides[kind] ?? {}), ...(overrides.remove?.[kind] ?? [])];
+      for (const objectId of ids) {
+        if (queries[kind].get(projectId, objectId) === undefined) {
+          throw new StorageError('validation', operation, 'Object override target must belong to the configured project', {
+            details: { field: `payload.objectOverrides.${kind}.${objectId}`, reason: 'object_scope_mismatch' },
+          });
+        }
       }
     }
   }
@@ -917,7 +937,8 @@ export function createSqliteStateAccess(
       assertGlobalSettingsConsistency(db, operation, entity, valid.consistency);
     }
     const settingsId = randomUUID();
-    insertProjectSettingsRow(db, settingsId, id, timestamp, valid.payload);
+    const payload = retainProjectSettingsSections(undefined, valid.payload);
+    insertProjectSettingsRow(db, settingsId, id, timestamp, payload);
     const created = projectSettingsFromRow(selectProjectSettingsRow(db, id, operation), context);
     if (options.recordCreatedEvent === true) {
       insertStateEventRow(db, timestamp, {
@@ -957,8 +978,9 @@ export function createSqliteStateAccess(
     }
     // Ordinary settings replacements retain the Core-managed section. Its revision
     // shares this exact row/CAS; it cannot be erased by an older settings client.
-    const currentResources = options.resourceWrite === true ? undefined : getProjectSettingsOrNull(id)?.payload.projectResources;
-    const payload = currentResources === undefined ? valid.payload : { ...valid.payload, projectResources: currentResources };
+    const previous = getProjectSettingsOrNull(id)?.payload;
+    const retained = retainProjectSettingsSections(previous, valid.payload);
+    const payload = options.resourceWrite === true ? { ...retained, projectResources: valid.payload.projectResources } : retained;
     const timestamp = options.timestamp ?? nowUtcMs();
     const context: ValidationContext = { operation, entity };
     const db = session.database;
@@ -1638,8 +1660,9 @@ export function createSqliteStateAccess(
         entity: { type: 'project_settings', projectId },
       };
       return session.transactWrite(operation, (db) => {
+        assertTaskCheckBindingOwnership(projectId, validSettings.payload, operation);
         insertProjectRow(db, projectId, timestamp, validProject);
-        insertProjectSettingsRow(db, randomUUID(), projectId, timestamp, validSettings.payload);
+        insertProjectSettingsRow(db, randomUUID(), projectId, timestamp, retainProjectSettingsSections(undefined, validSettings.payload));
         return {
           project: projectFromRow(selectProjectRow(db, projectId, operation), projectContext),
           settings: projectSettingsFromRow(selectProjectSettingsRow(db, projectId, operation), settingsContext),
