@@ -14,6 +14,9 @@ import { createSqliteQueryStore } from '../../../packages/core/src/adapters/sqli
 import { createSqliteArtifactStore } from '../../../packages/core/src/adapters/sqlite/artifact-store.ts';
 import { createSqliteTaskClaimStore } from '../../../packages/core/src/adapters/sqlite/task-claim-store.ts';
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
+import { runtimeStartReservationKey } from '../../../packages/core/src/application/runtime-start-reservation.ts';
+import { verifyPreparationDirectoryIdentity } from '../../../packages/core/src/adapters/fs/preparation-directory-identity.ts';
+import { recoverRetainedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/retained-preparation-recovery.ts';
 import { createSqliteWorkspacePreparationStore, recoverUncreatedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/workspace-preparation.ts';
 import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters/sqlite/workspace.ts';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
@@ -762,3 +765,96 @@ it.each(['owner', 'hostInstanceId', 'executionVersion', 'runId', 'claimKey'] as 
   } finally { f.box.close(); }
 });
 
+
+it.each(['none', 'writer', 'identity', 'runtime', 'reservation', 'write-intent', 'missing-stop', 'changed', 'cas'] as const)(
+  'settles a pending retained preparation only after read-only fenced proof: %s', async obstruction => {
+    const f = await successorFixture(true);
+    try {
+      const service = createWorkspacePreparationService({ ...f.options,
+        gitLock: { ...f.gitLock, async acquire() { throw new Error('retained-preparation-fault'); } },
+      });
+      await expect(service.prepare(f.input)).rejects.toThrow('retained-preparation-fault');
+      const db = f.box.session.database;
+      writeFileSync(join(f.token.canonicalPath, 'preserved.txt'), 'original local work');
+      const counts = db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get();
+      const history = db.prepare('SELECT COUNT(*) AS n FROM attempts').get();
+      let observations = 0;
+      const run = () => recoverRetainedWorkspacePreparations(f.box.session, {
+        resources: f.resources, workspaceAuthority: f.authority, gitLock: f.gitLock,
+        inspectorFor: async () => ({ async inspect(baseline) {
+          const observed = await f.inspector.inspect(baseline);
+          if (obstruction === 'changed' && ++observations === 1)
+            writeFileSync(join(f.token.canonicalPath, 'preserved.txt'), 'concurrent edit');
+          return observed;
+        } }),
+        observeStopped: async () => ({ confirmed: obstruction !== 'writer' }),
+        verifyDirectory: async (baseline, expected) => obstruction !== 'identity' && verifyPreparationDirectoryIdentity(baseline, expected),
+        publishEvidence: async (...args) => {
+          const result = await f.options.publishEvidence(...args);
+          if (obstruction === 'cas') db.prepare('UPDATE managed_workspaces SET revision=revision+1 WHERE id=?').run(f.input.workspaceId);
+          return result;
+        }, nowUtcMs: () => NOW,
+      });
+      if (obstruction === 'reservation') db.prepare('INSERT INTO runtime_start_reservations(id,created_at,updated_at,project_id,batch_id,run_id,start_key) VALUES(?,?,?,?,?,?,?)')
+        .run(randomUUID(), NOW, NOW, f.ids.projectId, f.ids.batchId, f.input.runId,
+          runtimeStartReservationKey(f.input.identity.attemptId, f.input.identity.executionVersion));
+      if (obstruction === 'write-intent') {
+        const intent = f.store.begin(f.input, { ...validateWorkspaceBaseline(f.first!.operation.inputSnapshot.baseline), baseCommit: f.target });
+        f.store.recordCheckpoint(f.input, intent, 'integration-intent', { beforeHead: f.first!.workspace.headCommit!, targetCommit: f.target });
+      }
+      if (obstruction === 'missing-stop') db.prepare("DELETE FROM command_receipts WHERE principal_id='core-workspace-stop'").run();
+      if (obstruction === 'runtime') {
+        db.prepare('UPDATE attempts SET invocation_id=? WHERE id=?').run(randomUUID(), f.input.identity.attemptId);
+      }
+      await run();
+      expect(db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').get()).toEqual(counts);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual(history);
+      expect(readFileSync(join(f.token.canonicalPath, 'preserved.txt'), 'utf8')).toContain(obstruction === 'changed' ? 'concurrent edit' : 'original local work');
+      const read = () => db.prepare('SELECT status FROM workspace_operations WHERE id=?').get(f.input.operationId);
+      if (obstruction === 'none') {
+        expect(read()).toEqual({ status: 'failed' });
+        expect(db.prepare('SELECT status FROM attempts WHERE id=?').get(f.input.identity.attemptId)).toEqual({ status: 'failed' });
+        expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases WHERE owner_id=?').get(f.input.identity.attemptId)).toEqual({ n: 0 });
+        expect(db.prepare("SELECT COUNT(*) AS n FROM run_dispatch_claims WHERE run_id=? AND state<>'released'").get(f.input.runId)).toEqual({ n: 0 });
+        expect(db.prepare('SELECT status FROM managed_workspaces').get()).toEqual({ status: 'retained' });
+        expect(db.prepare('SELECT head_commit FROM managed_workspaces').get()).toEqual({ head_commit: f.first!.workspace.headCommit });
+        expect(db.prepare('SELECT status FROM runs WHERE id=?').get(f.input.runId)).toEqual({ status: 'paused' });
+        await run();
+        expect(read()).toEqual({ status: 'failed' });
+        const resumable = await createExecutionResumeService({ facts: createSqliteExecutionResumeFactsReader(f.box.session),
+          dag: createSqliteTaskDagStore(f.box.session), attempts: createSqliteAttemptAccess(f.box.session),
+          permissions: TRUSTED_PROJECT_PERMISSIONS_READER, inspectorFor: async () => f.inspector, nowMs: () => NOW,
+        }).prepareExecutionResume(f.ids.projectId, { runId: f.input.runId, batchId: null });
+        // This fixture authorizes only two total Attempts, both already consumed.
+        // Recovery must settle occupancy without making an exhausted budget runnable.
+        expect(resumable).toMatchObject({ kind: 'not_resumable', reason: 'budget_exhausted' });
+      } else {
+        expect(read()).toEqual({ status: 'pending' });
+        expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases WHERE owner_id=?').get(f.input.identity.attemptId)).toEqual({ n: 3 });
+      }
+    } finally { f.box.close(); }
+  }, 60000);
+
+
+it('reuses a real retained worktree after the mount-local device changes without replacing its checkpoint', async () => {
+  const f = await fixture();
+  try {
+    const service = createWorkspacePreparationService({ ...f.options, store: { ...f.store,
+      recordCheckpoint(input, intent, kind, value) {
+        if (kind === 'directory') {
+          const identity = value as { device: string; inode: string; birthtimeNs: string };
+          f.store.recordCheckpoint(input, intent, kind, { ...identity, device: String(BigInt(identity.device) + 1n) });
+        } else f.store.recordCheckpoint(input, intent, kind, value);
+      },
+    } });
+    const prepared = await service.prepare(f.input);
+    expect(prepared.operation.status).toBe('succeeded');
+    writeFileSync(join(f.token.canonicalPath, 'keep-local.txt'), 'preserve uncommitted bytes');
+    const before = f.box.session.database.prepare("SELECT result_json FROM command_receipts WHERE principal_id='core-workspace-directory'").get();
+    const replay = await f.service.prepare(f.input);
+    expect(replay.operation.status).toBe('succeeded');
+    expect(replay.workspace.headCommit).toBe(prepared.workspace.headCommit);
+    expect(readFileSync(join(f.token.canonicalPath, 'keep-local.txt'), 'utf8')).toBe('preserve uncommitted bytes');
+    expect(f.box.session.database.prepare("SELECT result_json FROM command_receipts WHERE principal_id='core-workspace-directory'").get()).toEqual(before);
+  } finally { f.box.close(); }
+}, 60000);

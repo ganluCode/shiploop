@@ -9,6 +9,7 @@ import type { FeatureWorktreePreparer, WorkspacePreparationOutcome } from '../..
 import type { WorkspaceInspector } from '../../ports/workspace-inspector.js';
 import { WorkspaceInspectionError } from '../../ports/workspace-inspector.js';
 import { validateWorkspaceBaseline } from '../../ports/workspace.js';
+import { verifyPreparationDirectoryIdentity } from './preparation-directory-identity.js';
 import { redactOutputText } from '../../application/output-redaction.js';
 
 export function createFeatureWorktreePreparer(options: {
@@ -34,6 +35,11 @@ export function createFeatureWorktreePreparer(options: {
         const stat = await lstat(baseline.canonicalPath, { bigint: true });
         if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('directory_identity_changed');
         return { device: String(stat.dev), inode: String(stat.ino), birthtimeNs: String(stat.birthtimeNs) };
+      }
+      async function assertRecordedDirectoryIdentity() {
+        if (!checkpoint.directoryIdentity || !await verifyPreparationDirectoryIdentity(baseline, checkpoint.directoryIdentity)) {
+          throw new Error('directory_identity_changed');
+        }
       }
       function result() {
         const endedAtUtcMs = Date.now();
@@ -86,7 +92,7 @@ export function createFeatureWorktreePreparer(options: {
         if ((await git(['rev-parse', '--verify', baseline.baseCommit + '^{commit}'])).output.trim() !== baseline.baseCommit) throw new Error('base_commit_mismatch');
         if (checkpoint.directoryIdentity !== null) {
           // Never infer permission from ancestry or an existing branch/directory alone.
-          if (!isDeepStrictEqual(await directoryIdentity(), checkpoint.directoryIdentity)) throw new Error('directory_identity_changed');
+          await assertRecordedDirectoryIdentity();
           admit();
           let inspection = await options.inspector.inspect(baseline);
           const head = inspection.repository.headCommit;
@@ -112,7 +118,7 @@ export function createFeatureWorktreePreparer(options: {
             if (!checkpoint.recordHead) throw new Error('integration_checkpoint_unavailable');
             persist(() => checkpoint.recordHead!(head));
           }
-          if (!isDeepStrictEqual(await directoryIdentity(), checkpoint.directoryIdentity)) throw new Error('directory_identity_changed');
+          await assertRecordedDirectoryIdentity();
           admit();
           return { inspection, isolated: false, reason: null, result: result() };
         }

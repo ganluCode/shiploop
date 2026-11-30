@@ -32,10 +32,12 @@ const RESULT_LINE = 'SHIPLOOP_NODE_CHECK_RESULT=';
 const RESULT_MAX_BYTES = 65_536;
 const CHECK_TIMEOUT_MAX_MS = 3_600_000;
 
-async function confirmsMissingTest(evidence: BaselineEvidence): Promise<boolean> {
+async function confirmsMissingTest(evidence: BaselineEvidence, argv: readonly string[]): Promise<boolean> {
   if (evidence.exitCode !== 1 || evidence.signal !== null || evidence.tailTruncated) return false;
-  const match = /^\[stderr\]Required test target missing: (test\/(?:unit|contract|integration)\/[\w./-]+\.test\.[cm]?[jt]sx?)\r?\n?$/.exec(evidence.tail);
-  if (!match) return false;
+  const match = /^\[stderr\](?:Required test target missing|Missing confirmed test target): (test\/[\w./-]+\.test\.[cm]?[jt]sx?)\r?\n?$/.exec(evidence.tail);
+  // A diagnostic is not enough: the absent path must be a target of this
+  // exact frozen command, and its missing components are independently read.
+  if (!match || !argv.includes(match[1]!)) return false;
   let path = evidence.execution.cwd;
   for (const part of match[1]!.split('/')) {
     if (!part || part === '.' || part === '..') return false;
@@ -442,7 +444,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       else if (resultReason === 'cancelled' || resultReason === 'output_overflow') reason = resultReason;
       else if (!captured.integrity.complete || !captured.output || captured.report === null) reason = 'evidence_incomplete';
       else if (observed.emptyCheck) reason = 'empty_check_set';
-      else if (observed.report === null && await confirmsMissingTest(captured)) {
+      else if (observed.report === null && await confirmsMissingTest(captured, check.argv)) {
         status = 'failed';
         reason = 'required_test_missing';
       } else if (observed.report === null) reason = 'invalid_result_protocol';
