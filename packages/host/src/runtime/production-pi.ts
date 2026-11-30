@@ -150,7 +150,12 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
             : undefined;
           const piAgent = frozenConfiguration?.payload.policies?.piAgent ?? projectPolicies?.piAgent?.value;
           const piExecution = frozenConfiguration?.payload.policies?.piExecution ?? projectPolicies?.piExecution?.value;
-          const execution = { ...config.execution, ...piExecution };
+          const harness = frozenConfiguration?.payload.harness;
+          if (harness?.codemode === true && piExecution?.codemode === false) {
+            throw new RuntimeError('permission', 'production_harness_codemode_denied');
+          }
+          const execution = { ...config.execution, ...piExecution,
+            ...(harness?.codemode === undefined ? {} : { codemode: harness.codemode }) };
           for (const key of ['maxRequests', 'commandTimeoutMs'] as const) {
             if (config.execution?.[key] !== undefined && execution[key] !== undefined) execution[key] = Math.min(config.execution[key]!, execution[key]!);
           }

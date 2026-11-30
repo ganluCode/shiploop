@@ -202,3 +202,8 @@ export type { CodexRecoveryOptions, CodexRecoveryLease } from './codex-recovery.
 export { createHarnessCredentialDiagnostics, withHarnessCredentialGate } from './harness-credentials.js';
 export type { HarnessCredentialSelection, HarnessCredentialSource, HarnessCredentialState,
   HarnessCredentialDiagnosis, HarnessCredentialDiagnostics } from './harness-credentials.js';
+
+export { createProductionHarnessFactory, productionHarnessLaunchSettings } from './production-harness.js';
+export type { ProductionHarnessRoute, ProductionHarnessLaunchSettings } from './production-harness.js';
+export { productionHarnessOptions } from './production-harness-options.js';
+export type { ProductionHarnessInstallation } from './production-harness-options.js';

@@ -6,10 +6,11 @@ import type { CodexAdapterOptions } from './codex-adapter.js';
 import type { CodexPreparationOptions } from './codex-preparation.js';
 
 /** Trusted Codex registration assembled by Host code; no config discovery or SDK import. */
-export interface CodexTrustedRegistration extends Omit<CodexAdapterOptions, 'preparation'> {
-  readonly probe: CodexPreparationOptions['probe'];
-  readonly preparation?: CodexPreparationOptions | ((request: RuntimeExecutionRequest) => CodexPreparationOptions);
-}
+export type CodexTrustedRegistration = Omit<CodexAdapterOptions, 'preparation'> & (
+  | (CodexPreparationOptions & { readonly preparation?: undefined })
+  | { readonly probe: CodexPreparationOptions['probe'];
+      readonly preparation: CodexPreparationOptions | ((request: RuntimeExecutionRequest) => CodexPreparationOptions) }
+);
 
 export interface CodexWorkRuntimeFactoryOptions {
   readonly descriptor: RuntimeAdapterDescriptor;
@@ -40,11 +41,12 @@ export function createCodexWorkRuntimeFactory(options: CodexWorkRuntimeFactoryOp
         let adapter = byInvocation.get(request.invocationId);
         if (!adapter) {
           const registration = await options.forRequest(request);
-          const preparation = typeof registration.preparation === 'function'
-            ? registration.preparation
-            : (value: RuntimeExecutionRequest) => registration.preparation === undefined
-              ? { ...registration, workspace: { ...registration.workspace, request: value } }
-              : { ...registration.preparation, workspace: { ...registration.preparation.workspace, request: value } };
+          const configured = registration.preparation;
+          const preparation = typeof configured === 'function' ? configured
+            : (value: RuntimeExecutionRequest) => {
+              const bound = configured ?? registration as CodexPreparationOptions;
+              return { ...bound, workspace: { ...bound.workspace, request: value } };
+            };
           adapter = createCodexAdapter({ ...registration, preparation });
           byInvocation.set(request.invocationId, adapter);
         }
