@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
-import { assertReusedReport, digest, type FailureCase, type ReusedIdentity } from './failure-plan.ts';
-export async function runFailureCase(scene:FailureCase,directory:string){
+import { assertReusedReport, selectPhaseReportAssertions, digest, type FailureCase, type ReusedIdentity } from './failure-plan.ts';
+export interface ReusablePhaseCheck {id:string;file:string;pattern:string;minimum:number;facts:readonly string[]}
+export async function runFailureCase(scene:ReusablePhaseCheck,directory:string){
   mkdirSync(directory,{recursive:true});
   const root=process.cwd();
   const identity:ReusedIdentity={sha:execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),
@@ -25,8 +26,10 @@ export async function runFailureCase(scene:FailureCase,directory:string){
     if(!processResult.stop.confirmed||processResult.reason!==null||processResult.signal!==null)throw Error('phase_process_unconfirmed');
     const bytes=readFileSync(reportPath),report=JSON.parse(bytes.toString());
     const current={...identity,sourceDigest:digest(readFileSync(scene.file)),sha:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()};
-    assertReusedReport(report,current,identity,exit,scene.minimum);
+    const selectedReport=selectPhaseReportAssertions(report,scene.pattern);
+    assertReusedReport(selectedReport,current,identity,exit,scene.minimum);
     writeFileSync(resultPath,JSON.stringify({status:'passed',identity,evidenceClass:'reused-integration-assertions',
+      selectedAssertions:selectedReport.testResults.flatMap(s=>s.assertionResults.map(a=>({name:a.fullName,status:a.status}))),unselectedAssertions:'not_run',
       process:{identity:handle.identity,result:processResult},report:{ref:'vitest.json',sha256:digest(bytes)},assertedFacts:scene.facts,phaseAccepted:false,paidModelCalls:0},null,2)+'\n');
   }catch(cause){
     writeFileSync(join(directory,'diagnostic.txt'),childOutput);

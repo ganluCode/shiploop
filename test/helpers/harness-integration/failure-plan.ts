@@ -36,3 +36,11 @@ export function assertReusedReport(report:unknown,identity:ReusedIdentity,expect
   const passed=assertions.filter(a=>a.status==='passed').length;
   if(exitCode!==0||r?.success!==true||passed<minimum||assertions.some(a=>a.status!=='passed'))throw Error('failure_evidence_incomplete');
 }
+
+/** Scope a real Vitest report to the trusted selector. Never count unrelated skipped tests. */
+export function selectPhaseReportAssertions(value:unknown,pattern:string){
+  const r=value as {success?:boolean;testResults?:{assertionResults?:{fullName?:string;status:string}[]}[]};
+  if(!r||!Array.isArray(r.testResults))throw Error('failure_evidence_incomplete');
+  const selected=new RegExp(pattern);
+  return {...r,testResults:r.testResults.map(s=>({...s,assertionResults:(s.assertionResults??[]).filter(a=>typeof a.fullName==='string'&&selected.test(a.fullName))}))};
+}
