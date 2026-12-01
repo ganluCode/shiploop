@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 export type P09Identity = { runId: string; commit: string; tree: string; sourceDirty: boolean; inputDigest: string; lockDigest: string; scopeDigest: string; platform: string; arch: string; nodeVersion: string; npmVersion: string; nodeExecutableDigest: string; npmExecutableDigest: string; harness: null | { runtime: string; cliVersion: string; provider: string; model: string; configVersion: string; businessIdentity: string } };
 export type P09Fact =
   | { readonly category: 'sqlite'; readonly source: 'sqlite-readonly'; readonly state: string; readonly attemptId: string }
-  | { readonly category: 'git'; readonly source: 'git'; readonly head: string; readonly tree: string; readonly worktree: string }
+  | { readonly category: 'git'; readonly source: 'git'; readonly head: string; readonly tree: string; readonly worktree: string; readonly branch?: string }
   | { readonly category: 'host'; readonly source: 'host-receipt'; readonly receiptId: string; readonly status: string }
   | { readonly category: 'process'; readonly source: 'process-probe'; readonly processId: string; readonly stopped: boolean }
   | { readonly category: 'notification'; readonly source: 'delivery-store'; readonly deliveryId: string; readonly status: string }
@@ -55,8 +55,10 @@ function validateCheck(c: P09Check): void {
   if (!c || !safe(c.checkId) || !sha.test(c.argvDigest) || !Number.isFinite(Date.parse(c.startedAt)) || !Number.isFinite(Date.parse(c.endedAt)) || Date.parse(c.endedAt) - Date.parse(c.startedAt) !== c.durationMs || c.durationMs < 0 || typeof c.timedOut !== 'boolean' || !((Number.isInteger(c.exitCode) && c.signal === null) || (c.exitCode === null && safe(c.signal))) || !Array.isArray(c.assertions) || !c.assertions.length || c.assertions.some(a => !safe(a.id) || typeof a.passed !== 'boolean') || !Array.isArray(c.facts) || !c.facts.length) throw new Error('invalid check');
   for (const fact of c.facts) {
     const spec = schemas[fact.category];
-    if (!spec || fact.source !== spec.source || Object.keys(fact).sort().join(',') !== ['category','source',...spec.fields].sort().join(',')) throw new Error('invalid fact source');
-    for (const key of spec.fields) {
+    if (!spec) throw new Error('invalid fact source');
+    const fields = fact.category === 'git' && Object.hasOwn(fact, 'branch') ? [...spec.fields, 'branch'] : spec.fields;
+    if (fact.source !== spec.source || Object.keys(fact).sort().join(',') !== ['category','source',...fields].sort().join(',')) throw new Error('invalid fact source');
+    for (const key of fields) {
       const value: unknown = Reflect.get(fact, key);
       if (!(typeof value === 'boolean' || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value)))) throw new Error('invalid fact');
     }
