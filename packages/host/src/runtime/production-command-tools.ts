@@ -24,7 +24,7 @@ export function resolveProductionRg(): string | undefined {
 
 /** Children inherit the durable Runner process group. No detached command or second supervisor. */
 export function createProductionCommandTools(options: ProductionCommandOptions): PiSubmissionToolDefinition[] {
-  const environment = { PATH: `${dirname(process.execPath)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+  const environment = { PATH: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
     LANG: 'en_US.UTF-8', ...options.environment };
   async function run(argv: string[], toolSignal?: AbortSignal, readOnlySearch = false) {
     if (options.signal?.aborted || toolSignal?.aborted || Date.now() >= options.deadline) throw new Error('tool_cancelled');
