@@ -58,6 +58,7 @@ import { createExecutionWorkspaceRetainer } from '../application/execution-works
 import { createStaticRuntimeRegistry, type RuntimeRegistryEntry } from '../ports/runtime-registry.js';
 import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { observeWithin } from '../application/execution-supervision.js';
+import { createExecutionDrain } from '../application/execution-drain.js';
 import { StorageError } from '../ports/errors.js';
 import type { BoundExecutionInputReader } from '../ports/execution-input-binding.js';
 import { TRUSTED_PROJECT_PERMISSIONS_READER, type ExecutionConfigurationSnapshot } from '../ports/execution-input-prepare.js';
@@ -541,7 +542,7 @@ export function assembleWorkExecution(options: {
       else resources.releaseStoppedInTransaction(input.identity, stopToken);
     });
   }
-  execution = createExecutionService({ atomic: createSqliteAtomicCommandStore(session, { nowUtcMs: now }), resources, sessions, attempts, dag,
+  execution = createExecutionService({ runStopModel: true, atomic: createSqliteAtomicCommandStore(session, { nowUtcMs: now }), resources, sessions, attempts, dag,
     inputBinding: { async bind(input) { const bound = await inputBinding.bind(input); readers.set(bound.request.invocationId, bound.reader); return bound; } },
     runtime: createRuntimeExecutionService({ configuration: options.capabilityCatalog, registry }),
     settlement: createRuntimeSettlementService({ publisher, attempts, dag, sessions,
@@ -922,7 +923,7 @@ export function assembleWorkExecution(options: {
   const finalizationExecution = options.finalizationExecution ?? finalization?.execution;
   const finalizationCompletion = options.finalizationCompletion ?? finalization?.completion;
   const scheduler = createWorkScheduler({ store, featureDag, shouldScheduleRun: run =>
-      !options.startupRecovery.blocked() || run.purpose === 'plan',
+      !quiescing && (!options.startupRecovery.blocked() || run.purpose === 'plan'),
     dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
@@ -1186,13 +1187,17 @@ export function assembleWorkExecution(options: {
         if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
         void started.context.completion!.then(async result => {
           runtimeCompletions.delete(attempt.id);
-          if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
+          // The accepted Task remains active through verification and controlled commit.
+          let shutdownSafe = result.shutdownSafe === true
+            || (result.stopConfirmed && result.persisted && result.error === null);
           readers.delete(started.context.request.invocationId);
           routes.delete(attempt.id);
           if (result.stopConfirmed && result.persisted && result.error === null
             && attempts.getAttempt(attempt.projectId, attempt.id).status === 'verifying') {
             try { await taskVerification?.execute(attempt.projectId, attempt.id); }
             catch (error) {
+              // Runtime stop cannot prove that a failed Verifier/commit writer stopped.
+              shutdownSafe = false;
               recordTaskVerificationFailure(session, attempt, error, now());
             }
           }
@@ -1201,7 +1206,8 @@ export function assembleWorkExecution(options: {
           // 完成/失败/取消共用同一结算入口：是否释放由持久事实（活动 Attempt、
           // 停止/保留的占用、Run 状态）决定，不由结果 Promise 结束本身决定。
           settleRun(attempt.projectId, attempt.runId, fence);
-          scheduler.wake(attempt.projectId, attempt.runId);
+          if (shutdownSafe) active.delete(attempt.id);
+          if (!quiescing) scheduler.wake(attempt.projectId, attempt.runId);
           try { options.notificationWake?.(); } catch { /* notifications do not change settlement */ }
         }, () => { runtimeCompletions.delete(attempt.id); settleRun(attempt.projectId, attempt.runId, fence); });
       } catch (error) {
@@ -1235,6 +1241,10 @@ export function assembleWorkExecution(options: {
     if (!options.startupRecovery.blocked()) settleClaimedRuns();
     return scheduler.scan();
   };
+  const drain = createExecutionDrain({
+    enter() { quiescing = true; return scheduler.close(); },
+    pending,
+  });
   return {
     scan,
     enterRecovery: () => options.startupRecovery.enter(),
@@ -1292,11 +1302,16 @@ export function assembleWorkExecution(options: {
         settlement: settlementNotes.get(runKey(projectId, runId)) ?? null };
     },
     activeAttemptIds() { return pending(); },
-    enterQuiesce() { quiescing = true; const integration=options.integration?.enterQuiesce?.(); return { accepted: pending().length + (integration?.accepted ?? 0) }; },
+    enterQuiesce() {
+      const entry = drain.enterQuiesce();
+      const integration = options.integration?.enterQuiesce?.();
+      return { accepted: entry.accepted + (integration?.accepted ?? 0) };
+    },
     async awaitQuiesce(budgetMs: number) {
-      const result = await observeWithin(this.close(), Math.max(1, budgetMs));
-      const integration = options.integration?.awaitQuiesce ? await options.integration.awaitQuiesce(budgetMs) : { confirmed:true,pending:[] as readonly string[] };
-      return { confirmed: result?.closed === true && integration.confirmed, pending: [...(result?.pendingAttemptIds ?? pending()), ...integration.pending] };
+      // Keep Runtime, Verifier and heartbeat alive until the accepted Task drains.
+      const [result, integration] = await Promise.all([drain.awaitQuiesce(budgetMs),
+        options.integration?.awaitQuiesce?.(budgetMs) ?? Promise.resolve({ confirmed: true, pending: [] as readonly string[] })]);
+      return { confirmed: result.confirmed && integration.confirmed, pending: [...result.pending, ...integration.pending] };
     },
     async close() {
       quiescing = true;

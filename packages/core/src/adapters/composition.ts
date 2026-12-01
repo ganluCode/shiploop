@@ -1096,7 +1096,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
 
-    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs }, { runPause: true });
+    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs }, { runPause: true, runStop: true });
     const verificationStore = createSqliteVerificationStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     // P03-2 / F-006：执行输入准备服务（视图捕获 + 事务外采集/组装/发布 +
     // 正文复验；命令服务在同一装配内接线，最终重核/事件/回执在命令短写事务内）。
@@ -1848,6 +1848,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // WorkExecution.cancel 的既有受监督命令路径；Verifier 使用同一 CommandProcess
     // AbortSignal 停止路径。证据经既有 Artifact 发布，不写供应商私有存储。
     const executionStopControl = createExecutionStopControl({
+      runStopModel: true,
       atomic: atomicStore,
       attempts: createSqliteAttemptAccess(session),
       resources: workResources,

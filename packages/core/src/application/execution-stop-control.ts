@@ -147,16 +147,16 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
         const leases = resource.leases;
         const completion = observation.completion;
         const verifier = verifierEvidence.filter(item => item.key.attemptId === observation.attempt.id);
-        const verifierConfirmed = verifier.length > 0 && verifier.every(item => item.stopConfirmed);
+        const verifierIdentityMatches = verifier.every(item => item.key.projectId === input.projectId
+          && item.key.runId === observation.attempt.runId
+          && item.key.executionVersion === identity.executionVersion);
+        const verifierConfirmed = verifier.length > 0 && verifierIdentityMatches && verifier.every(item => item.stopConfirmed);
         const verifierUnconfirmed = verifier.some(item => !item.stopConfirmed);
         const runtimeReady = completion !== null && completion.stopConfirmed === true
           && completion.persisted === true && completion.error === null
           && completion.recordingFlushed !== false && resource.error === null
           && currentObservation.error === null;
         const runtimeConfirmed = completion?.stopConfirmed === true;
-        const attemptStillActive = current === null
-          ? false
-          : ['preparing', 'executing', 'verifying'].includes(current.status);
         let attemptConfirmed: boolean;
         let state: ExecutionStopAttemptEvidence['state'];
         const attemptGaps: string[] = [];
@@ -172,6 +172,10 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
           attemptConfirmed = false;
           state = 'unconfirmed';
           attemptGaps.push('verifier_stop_failed');
+        } else if (!verifierIdentityMatches) {
+          attemptConfirmed = false;
+          state = 'unconfirmed';
+          attemptGaps.push('verifier_identity_unverified');
         } else if (verifierUnconfirmed) {
           // A verifier batch may still write; runtime stop alone cannot confirm the Attempt.
           attemptConfirmed = false;
@@ -186,16 +190,11 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
           attemptGaps.push('runtime_settlement_incomplete');
           if (completion.recordingFlushed === false) attemptGaps.push('recording_flush_incomplete');
           if (resource.error !== null) attemptGaps.push('work_resource_identity_unverified');
-        } else if (verifierConfirmed && verifier.length > 0 && resource.error === null) {
+        } else if (verifierConfirmed && completion === null && observation.error === null
+          && current?.executionStage === 'verification' && resource.error === null) {
           attemptConfirmed = true;
           state = verifier.some(item => item.state === 'stopped') ? 'stopped' : 'not_started';
           for (const item of verifier) attemptGaps.push(...item.gaps);
-        } else if (!attemptStillActive && leases.length === 0 && currentObservation.error === null
-          && resource.error === null && observation.error === null) {
-          // The Attempt ended and no lease remains: no controlled process is known to be live.
-          attemptConfirmed = true;
-          state = 'not_started';
-          attemptGaps.push('attempt_inactive_before_stop');
         } else {
           attemptConfirmed = false;
           state = 'unconfirmed';
@@ -370,7 +369,16 @@ export function createExecutionStopControl(deps: ExecutionStopControlDeps): Exec
     catch (error) { return { attempt: null, error: error instanceof Error ? error.name : 'attempt_read_failed' }; }
   }
   function safeLeases(identity: WorkResourceIdentity): ResourceObservation {
-    try { return { leases: deps.resources.read(identity).leases, error: null }; }
+    try {
+      const snapshot = deps.resources.read(identity);
+      const observed = snapshot.identity;
+      if (observed.projectId !== identity.projectId || observed.attemptId !== identity.attemptId
+        || observed.owner !== identity.owner || observed.hostInstanceId !== identity.hostInstanceId
+        || observed.executionVersion !== identity.executionVersion) {
+        return { leases: [], error: 'work_resource_identity_unverified' };
+      }
+      return { leases: snapshot.leases, error: null };
+    }
     catch (error) { return { leases: [], error: error instanceof Error ? error.name : 'work_resource_read_failed' }; }
   }
 }

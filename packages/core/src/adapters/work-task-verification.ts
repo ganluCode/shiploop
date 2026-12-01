@@ -98,10 +98,10 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const view = atomic.transact('TaskVerification.authorize', tx => {
         const run = tx.getExecutionRun(projectId, attempt.runId);
         const batch = tx.getExecutionBatch(projectId, run.batchId);
-        if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
-          || !['queued', 'running', 'paused'].includes(run.status)
+        // Pause fences new claims; the current Attempt still verifies and commits.
+        if (!['queued', 'running', 'pausing', 'paused'].includes(run.status)
           || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
-          || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+          || !['queued', 'running', 'pausing'].includes(batch.status)) fail('verification_control_blocked');
         return { run, batch };
       });
       const deadline = Math.min(view.batch.deadlineAtUtcMs, runDeadlineUtcMs(view.run, now()));
@@ -140,10 +140,10 @@ export function assembleWorkTaskVerification(options: Dependencies & {
         atomic.transact('TaskVerification.control', tx => {
           const run = tx.getExecutionRun(projectId, attempt.runId);
           const batch = tx.getExecutionBatch(projectId, run.batchId);
-          if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
-            || !['queued', 'running', 'paused'].includes(run.status)
+          // Pause fences new claims; the current Attempt still verifies and commits.
+          if (!['queued', 'running', 'pausing', 'paused'].includes(run.status)
             || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
-            || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+            || !['queued', 'running', 'pausing'].includes(batch.status)) fail('verification_control_blocked');
         });
       };
       const executor = createNodeTaskVerificationExecutor({ atomic, verification, processes: options.processes, reportTargets: 'check',
