@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "task_id": "F-012",
+  "phase_status": "not_run",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        { "file": "test/phase/p09/harness-planning.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-main-chain.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-configuration.test.ts", "all": true, "level": "integration" }
+      ]
+    }
+  ]
+}

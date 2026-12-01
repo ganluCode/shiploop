@@ -1,0 +1,481 @@
+{
+  "schema_version": 1,
+  "kind": "handoff",
+  "task_id": "F-016",
+  "feature": "P09-12",
+  "requirements_sha256": "81963e50e15dc975ecfa8329da3c51cfdcf6156a3a3788a07fb6c9547ac9bd93",
+  "baseline_head": "f781f0e02d643cdefabf069861641b5d48ca28b0",
+  "status": {
+    "task_local": "executed",
+    "feature_union": "not_run",
+    "phase_real_resources": "not_run",
+    "p09_13_matrix": "not_run",
+    "owner_approval": "pending",
+    "phase_signoff": "not_run"
+  },
+  "task_local": {
+    "check_key": "p09-f12-t016",
+    "entry": "test/modules/p09/f12/t016.test.ts",
+    "status": "executed",
+    "result": {
+      "exit_code": 0,
+      "test_count": 7,
+      "node": "22.19.0",
+      "platform": "darwin",
+      "arch": "arm64"
+    }
+  },
+  "layers": [
+    {
+      "id": "task-local",
+      "status": "executed",
+      "entry": "test/modules/p09/f12/t016.test.ts"
+    },
+    {
+      "id": "feature-gate",
+      "status": "not_run",
+      "entry": "test/index/phases/P09/features/P09-12/feature.json",
+      "tests": [
+        "test/modules/p09/f12/t001.test.ts",
+        "test/modules/p09/f12/t002.test.ts",
+        "test/modules/p09/f12/t003.test.ts",
+        "test/modules/p09/f12/t004.test.ts",
+        "test/modules/p09/f12/t005.test.ts",
+        "test/modules/p09/f12/t006.test.ts",
+        "test/modules/p09/f12/t007.test.ts",
+        "test/modules/p09/f12/t008.test.ts",
+        "test/modules/p09/f12/t009.test.ts",
+        "test/modules/p09/f12/t010.test.ts",
+        "test/modules/p09/f12/t011.test.ts",
+        "test/modules/p09/f12/t012.test.ts",
+        "test/modules/p09/f12/t013.test.ts",
+        "test/modules/p09/f12/t014.test.ts",
+        "test/modules/p09/f12/t015.test.ts",
+        "test/modules/p09/f12/t016.test.ts"
+      ],
+      "config_confirmation": [
+        "test/modules/runtime/task-model-hot-update.test.ts",
+        "test/modules/engineering/test-layout.test.ts",
+        "test/modules/engineering/test-stages.test.ts",
+        "test/modules/engineering/deterministic-test-harness.test.ts"
+      ],
+      "engineering_checks": [
+        "npm run typecheck",
+        "npm run check:boundaries",
+        "npm run build"
+      ]
+    },
+    {
+      "id": "phase-real-resources",
+      "status": "not_run",
+      "indexes": [
+        "test/index/phases/P09/features/P09-12/f012-phase-integration.json",
+        "test/index/phases/P09/features/P09-12/f013-phase-integration.json",
+        "test/index/phases/P09/features/P09-12/f014-phase-integration.json",
+        "test/index/phases/P09/features/P09-12/f015-phase-integration.json"
+      ]
+    },
+    {
+      "id": "ci-full-repo",
+      "status": "not_run",
+      "workflows": [
+        ".github/workflows/release-ci.yml",
+        ".github/workflows/node-compatibility.yml"
+      ]
+    }
+  ],
+  "selection_fallback": {
+    "missing_or_invalid_list": "fail_closed_no_passed",
+    "task_check_policy": "verification.fullFallback",
+    "stage_manifest": "scripts/test-stages.ts",
+    "behavior": "Missing or invalid Task/Feature indexes never become passed. Task verification keeps the existing trusted fullFallback policy; the stage manifest rejects malformed/unknown entries, and unregistered test files conservatively enter heavy."
+  },
+  "feature_union": {
+    "index": "test/index/phases/P09/features/P09-12/feature.json",
+    "tests": [
+      "test/modules/p09/f12/t001.test.ts",
+      "test/modules/p09/f12/t002.test.ts",
+      "test/modules/p09/f12/t003.test.ts",
+      "test/modules/p09/f12/t004.test.ts",
+      "test/modules/p09/f12/t005.test.ts",
+      "test/modules/p09/f12/t006.test.ts",
+      "test/modules/p09/f12/t007.test.ts",
+      "test/modules/p09/f12/t008.test.ts",
+      "test/modules/p09/f12/t009.test.ts",
+      "test/modules/p09/f12/t010.test.ts",
+      "test/modules/p09/f12/t011.test.ts",
+      "test/modules/p09/f12/t012.test.ts",
+      "test/modules/p09/f12/t013.test.ts",
+      "test/modules/p09/f12/t014.test.ts",
+      "test/modules/p09/f12/t015.test.ts",
+      "test/modules/p09/f12/t016.test.ts"
+    ]
+  },
+  "reuse_policy": {
+    "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+    "same_commit_and_input_required": true,
+    "mismatch_action": "rerun",
+    "prior_feature_evidence": [
+      {
+        "feature": "P09-11",
+        "scenario": "FREEZE-SESSION-A-TASK-B",
+        "status": "not_run",
+        "reused": false,
+        "reason": "prior_evidence_not_passed"
+      }
+    ]
+  },
+  "phase_scenarios": [
+    {
+      "id": "F12-PLANNING-ROUTES",
+      "feature": "F-012",
+      "trigger": "Use public commands with temporary Git/SQLite and a loopback HostClient to plan with Pi, Codex and Claude offline route doubles; inspect candidate publication and the approval barrier.",
+      "components": ["Core planning dispatch", "loopback HostClient", "temporary planning worktree", "offline scripted Harness"],
+      "normal": "Each registered route receives one actual planning request; candidate artifact/receipt are readable; feature remains draft and coding starts zero before explicit approval.",
+      "failure": "Unknown/uninstalled route is rejected before a model starts; missing evidence, wrong run or a pre-approval coding attempt fails the scenario and is not upgraded.",
+      "tests": ["test/phase/p09/harness-planning.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/planning-phase.ts", "test/helpers/planning/p05-1-f007-fixture.ts", "test/helpers/harness-integration/query-host.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F12-PLANNING-ROUTES",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F12-MAIN-CHAIN",
+      "feature": "F-012",
+      "trigger": "Run two dependent Tasks through a real Host child, real check processes, a temporary Git remote and then execute Feature closeout with push-enabled and no-change modes.",
+      "components": ["Host", "HostClient", "Core", "SQLite", "Git", "bare remote", "check process", "notification projection"],
+      "normal": "Both Tasks write real files and pass frozen checks; Core records commit or explicit no_change, optional push and Feature verification/delivery receipts; notification delivery is observable.",
+      "failure": "A failed check, mismatched HEAD/tree or missing delivery receipt keeps the scenario failed and does not release the worktree as success.",
+      "tests": ["test/phase/p09/harness-main-chain.test.ts"],
+      "fixtures": ["test/helpers/p09-2/run-phase-scenarios.ts", "test/helpers/p03-8/delivery-vertical.ts", "test/helpers/p07-4/notification-vertical-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256", "notification-delivery"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F12-MAIN-CHAIN",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F12-CONFIG-FREEZE",
+      "feature": "F-012",
+      "trigger": "Pause Session A at a real configuration barrier, update effective settings, verify A keeps its frozen input/model, then release and verify Task B uses the new strategy.",
+      "components": ["Core", "SQLite", "temporary Git/worktree", "offline scripted Harness", "HostClient commands"],
+      "normal": "Task A's input snapshot/digest and actual model stay frozen; Task B receives the new model; one Attempt per Task and the original Batch snapshot is preserved.",
+      "failure": "A changed A snapshot, duplicate start, missing single-start evidence or changed Batch snapshot fails the scenario and retains not_run evidence.",
+      "tests": ["test/phase/p09/harness-configuration.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/configuration-phase.ts", "test/helpers/p03-6/input-binding-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F12-CONFIG-FREEZE",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F13-SERIAL",
+      "feature": "F-013",
+      "trigger": "Dispatch mixed A/B/C Features with default Feature concurrency one and the fixed Batch scope.",
+      "components": ["Core scheduler", "SQLite slots/leases", "temporary Git worktrees", "mixed Pi/Codex/Claude offline routes"],
+      "normal": "A and B execute one at a time, C remains blocked until its prerequisites are delivered; no Task-level concurrency is added.",
+      "failure": "A duplicated dispatch, an occupied slot or an unapproved capacity does not create an extra Attempt or Runtime start.",
+      "tests": ["test/phase/p09/harness-concurrency-integration.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/concurrency-plan.ts", "test/helpers/p04-9/slot-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F13-SERIAL",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F13-OVERLAP",
+      "feature": "F-013",
+      "trigger": "Release an explicit capacity-two approval with A and B ready barriers so their real executions overlap before C is released.",
+      "components": ["Core scheduler", "SQLite slots/leases", "two worktrees", "barrier script process", "deterministic integration"],
+      "normal": "A and B actually overlap at the barrier, produce independent commits, and C's worktree baseline contains both delivered SHAs and files.",
+      "failure": "A fixed sleep or a claimed-but-not-overlapping schedule fails; combined verification or missing ancestor evidence keeps C unstarted.",
+      "tests": ["test/phase/p09/harness-concurrency-integration.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/concurrency-plan.ts", "test/helpers/p05-7-integration-vertical.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "notification-delivery"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F13-OVERLAP",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F13-CONTENTION",
+      "feature": "F-013",
+      "trigger": "Duplicate wake/dispatch and a shared Git resource declaration make competitors wait while an unrelated Feature remains runnable.",
+      "components": ["Core scheduler", "SQLite dispatch intent/slot", "shared Git lock metadata", "worktree resources"],
+      "normal": "Only one owner/Attempt is created for the duplicate, the shared waiter queues, and a non-competing Feature is not serialized by the shared lock.",
+      "failure": "A second owner, unresolved lease handoff or a globally serialized independent Feature fails the scenario; the queue snapshot must explain the wait.",
+      "tests": ["test/phase/p09/harness-concurrency-integration.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/concurrency-plan.ts", "test/helpers/p04-9/slot-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "process-identity", "git-refs"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F13-CONTENTION",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F13-CONFLICT",
+      "feature": "F-013",
+      "trigger": "Create a real Git content conflict, combined check failure or input SHA drift after A/B delivery and before C starts.",
+      "components": ["deterministic integration worktree", "Git operation journal", "SQLite verification evidence", "Core scheduler"],
+      "normal": "The conflict site and Git operation remain inspectable, C never starts, and already-delivered predecessors are not rolled back.",
+      "failure": "Any automatic side selection, force push, model repair without a separate GitAgent authorization or fabricated combined pass fails; repair starts must be zero when unauthorized.",
+      "tests": ["test/phase/p09/harness-concurrency-integration.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/concurrency-plan.ts", "test/helpers/p05-7-integration-vertical.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F13-CONFLICT",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F14-FAILURE-ROUTING",
+      "feature": "F-014",
+      "trigger": "Inject hard quota, provable transient connection/server errors, authentication/configuration rejection and unknown failure into a real Host/SQLite project with scripted Runtime routes.",
+      "components": ["Core failure classification", "fallback decision", "SQLite Attempt/budget facts", "scripted Runtime", "stop evidence"],
+      "normal": "Only approved candidates are selected, the previous writer is confirmed stopped before a new Attempt, and persistent budget/history records every decision.",
+      "failure": "An unknown or unapproved fallback loops the primary route, starts a parallel writer or clears a human block; malformed/expired/cross-project planning candidates cannot become approved plans.",
+      "tests": ["test/phase/p09/harness-failure-routing.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/failure-plan.ts", "test/helpers/harness-integration/failure-phase.ts", "test/modules/runtime/p04-3-failure-routing-integration.test.ts"],
+      "evidence": ["sqlite-snapshot", "process-identity", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F14-FAILURE-ROUTING",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F14-VERIFICATION-GATES",
+      "feature": "F-014",
+      "trigger": "Return Runtime completed while a real check fails, produces an empty test report or an invalid protocol; then let an approved Feature repair re-run the actual check.",
+      "components": ["Core Task verification", "Node check process", "Feature closeout coordinator", "Feature repair Runtime", "SQLite verification store"],
+      "normal": "Task remains unpassed on any failed/empty/invalid report; a bounded approved repair writes code, stops, and only a fresh passing check delivers the Feature.",
+      "failure": "Runtime completed text, exit code zero, a consumed repair budget, missing recording or a new human block cannot produce passed/delivery; already-passed Tasks are not replayed.",
+      "tests": ["test/phase/p09/harness-verification-gates.test.ts", "test/phase/p09/harness-git-notification.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/failure-plan.ts", "test/modules/execution/feature-closeout-default.test.ts", "test/modules/verification/p03-7-f005-node-task-verification.test.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F14-VERIFICATION-GATES",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F14-GIT-NOTIFICATION",
+      "feature": "F-014",
+      "trigger": "Lose a real commit or local bare-remote receipt, reject push, inject exporter/notification channel failure and reopen the outbox, then rebuild the consumer from Git/SQLite truth.",
+      "components": ["Core controlled Git", "bare remote", "Git operation journal", "notification outbox/worker", "Artifact/Recorder"],
+      "normal": "Only the original operation is reconciled with matching Git facts; push retry is publication-only; business settlement survives optional observation failure; one logical delivery is not duplicated.",
+      "failure": "A repeated commit/model call, force push, rollback of local work, leaked body/secret or a duplicate delivery fails; a required Recorder fault blocks successors.",
+      "tests": ["test/phase/p09/harness-git-notification.test.ts"],
+      "fixtures": ["test/helpers/harness-integration/failure-plan.ts", "test/helpers/p03-9/finalization-retry-fixture.ts", "test/helpers/p07-4/notification-vertical-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256", "notification-delivery"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F14-GIT-NOTIFICATION",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F15-CONTROL",
+      "feature": "F-015",
+      "trigger": "Drive a supervised no-model script process to a Task or verifier barrier, request pause/graceful Host stop, and allow the current check/commit to settle.",
+      "components": ["Host", "HostClient", "supervised script process", "SQLite lease/Attempt", "Git worktree"],
+      "normal": "No successor is claimed; the permitted current check/commit settles; duplicate control commands do not add stop/execution operations; resume does not replay passed Tasks.",
+      "failure": "A new claim after pause, a dropped current settlement, duplicate stop operation or a rerun of passed work fails and retains the barrier/resource snapshot.",
+      "tests": ["test/phase/p09/harness-stop-control.test.ts"],
+      "fixtures": ["test/helpers/harness-stop/scenarios.ts", "test/helpers/runtime-recovery/driver.ts", "test/helpers/p05-10/acceptance-fixture.ts"],
+      "evidence": ["process-identity", "sqlite-snapshot", "git-refs", "notification-delivery"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F15-CONTROL",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F15-CANCEL-CONFIRMED",
+      "feature": "F-015",
+      "trigger": "Cancel or time out while a real tool child is active, then observe the exact process identity and confirmed termination.",
+      "components": ["supervised process tree", "Core stop control", "SQLite lease", "worktree files"],
+      "normal": "The actual process group is observed stopped, the lease is released only after settlement, and worktree files/stop proof are retained.",
+      "failure": "Parent PID disappearance alone, cancel accepted or an expired lease is not stop; a missing child identity keeps the resource quarantined.",
+      "tests": ["test/phase/p09/harness-stop-cancellation.test.ts"],
+      "fixtures": ["test/helpers/harness-stop/scenarios.ts", "test/helpers/runtime-recovery/driver.ts"],
+      "evidence": ["process-identity", "sqlite-snapshot", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F15-CANCEL-CONFIRMED",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F15-CANCEL-UNKNOWN",
+      "feature": "F-015",
+      "trigger": "Cancel or time out with an intentionally unavailable stop probe while the tool child remains active.",
+      "components": ["supervised process tree", "Core stop control", "SQLite quarantine", "worktree retention"],
+      "normal": "The writer and lease remain quarantined, successors stay blocked, and the retained worktree/unknown-stop proof is recorded.",
+      "failure": "Any release, replacement Attempt or false stopped report fails; cleanup success must never rewrite the business stop proof.",
+      "tests": ["test/phase/p09/harness-stop-cancellation.test.ts"],
+      "fixtures": ["test/helpers/harness-stop/scenarios.ts", "test/helpers/runtime-recovery/driver.ts"],
+      "evidence": ["process-identity", "sqlite-snapshot", "artifact-sha256"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F15-CANCEL-UNKNOWN",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F15-RESTART",
+      "feature": "F-015",
+      "trigger": "Interrupt Host control or a Runner after durable writes, preserve real Git/SQLite/recording files, then rebuild Host and explicitly resume.",
+      "components": ["Host rebuild", "Core startup recovery", "SQLite", "Git worktree", "recording/native source"],
+      "normal": "Recovery completes before dispatch; explicit resume creates a new Attempt; auto/new/required capability selection is observed; history and cumulative budget remain.",
+      "failure": "Dispatch before recovery, implicit rerun, lost history/budget, required native continuation without capability or an unresolved old writer fails and keeps isolation.",
+      "tests": ["test/phase/p09/harness-stop-restart.test.ts"],
+      "fixtures": ["test/helpers/harness-stop/scenarios.ts", "test/helpers/runtime-recovery/driver.ts", "test/helpers/p05-10/acceptance-fixture.ts"],
+      "evidence": ["sqlite-snapshot", "git-refs", "process-identity", "artifact-sha256", "notification-delivery"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F15-RESTART",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    },
+    {
+      "id": "F15-FENCING",
+      "feature": "F-015",
+      "trigger": "Hold an old owner's late result behind a barrier, claim a new generation, then release the late result.",
+      "components": ["Core settlement fence", "SQLite Attempt/generation", "worktree lease", "shared resource waiter"],
+      "normal": "The stale result is rejected into the original diagnostic only; the new lease, successor and single resumed execution remain unchanged.",
+      "failure": "A late result that advances the new Task, releases the new lease, overlaps a shared waiter or creates a second resumed execution fails.",
+      "tests": ["test/phase/p09/harness-stop-fencing.test.ts"],
+      "fixtures": ["test/helpers/harness-stop/scenarios.ts", "test/helpers/runtime-recovery/driver.ts"],
+      "evidence": ["sqlite-snapshot", "process-identity", "git-refs"],
+      "status": "not_run",
+      "reuse": {
+        "logical_id": "P09-12:F15-FENCING",
+        "identity_fields": ["sha", "node", "adapter", "inputDigest", "configDigest", "scenario", "runId"],
+        "same_commit_and_input_required": true,
+        "mismatch_action": "rerun",
+        "prior_evidence": null
+      }
+    }
+  ],
+  "p09_13": {
+    "platform": { "os": "macOS", "version": "26.6.2", "arch": "arm64" },
+    "node_versions": ["22.19.0", "24.14.1", "26.7.0"],
+    "adapter_versions": { "pi": "0.1.0", "codex": "1.0.0", "claude-cli": "0.1.0" },
+    "rows": [
+      { "node": "22.19.0", "runtime": "pi", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "22.19.0", "runtime": "codex", "provider": null, "model": null, "adapter": "1.0.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "22.19.0", "runtime": "claude-cli", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "24.14.1", "runtime": "pi", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "24.14.1", "runtime": "codex", "provider": null, "model": null, "adapter": "1.0.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "24.14.1", "runtime": "claude-cli", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "26.7.0", "runtime": "pi", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "26.7.0", "runtime": "codex", "provider": null, "model": null, "adapter": "1.0.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" },
+      { "node": "26.7.0", "runtime": "claude-cli", "provider": null, "model": null, "adapter": "0.1.0", "sha": "f781f0e02d643cdefabf069861641b5d48ca28b0", "input_digest": null, "scenario": "harness-execution-chain", "status": "not_run" }
+    ],
+    "live_authorization": [
+      {
+        "id": "real-cli",
+        "authorization": "pending",
+        "budget": { "status": "pending_owner_approval", "proposed": { "max_runs": 3, "max_runtime_starts": 3 } },
+        "status": "not_run",
+        "fake_results_counted": false
+      },
+      {
+        "id": "real-model",
+        "authorization": "pending",
+        "budget": { "status": "pending_owner_approval", "proposed": { "max_runs": 1, "max_runtime_starts": 3, "max_token_total": 100000 } },
+        "status": "not_run",
+        "fake_results_counted": false
+      },
+      {
+        "id": "real-feishu",
+        "authorization": "pending",
+        "budget": { "status": "pending_owner_approval", "proposed": { "max_deliveries": 3 } },
+        "status": "not_run",
+        "fake_results_counted": false
+      }
+    ],
+    "notes": [
+      "All rows are not_run; no real CLI, provider model or Feishu call is executed by P09-12.",
+      "Fake or scripted Harness results prove assembly/contract only and are never counted as passed supplier evidence.",
+      "The final tested commit SHA, input digest and adapter identity are frozen by the authorized P09-13 run, not fabricated here."
+    ]
+  },
+  "evidence": [
+    { "path": "docs/engineering/run-flow/harness-runtimes.md", "sha256": "041322b31d2eb09edf211d80ca5c620aa9d38765152b7b8cf51b8b53e848ca3f" },
+    { "path": "docs/phases/p09/p09-12-t016-acceptance-handoff.md", "sha256": "a1fa75a9fa2d90f0a91bd51845a10c26e4e6c99cec76c95a20f9c23228c9b88c" },
+    { "path": "test/index/phases/P09/features/P09-12/feature.json", "sha256": "c2392b1bd36e47a0be509a6df3daa499be445dc52a2bd166777784643c4847df" },
+    { "path": "test/index/phases/P09/features/P09-12/f012-phase-integration.json", "sha256": "dd37e349fee5a4ee209091a11d7603dd4672192bd274854f9f73cafa5dd8c685" },
+    { "path": "test/index/phases/P09/features/P09-12/f013-phase-integration.json", "sha256": "6877620007c5bee9c5646ac013187122639839e3921a66192c662441ef457ede" },
+    { "path": "test/index/phases/P09/features/P09-12/f014-phase-integration.json", "sha256": "1d1628a4c989c85035f4d0bd357a8ab1e3e5238f25f7826642a41a1fa1757563" },
+    { "path": "test/index/phases/P09/features/P09-12/f015-phase-integration.json", "sha256": "c55a61585e75a47e8ea1b5d8a54079b3fde474ec9f6f17f8d40d782acb6e67eb" }
+  ],
+  "candidate": {
+    "status": "candidate_for_core_verification",
+    "phase_signed": false,
+    "main_merged": false,
+    "production_sqlite_modified": false,
+    "official_metadata_modified": false,
+    "retained_blocks": [
+      "phase-integration-evidence-missing",
+      "p09-13-matrix-not-run",
+      "owner-approval-pending",
+      "existing-human-blocks-retained"
+    ]
+  }
+}

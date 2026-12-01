@@ -119,6 +119,10 @@
 | Batch/Phase | packages/core/src/application/batch-finalization-runtime.ts、batch-leaf-finalization.ts、phase-delivery-approval.ts；adapters/batch-delivery.ts、batch-reverification.ts | batch-ready、integration-check、phase-approval |
 | 停止/恢复 | packages/core/src/application/execution-resume.ts、execution-stop-control.ts、finalization-retry.ts；相关 ports 原因枚举 | stopped、resume、startup-stop、retry-final、cleanup |
 
+## 11. 三种 Runtime 的共用链路
+
+Pi、Codex、Claude 共用 Core 的 Run/Attempt/Session、预算、租约、DAG、验证、Git 与恢复事实，Host 只负责可信装配和原生进程。Planner、Task、Feature 修复、并发集成、停止/恢复与通知的实际入口，以及 Runtime completed、Task passed、Feature delivery、人工批准的区别，见 [三 Runtime 执行链路与完成语义](harness-runtimes.md)。该页是源码行为说明，不表示任何真实 CLI、模型、飞书或 Phase 已执行。
+
 更新规则：修复哪个业务阶段，就更新对应表行的变量、分支和恢复动作；新增精确拒绝码同步图字典和校验覆盖。对旧图的 STALE 必须审阅实际语义后才能记录新快照，不能仅刷新 hash 让检查变绿。
 
 截至本次补清单，原交互图仍有源码漂移和 resume 原因遗漏，尚未整体重新审阅；本次不把它标记为已同步。查真实执行时先看正式状态，再用本清单定位阶段、用 Debug gate/原因定位实现。
