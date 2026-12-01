@@ -991,7 +991,7 @@ export function assembleWorkExecution(options: {
       const config = validateTaskExecutionConfig(boundaryStrategy.executionConfig, 'WorkRuntime.prepare');
       if (options.taskVerificationFactory) {
         const settings = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project });
-        selectFrozenTaskChecks(settings.policies.verification?.value, taskId);
+        selectFrozenTaskChecks(settings.policies.verification?.value, taskId, task.featureId);
       }
       // Check adapter availability before any claim, workspace process or debit.
       if (!registry.resolve(config.runtime)) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Runtime adapter is not installed', { details: { reason: 'runtime_not_found' } });

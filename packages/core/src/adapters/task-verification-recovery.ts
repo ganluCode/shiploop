@@ -65,7 +65,7 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
     const result = validateRuntimeExecutionResult(runtime.execution.result);
     const stopped = validateRuntimeStopEvidence(runtime.stop.evidence);
     if (result.terminal !== 'completed' || result.exitCode !== 0 || !stopped.confirmed) fail('verification_runtime_not_stopped');
-    const checks = selectFrozenTaskChecks(snapshot.checkPolicy.copy, attempt.taskId);
+    const checks = selectFrozenTaskChecks(snapshot.checkPolicy.copy, attempt.taskId, attempt.featureId);
     const workspace = db.prepare('SELECT * FROM managed_workspaces WHERE project_id=? AND feature_id=?')
       .get(projectId, attempt.featureId) as Record<string, string | number> | undefined;
     if (!workspace) fail('verification_workspace_missing');
