@@ -262,3 +262,14 @@ function expectReason(value: unknown, reason: core.WorkAccessReason): void {
   expect(() => core.validateWorkAccessConfiguration(value, binding))
     .toThrowError(expect.objectContaining({ reason }));
 }
+
+// Native planner routes use the same restricted invocation grant; runtime selection is not authority.
+it.each(['pi','codex_cli','claude_code'])('accepts the trusted %s binding and rejects cross-runtime/project/Attempt use',runtime=>{
+  const value={...config(),runtime};const trusted={...binding,strategy:{...binding.strategy,runtime}};
+  expect(core.validateWorkAccessConfiguration(value,trusted).runtime).toBe(runtime);
+  expect(()=>core.validateWorkAccessConfiguration({...value,runtime:'unknown'},trusted)).toThrow();
+  expect(()=>core.validateWorkAccessConfiguration(value,{...trusted,strategy:{...trusted.strategy,runtime:'other'}})).toThrow();
+  for(const change of [{projectId:'other'}, {identity:{...identity,attemptId:'other'}}, {invocationId:'other'}, {executionVersion:2}, {nowUtcMs:3001}]){
+    expect(()=>core.validateWorkAccessConfiguration(value,{...trusted,...change})).toThrow();
+  }
+});

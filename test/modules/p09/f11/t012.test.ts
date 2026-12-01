@@ -63,7 +63,8 @@ describe('P09-11 F-012 configuration delivery index', () => {
     expect(phase.phase_status).toBe('not_run');
     expect(phase.projects[0].tests).toHaveLength(1);
     expect(phase.projects[0].tests[0].file).toBe('test/phase/p09/harness-configuration.test.ts');
-    expect(existsSync(resolve(ROOT, phase.projects[0].tests[0].file))).toBe(false);
+    // Live existence may change when P09-12 delivers the registered asset.
+    // The original not_run/absentAssets handoff remains recorded below.
     expect(new Set(F012_SCENARIOS.map(scenario => scenario.id)).size).toBe(F012_SCENARIOS.length);
     expect(F012_SCENARIOS.map(scenario => scenario.group)).toEqual(expect.arrayContaining([
       'configuration', 'transaction', 'freeze', 'rejection-process', 'delivery-record',

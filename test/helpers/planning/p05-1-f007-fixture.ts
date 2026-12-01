@@ -147,6 +147,9 @@ export async function openF007Fixture(options: {
   readonly attemptBudget?: number;
   readonly managedPrd?: string;
   readonly skipSeedWorkspace?: boolean;
+  /** Trusted offline Phase route; descriptors remain explicit test substitutes. */
+  readonly plannerRoute?: { runtime: string; provider: string; model: string };
+  readonly capabilityCatalog?: import('../../../packages/core/src/ports/runtime-capabilities.ts').RuntimeCapabilityCatalog;
   readonly deferInitialDispatch?: boolean;
   readonly repositoryInspector?: import('../../../packages/core/src/ports/repository-inspector.ts').RepositoryInspector;
 }): Promise<F007Fixture> {
@@ -165,7 +168,7 @@ export async function openF007Fixture(options: {
       ...(options.startFailure === undefined ? {} : { startFailure: options.startFailure as never }),
     };
     const openCore = () => box.openApplication({
-      capabilityCatalog: options.workRuntimeFactory === undefined ? fakeCatalog() : piCatalog(),
+      capabilityCatalog: options.capabilityCatalog ?? (options.workRuntimeFactory === undefined ? fakeCatalog() : piCatalog()),
       workRuntimeFactory: options.workRuntimeFactory ?? createFakeWorkRuntimeFactory(fake),
       ...(options.repositoryInspector ? { repositoryInspector: options.repositoryInspector } : {}),
     });
@@ -189,10 +192,10 @@ export async function openF007Fixture(options: {
       }, { scope: { kind: 'registration' } }) as CommandReceipt & { result: { project: { id: string } } };
       const projectId = registered.result.project.id;
       const scope = { kind: 'project' as const, projectId };
-      const plannerStrategy = options.workRuntimeFactory === undefined
+      const plannerStrategy = options.plannerRoute ?? (options.workRuntimeFactory === undefined
         ? { runtime: 'fake', provider: 'test-provider', model: 'fake-model' }
         : { runtime: 'pi', provider: 'provider', model: 'model',
-          ...(options.plannerCredentialRef === undefined ? {} : { credentialRef: options.plannerCredentialRef }) };
+          ...(options.plannerCredentialRef === undefined ? {} : { credentialRef: options.plannerCredentialRef }) });
       await submitCommand('settings.global.create', {
         schemaVersion: 2, strategies: {
           defaultStrategy: plannerStrategy,
@@ -277,7 +280,7 @@ export async function openF007Fixture(options: {
           principal: owner, projectId, hostInstanceId: attemptRow.host_instance_id,
           identity: { purpose: 'work' as const, runId: accepted.runId, taskId: accepted.planningTaskId, attemptId: attemptRow.id },
           invocationId: attemptRow.invocation_id, executionVersion: attemptRow.execution_version,
-          nowUtcMs: F007_NOW_BASE, strategy: { runtime: 'pi', provider: 'provider', model: 'model' },
+          nowUtcMs: F007_NOW_BASE, strategy: options.plannerRoute ?? { runtime: 'pi', provider: 'provider', model: 'model' },
         };
         const channel = core.createWorkToolChannel({
           currentBinding: () => current as never,
@@ -293,7 +296,7 @@ export async function openF007Fixture(options: {
             issuedAtUtcMs: F007_NOW_BASE - 100, expiresAtUtcMs: F007_NOW_BASE + 3_600_000,
             operations: ['task.read', PLANNING_CANDIDATE_SUBMIT_OPERATION],
           },
-          runtime: 'pi', provider: 'provider', model: 'model',
+          ...(options.plannerRoute ?? { runtime: 'pi', provider: 'provider', model: 'model' }),
           authentication: { kind: 'local_login', sourceRef: randomUUID(), pluginId: null, environmentRefs: [] },
           resources: [],
         } as never, current as never);

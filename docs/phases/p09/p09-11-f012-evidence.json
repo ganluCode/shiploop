@@ -39,7 +39,7 @@
     {"path":"test/modules/p09/f11/t009.test.ts","role":"装配接线 Task 测试","sha256":"ea205d8e02e52f4349052fe70c366890cd3b122a89f16f9a1af60e1b6b50f170"},
     {"path":"test/modules/p09/f11/t010.test.ts","role":"CLI 配置入口 Task 测试","sha256":"46ff59c72b7175ff09b78f9c5e35d5f884dbed8629b5ba69400c2412e35c23fd"},
     {"path":"test/modules/p09/f11/t011.test.ts","role":"跨层装配与失败边界 Task 测试","sha256":"da109c44ee99fa5b137f6b142ffa017d7af31824ce0a5dc76f95b1322d6c648c"},
-    {"path":"test/modules/p09/f11/t012.test.ts","role":"F-012 索引、证据和 not_run 守护","sha256":"cc57e2366273ebc002996b5a31fe35d4f9c85854340ee07f1836e32944206843"}
+    {"path":"test/modules/p09/f11/t012.test.ts","role":"F-012 索引、证据和 not_run 守护","sha256":"9a7718c99df6c68d9764c525765d89b262923252a9b9bceeacb220ca88f37608"}
   ],
   "absentAssets": [{"path":"test/phase/p09/harness-configuration.test.ts","registeredBy":"F-012","reason":"Phase 真实配置跨层入口已登记，当前 Task 不创建或运行；不得以局部单元绿灯替代"}],
   "featureGateAttempt": {"status":"not_run","note":"本 Task 未执行 Feature 门禁"},
