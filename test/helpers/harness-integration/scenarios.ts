@@ -1,7 +1,9 @@
 /** Pure scenario assembly. Importing this module starts no resource or model. */
 import { createHash } from 'node:crypto';
 import { DAG_PHASE_SCENARIOS } from './dag-concurrency.ts';
+import { HARNESS_RECOVERY_SCENARIOS } from './recovery-plan.ts';
 export const INTEGRATION_SCENARIOS = Object.freeze([
+  ...HARNESS_RECOVERY_SCENARIOS,
   ...DAG_PHASE_SCENARIOS,
   ...(['pi', 'codex_cli', 'claude_code'] as const).map(runtime => ({
     id: `planner-${runtime}`, group: 'planning', runtime, status: 'not_run' as const,
