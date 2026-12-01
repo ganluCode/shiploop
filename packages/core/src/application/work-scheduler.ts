@@ -172,6 +172,11 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
         return result;
       }
     }
+    // Integration may wait outside the claim transaction. Quiesce during that
+    // wait must not prepare another frozen input or enter a new consumer.
+    if (closed) {
+      return { projectId, runId, reason: 'run_control_blocked', capabilityGaps: [], claimed: false, handoff: null };
+    }
     const run = options.store.readRun(projectId, runId);
     if (run.purpose === GIT_AGENT_REPAIR_RUN_PURPOSE) {
       let result: SchedulerRunResult = { projectId, runId, reason: 'scheduler_capability_missing',
@@ -474,7 +479,7 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
       }
       let next = 0;
       const worker = async (): Promise<void> => {
-        while (true) {
+        while (!closed) {
           const item = group[next++];
           if (item === undefined) return;
           try {
