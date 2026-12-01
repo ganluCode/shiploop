@@ -58,7 +58,7 @@ describe('P09-10 F-009 Claude trusted assembly offline smoke', () => {
   it('exports the opt-in Claude factory and keeps Core free of vendor route imports', () => {
     expect(hostRuntime.createClaudeHarnessWorkRuntimeFactory).toBeTypeOf('function');
     expect(hostRuntime.createClaudeHarnessConnection).toBeTypeOf('function');
-    expect(CLAUDE_CLI_PROFILE.profileId).toBe('claude-code-stream-json-2.1.119');
+    expect(CLAUDE_CLI_PROFILE.profileId).toBe('claude-code-stream-json-2.1.333');
     const core = readFileSync(new URL('../../../../packages/core/src/index.ts', import.meta.url), 'utf8');
     expect(core).not.toMatch(/claude|pi-adapter|@earendil-works/);
     const piAssembly = readFileSync(new URL('../../../../packages/host/src/runtime/production-pi.ts', import.meta.url), 'utf8');

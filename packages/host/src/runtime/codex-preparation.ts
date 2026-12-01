@@ -6,7 +6,7 @@ import type { HarnessPreparationOptions, HarnessPreparedExecution, HarnessPrivat
 import { prepareCodexRecovery } from './codex-recovery.js';
 import type { CodexPreparedRecovery, CodexRecoveryOptions } from './codex-recovery.js';
 import { createCodexPreflight } from './codex-capabilities.js';
-import type { CodexProbe } from './codex-capabilities.js';
+import type { CodexProbe, CodexCliVersion } from './codex-capabilities.js';
 import { createNativeSecurityProjection } from './native-security.js';
 import type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityConfiguration } from './native-security.js';
 
@@ -19,7 +19,7 @@ export interface CodexNativeBinding {
   readonly recovery: RuntimeExecutionRequest['recovery'];
   readonly executable: string;
   readonly executableIdentity: string;
-  readonly version: '0.155.1';
+  readonly version: CodexCliVersion;
   readonly argv: readonly string[];
   readonly strategy: RuntimeExecutionRequest['strategy'];
   readonly security: NativeSecurityConfiguration;
@@ -69,6 +69,7 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
     || !executableIdentity || executableIdentity.length > 256 || typeof options.verifyNative !== 'function'
     || !options.workspace || !options.environmentPolicy || !options.native) reject('codex_preparation_invalid');
   const preflight = createCodexPreflight(options.probe);
+  const version = options.probe.version;
   const capabilities = freeze(structuredClone(options.probe.capabilities));
   const native = { capabilities: freeze(structuredClone(options.native.capabilities)),
     allowedCommands: freeze(structuredClone(options.native.allowedCommands)), controller: options.native.controller };
@@ -88,8 +89,8 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
     // resume has a distinct parameter surface. Effective cwd/sandbox/config and archive
     // selection must be checked by verifyNative; exec flags are not resume evidence.
     const argv = Object.freeze(recovery.nativeId
-      ? [executable, 'exec', 'resume', '--json', '--ignore-user-config', '--model', r.strategy.model, recovery.nativeId, '-']
-      : [executable, 'exec', '--json', '--ignore-user-config', '--sandbox',
+      ? [executable, 'exec', 'resume', '--json', '--ignore-user-config', ...(version === '0.172.0' ? ['--ignore-rules'] : []), '--model', r.strategy.model, recovery.nativeId, '-']
+      : [executable, 'exec', '--json', '--ignore-user-config', ...(version === '0.172.0' ? ['--ignore-rules'] : []), '--sandbox',
         r.permissions.isolation === 'read_only' ? 'read-only' : 'workspace-write', '--model', r.strategy.model, '-C', context.cwd, '-']);
     const environment = Object.freeze({ ...context.environment });
     const stdin = new TextEncoder().encode(context.prompt);
@@ -105,7 +106,7 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
     const projection = createNativeSecurityProjection({ kind: 'codex', request: r, cwd: context.cwd, ...native });
     const resumed = recoveries.get(prepared)!.nativeId !== null;
     const binding: CodexNativeBinding = freeze({ operation: resumed ? 'resume' : 'exec', cwd: context.cwd,
-      recovery: structuredClone(r.recovery), executable, executableIdentity, version: '0.155.1', argv: value.argv,
+      recovery: structuredClone(r.recovery), executable, executableIdentity, version: version as CodexCliVersion, argv: value.argv,
       security: projection.configuration, strategy: structuredClone(r.strategy), authentication: structuredClone(r.workAccess!.authentication),
       resources: structuredClone(r.workAccess!.resources), environmentNames: Object.keys(value.environment).sort() });
     try {
@@ -122,8 +123,8 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
   return {
     async prepare(value: RuntimeExecutionRequest): Promise<HarnessPreparedExecution> {
       const request = validateRuntimeExecutionRequest(value);
-      const recovery = await prepareCodexRecovery(request, recoveryOptions);
       preflight.prepare(request);
+      const recovery = await prepareCodexRecovery(request, recoveryOptions, version);
       const prepared = await preparation.prepare(request);
       recoveries.set(prepared, recovery);
       try { await check(prepared, prepared.request); owned.add(prepared); return prepared; }

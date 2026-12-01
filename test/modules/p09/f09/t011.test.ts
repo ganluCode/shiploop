@@ -72,11 +72,11 @@ describe('P09-F011 Codex Adapter capability boundary and layered handoff', () =>
     expect(runtime.createPiWorkRuntimeFactory).toBeTypeOf('function');
     expect(Object.prototype.hasOwnProperty.call(runtime, 'CODEX_RUNTIME_DESCRIPTOR')).toBe(false);
 
-    expect(runtime.CODEX_PROTOCOL_CAPABILITIES.version).toBe('0.155.1');
+    expect(runtime.CODEX_PROTOCOL_CAPABILITIES.version).toBe('0.172.0');
     expect(runtime.CODEX_PROTOCOL_CAPABILITIES.events).toBe('unverified');
     expect(runtime.CODEX_UNVERIFIED_CAPABILITIES.recovery?.checkpoint).toBe('unsupported');
     expect(runtime.CODEX_RECOVERY_CAPABILITIES).toMatchObject({
-      runtimeId: 'codex', adapterVersion: '1.0.0', sdkVersion: '0.155.1',
+      runtimeId: 'codex', adapterVersion: '1.0.0', sdkVersion: '0.172.0',
       capabilities: {
         conversationResume: { status: 'unverified' },
         nativeHistory: { status: 'unverified' },

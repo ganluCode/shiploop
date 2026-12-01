@@ -1,6 +1,6 @@
 # Codex 非交互协议调查（F-001）
 
-本机只读帮助检查：`codex --version` 为 `codex-cli 0.155.1`；另检查 `codex exec --help` 和 `codex exec resume --help`。这不是模型调用，也不是生产能力实测。预检只允许精确版本 `0.155.1`；缺失版本、其他补丁版本及未来版本均拒绝，直至独立核对后明确扩展策略。
+本机只读帮助检查：`codex --version` 为 `codex-cli 0.155.1`；另检查 `codex exec --help` 和 `codex exec resume --help`。这不是模型调用，也不是生产能力实测。这是历史检查记录。2026-12-01 已独立核对官方稳定版 `0.172.0`（发布标签 `rust-v0.172.0`）的摘要、`--version`、`exec --help` 与 `exec resume --help`；当前默认协议版本为 `0.172.0`，同时保留 `0.155.1` 旧安装兼容。未评估的版本仍拒绝；版本通过不替代认证、权限、原生 Hook 与停止能力证据。
 
 ## 已核对的帮助参数
 
@@ -34,3 +34,9 @@ exec 与 resume 向原生验证器分别提供 `operation`、固定 cwd、argv�
 本 Task 的脚本协议用 `event_id` 验证续接新增边界：来源解析器给出历史事件 ID、水位及本次 usage 口径；历史事件不投影、不结算，新增 ID 重复只记录一次，同 ID 不同内容拒绝。没有稳定 ID 的续接输出拒绝，不能把历史成功当当前终态。只有验证为 current_turn 的 usage 才按新增量报告，否则 tokens 为 null、completeness/coverage 为 unknown。公开恢复记录不含档案正文或认证材料，Core 记录水位仍由既有 Recorder 核对。
 
 `CODEX_RECOVERY_CAPABILITIES` 明确 conversationResume/nativeHistory/nativeFork 为 unverified，executionRecovery（checkpoint）及模型切换为 unsupported。本 Task 的 codex-rollout/0.155.1 档案描述及 event_id 是注入解析器与脚本事件的离线契约，尚不是实测 CLI 格式或事件能力。生产续接需要 P09-13 证明格式解析、稳定事件身份、有效 cwd/sandbox/配置/认证和单写入者，缺少这些证据不能启用。局部测试入口为 `test/modules/p09/f09/t007.test.ts`；真实 CLI/模型、Phase Git/SQLite/Host/进程组合与 Node 22/24/26 矩阵仍为 not_run，由原 F-009/F-010 Phase 范围及 P09-13 分别核验。
+
+## 2026-12-01 兼容更新
+
+Codex `0.172.0` 官方 macOS arm64 归档 SHA-256：`bd121f8abd6b28b3fc476da04a348e25a83e89eda19d39107f68f8e966053092`。CLI仅在隔离临时目录执行版本与帮助，没有运行供应商模型或复制认证。新版本 exec/resume 额外传递 `--ignore-rules`，继续使用 `--ignore-user-config`；不传递 bypass approval/sandbox/hook-trust 参数。准备原生 binding 与恢复 recording 使用实际探测版本，避免把新执行错误记录为旧版本。
+
+基础启动与档案恢复分开核验。`codex-rollout/0.155.1` 仅保留既有脚本契约；旧档案不因新CLI获准而自动升级，CLI/archive 版本不匹配继续拒绝。新CLI档案解析和恢复权限仍为 unverified，需要独立真实格式与安全证据；不宣称本次帮助检查证明原生恢复可用。

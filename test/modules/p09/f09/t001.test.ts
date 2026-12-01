@@ -9,7 +9,7 @@ const probe = { available: true, version: '0.155.1', jsonl: 'supported', authent
 
 describe('Codex preflight', () => {
   it('reports evidence conservatively for the inspected version', () => {
-    expect(CODEX_PROTOCOL_CAPABILITIES.version).toBe('0.155.1');
+    expect(CODEX_PROTOCOL_CAPABILITIES.version).toBe('0.172.0');
     expect(CODEX_PROTOCOL_CAPABILITIES.events).toBe('unverified');
     expect(CODEX_PROTOCOL_CAPABILITIES.authentication.localLogin).toBe('unverified');
     expect(CODEX_PROTOCOL_CAPABILITIES.recovery.checkpoint).toBe('unsupported');
@@ -33,6 +33,8 @@ describe('Codex preflight', () => {
     for (const [p, kind, reason] of [
       [{ ...probe, available: false }, 'missing_runtime', 'codex_cli_missing'],
       [{ ...probe, version: '0.155.2' }, 'configuration', 'codex_version_incompatible'],
+      [{ ...probe, version: '0.172.1' }, 'configuration', 'codex_version_incompatible'],
+      [{ ...probe, version: '0.172.0-alpha.1' }, 'configuration', 'codex_version_incompatible'],
       [{ ...probe, version: null }, 'configuration', 'codex_version_unknown'],
       [{ ...probe, jsonl: 'unverified' }, 'configuration', 'required_capability_unavailable'],
       [{ ...probe, capabilities: { ...caps, isolation: { trusted_project: 'unverified' } } }, 'permission', 'required_isolation_unavailable'],
@@ -41,3 +43,9 @@ describe('Codex preflight', () => {
     }
   });
 });
+
+ it('accepts the current stable Codex with the same independent capability gates', () => {
+   expect(() => createCodexPreflight({ ...probe, version: '0.172.0' }).prepare(request)).not.toThrow();
+   expect(() => createCodexPreflight({ ...probe, version: '0.172.0', authentication: 'unverified' }).prepare(request))
+     .toThrowError(expect.objectContaining({ reason: 'codex_authentication_unavailable' }));
+ });

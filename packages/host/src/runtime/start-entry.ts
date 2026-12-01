@@ -20,7 +20,6 @@ import type { LifecycleState } from '../contract/index.js';
 import { startHost } from './host-startup.js';
 import type { HostStartOptions, RunningHost } from './host-startup.js';
 import { productionHarnessOptions } from './production-harness-options.js';
-import { productionPiOptions } from './production-pi.js';
 import type { ProductionHarnessInstallation } from './production-harness-options.js';
 
 const OPERATION = 'host.discovery';
@@ -171,9 +170,8 @@ export async function runHostStartEntry(
 
   try {
     const production = overrides?.startOptions?.capabilityCatalog === undefined
-      ? overrides?.harnessInstallation === undefined
-        ? await productionPiOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()), overrides?.startOptions?.commandProcessBackend)
-        : await productionHarnessOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()), overrides.harnessInstallation)
+      ? await productionHarnessOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()),
+        overrides?.harnessInstallation, overrides?.startOptions?.commandProcessBackend)
       : { capabilityCatalog: overrides.startOptions.capabilityCatalog };
     const startOptions: HostStartOptions = {
       ...production,

@@ -181,3 +181,11 @@ describe('F09-T007 trusted Codex conversation resume (script evidence only)', ()
     expect(f.lease.assertCurrent).toHaveBeenCalled();
   });
 });
+
+it('does not grant cross-version native resume when the current CLI accepts new work', async () => {
+ const f=recovery(); f.options.probe.version='0.172.0';
+ await expect(f.build().prepare(f.request)).rejects.toMatchObject({ reason: 'codex_recovery_version_incompatible' });
+ expect(f.verify).not.toHaveBeenCalled();
+ f.lease.archive.cliVersion='0.172.0';
+ await expect(f.build().prepare(f.request)).rejects.toMatchObject({ reason: 'codex_recovery_version_incompatible' });
+});

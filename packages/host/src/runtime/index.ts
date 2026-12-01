@@ -1,5 +1,5 @@
-export { createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES, CODEX_RECOVERY_CAPABILITIES } from './codex-capabilities.js';
-export type { CodexProbe } from './codex-capabilities.js';
+export { CODEX_CURRENT_CLI_VERSION, CODEX_SUPPORTED_CLI_VERSIONS, isSupportedCodexCliVersion, createCodexPreflight, CODEX_UNVERIFIED_CAPABILITIES, CODEX_PROTOCOL_CAPABILITIES, CODEX_RECOVERY_CAPABILITIES } from './codex-capabilities.js';
+export type { CodexProbe, CodexCliVersion } from './codex-capabilities.js';
 
 export { createNativeSecurityProjection } from './native-security.js';
 export type { NativeSecurityCapabilities, NativeCommandRestriction, NativeSecurityOptions, NativeSecurityConfiguration } from './native-security.js';
@@ -169,7 +169,7 @@ export type { PlanningCandidateSubmitToolOptions } from './work-submission-tools
 export { createSecureHarnessWorkRuntimeFactory } from './secure-harness.js';
 export type { SecureHarnessFactoryOptions, SecureHarnessRegistration, SecureHarnessTools } from './secure-harness.js';
 
-export { CLAUDE_CLI_PROFILE, negotiateClaudeCli, mapClaudeCliFailure, createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js';
+export { CLAUDE_CURRENT_CLI_VERSION, CLAUDE_SUPPORTED_CLI_VERSIONS, CLAUDE_CLI_PROFILE, negotiateClaudeCli, mapClaudeCliFailure, createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js';
 export type { ClaudeCliProbe, ClaudeCliProbeInput } from './claude-cli-contract.js';
 export {
   ClaudeStreamDecoder, ClaudeStreamMapper, mapClaudeStderr,

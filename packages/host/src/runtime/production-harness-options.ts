@@ -1,6 +1,8 @@
 /** Explicit production installation, assembled as code; no executable/plugin discovery. */
 import { createStaticRuntimeCapabilityCatalog, RuntimeError } from 'shiploop-core';
 import type { RuntimeCapabilityDescriptor } from 'shiploop-core';
+import type { CommandProcessBackend } from 'shiploop-core/assembly';
+import type { HostStartOptions } from './host-startup.js';
 import { productionPiOptions } from './production-pi.js';
 import { createCodexWorkRuntimeFactory } from './codex-work-runtime.js';
 import type { CodexWorkRuntimeFactoryOptions } from './codex-work-runtime.js';
@@ -25,9 +27,21 @@ export interface ProductionHarnessInstallation {
 /** The default keeps existing Pi behavior. Missing native installations stay absent,
  * so a project cannot promote itself to a usable CLI by editing configuration.
  * Installed factories retain all P09-8/9/10 native verification and stop semantics. */
-export async function productionHarnessOptions(dataRoot: string, installation?: ProductionHarnessInstallation) {
-  const pi = await productionPiOptions(dataRoot);
-  if (!installation) return pi;
+export async function productionHarnessOptions(dataRoot: string, installation?: ProductionHarnessInstallation,
+  commandProcessBackend?: CommandProcessBackend): Promise<Pick<HostStartOptions,
+    'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+  const pi = await productionPiOptions(dataRoot, commandProcessBackend);
+  if (!installation) {
+    return { ...pi, executionReadiness: async (input: Parameters<NonNullable<typeof pi.executionReadiness>>[0]) => {
+      const legacy = input.strategies.filter(item => item.strategy.runtime === 'pi');
+      const issues = [...((legacy.length || input.strategies.length === 0) && pi.executionReadiness
+        ? await pi.executionReadiness({ ...input, strategies: legacy }) : [])];
+      for (const item of input.strategies.filter(item => item.strategy.runtime !== 'pi')) {
+        issues.push({ stage: 'runtime', reason: 'production_harness_runtime_uninstalled', taskId: item.taskId });
+      }
+      return issues;
+    } };
+  }
   const routes: ProductionHarnessRoute[] = [];
   const descriptors: RuntimeCapabilityDescriptor[] = [];
   const piDescriptor = pi.capabilityCatalog?.resolve('pi');

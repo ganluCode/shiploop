@@ -37,7 +37,7 @@ it('keeps the observed CLI pin, inherited Harness/data versions and unverified l
   expect(CLAUDE_CLI_PROFILE.preToolUse.responseFields).toContain('permissionDecision');
   expect(Object.isFrozen(CLAUDE_CLI_PROFILE.requiredFlags)).toBe(true);
 });
-it.each(['2.1.118 (Claude Code)', '2.1.120 (Claude Code)', '3.0.0 (Claude Code)', '2.1.119-beta', 'private-error'])('refuses incompatible/unparsed native version %s', versionOutput => {
+it.each(['2.1.118 (Claude Code)', '2.1.120 (Claude Code)', '2.1.334 (Claude Code)', '2.1.333-beta (Claude Code)', '3.0.0 (Claude Code)', '2.1.119-beta', 'private-error'])('refuses incompatible/unparsed native version %s', versionOutput => {
   expect(() => check({ ...good(), versionOutput })).toThrow('claude_cli_version_incompatible');
 });
 it('separately rejects adapter, event and result schema mismatch without using CLI semver for Core schemas', () => {
@@ -85,3 +85,10 @@ it('exports an explicit opt-in factory and stops failed probing before trusted p
   expect(probe.mock.calls[0]).toEqual([{ executable, profileId: CLAUDE_CLI_PROFILE.profileId }]);
   expect(forRequest).not.toHaveBeenCalled();
 });
+
+ it('accepts the current stable Claude Code but still rejects absent hook evidence', () => {
+   const latest = { ...good(), versionOutput: '2.1.333 (Claude Code)' };
+   expect(check(latest).cliVersion).toBe('2.1.333');
+   expect(() => check({ ...latest, preToolUse: { ...latest.preToolUse, blocking: false } }))
+     .toThrow('claude_pretooluse_unverified');
+ });

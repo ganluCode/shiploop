@@ -11,12 +11,15 @@ import type { SecureHarnessFactoryOptions } from './secure-harness.js';
 function freeze<T>(v: T): T {
   if (v && typeof v === 'object') { Object.values(v).forEach(freeze); Object.freeze(v); } return v;
 }
-/** Observed via --version/--help and field presence in installed 2.1.119.
+/** Current stable CLI inspected via --version/--help on 2026-12-01.
+ * Legacy profile remains supported; each invocation still needs actual hook evidence.
  * An exact pin is a compatibility policy, NOT a verified native permission boundary.
  */
+export const CLAUDE_CURRENT_CLI_VERSION = '2.1.333';
+export const CLAUDE_SUPPORTED_CLI_VERSIONS = Object.freeze(['2.1.119', CLAUDE_CURRENT_CLI_VERSION] as const);
 export const CLAUDE_CLI_PROFILE = freeze({
-  profileId: 'claude-code-stream-json-2.1.119', profileSchemaVersion: 1, adapterVersion: '0.1.0',
-  cliVersionRange: '=2.1.119', cliVersion: '2.1.119',
+  profileId: 'claude-code-stream-json-2.1.333', profileSchemaVersion: 1, adapterVersion: '0.1.0',
+  cliVersionRange: '=2.1.119 || =2.1.333', cliVersion: CLAUDE_CURRENT_CLI_VERSION,
   requiredFlags: ['--print', '--input-format', '--output-format', '--verbose', '--settings', '--setting-sources',
     '--strict-mcp-config', '--mcp-config', '--permission-mode', '--model'],
   input: 'stdin-stream-json', output: 'stdout-stream-json', initialInputDelivery: 'first_send_only',
@@ -60,8 +63,10 @@ export function negotiateClaudeCli(value: unknown, expected: { executable: strin
   if (value.available === false) reject('missing_runtime', 'claude_cli_missing');
   if (value.available !== true || !['injected', 'native_probe'].includes(value.evidenceKind as string)) reject('protocol', 'claude_probe_invalid');
   if (value.executable !== expected.executable) reject('configuration', 'claude_probe_configuration_mismatch');
-  if (typeof value.versionOutput !== 'string' || value.versionOutput.length > 80
-    || value.versionOutput.trim() !== `${CLAUDE_CLI_PROFILE.cliVersion} (Claude Code)`) reject('configuration', 'claude_cli_version_incompatible');
+  const versionOutput = value.versionOutput;
+  const cliVersion = typeof versionOutput === 'string' && versionOutput.length <= 80
+    ? CLAUDE_SUPPORTED_CLI_VERSIONS.find(version => versionOutput.trim() === `${version} (Claude Code)`) : undefined;
+  if (!cliVersion) reject('configuration', 'claude_cli_version_incompatible');
   if (value.bare !== false || !object(value.preToolUse) || value.preToolUse.available !== true
     || value.preToolUse.blocking !== true || value.preToolUse.errorsFailClosed !== true
     || value.preToolUse.configurationVerified !== true) reject('permission', 'claude_pretooluse_unverified');
@@ -71,7 +76,7 @@ export function negotiateClaudeCli(value: unknown, expected: { executable: strin
     || value.inputFormat !== 'stream-json' || value.outputFormat !== 'stream-json' || value.print !== true
     || value.settingsIsolated !== true || value.permissionMode !== 'default') reject('configuration', 'claude_probe_configuration_mismatch');
   if (value.terminalResult !== true) reject('protocol', 'claude_terminal_result_unverified');
-  return freeze({ profileId: CLAUDE_CLI_PROFILE.profileId, cliVersion: CLAUDE_CLI_PROFILE.cliVersion,
+  return freeze({ profileId: CLAUDE_CLI_PROFILE.profileId, cliVersion,
     adapterVersion: CLAUDE_CLI_PROFILE.adapterVersion, versions: HARNESS_VERSION_MAPPING,
     capabilities: { conversationResume: 'unverified', executionRecovery: 'unsupported', usage: 'unverified', toolInterception: 'supported' },
     nativeValidation: value.evidenceKind === 'native_probe' ? 'probe_only' : 'not_run' });

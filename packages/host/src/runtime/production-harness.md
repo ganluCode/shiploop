@@ -7,3 +7,9 @@
 本工作树的 `t011.test.ts` 包含记录端口装配测试和独立临时 Git/worktree 的真实无模型 Node CLI 测试（cwd、argv、过滤环境、超时、取消与停止确认）。它们不是 Codex/Claude 原生能力证明。`verifyNative`/`native.verify`、版本探测和授权认证源仍须由安装者真实提供；没有把 `unverified`/`not_run` 改成 `supported`，没有读取用户全局认证或启动真实供应商模型。
 
 2026-11-30 修复时运行的历史 Phase 套件还存在与此装配无关的结算制品旧字段和恢复 Session wire 断言失败；不能把定向测试通过写成全仓或全 Phase 通过。正式 Run 应继续独立核验本 Task，不据此报告整个 Feature 已交付。
+
+## 当前 CLI 兼容目标（2026-12-01）
+
+Codex 默认目标 `0.172.0`；Claude Code 默认目标 `2.1.333`。分别核对发布方 release 与 npm latest 元数据，再将原生归档下载至临时隔离目录、验证 SHA-256/SHA-512 后执行真实 `--version`/`--help`。Claude 当前归档 npm integrity：`sha512-sMGTBVBBJXhUzyKtuIH5kOoUafns3PgJN8vZ++JEWqd9IGX4RnfD3yKocUMrS4un/YjeXikIZzfr5t2JruAl+Q==`。
+
+Claude 所需 print、stream-json、settings/setting-sources、strict-mcp-config、permission-mode 与 model 参数仍存在；保留旧版 `2.1.119` 兼容。preToolUse 拦截、阻塞/报错拒绝、配置隔离仍须逐调用验证，不因 CLI 版本匹配升级能力。版本适配与默认生产装配是两个独立交付点；本次版本更新不代表缺失的默认装配已完成。

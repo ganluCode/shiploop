@@ -12,6 +12,17 @@ export interface CodexProbe {
   readonly capabilities: HarnessCapabilities;
 }
 
+/** Reviewed CLI profiles; protocol/security capabilities are still checked independently.
+ * 0.172.0 is the stable release inspected on 2026-12-01. Retain the legacy profile
+ * for existing installations; unknown versions are not automatically trusted.
+ */
+export const CODEX_CURRENT_CLI_VERSION = '0.172.0';
+export const CODEX_SUPPORTED_CLI_VERSIONS = Object.freeze(['0.155.1', CODEX_CURRENT_CLI_VERSION] as const);
+export type CodexCliVersion = (typeof CODEX_SUPPORTED_CLI_VERSIONS)[number];
+export function isSupportedCodexCliVersion(value: unknown): value is CodexCliVersion {
+  return typeof value === 'string' && CODEX_SUPPORTED_CLI_VERSIONS.some(version => version === value);
+}
+
 /** No runtime behavior has been verified by a model invocation in this task. */
 export const CODEX_UNVERIFIED_CAPABILITIES: HarnessCapabilities = Object.freeze({
   initialInput: 'unverified', cancel: 'unverified', stop: 'unverified', usage: 'unverified',
@@ -28,7 +39,7 @@ function freeze<T>(value: T): T {
 }
 
 export const CODEX_PROTOCOL_CAPABILITIES = freeze({
-  schemaVersion: 1, version: '0.155.1', initialInput: 'unverified', events: 'unverified', sandbox: 'unverified',
+  schemaVersion: 1, version: CODEX_CURRENT_CLI_VERSION, initialInput: 'unverified', events: 'unverified', sandbox: 'unverified',
   authentication: { localLogin: 'unverified', environment: 'unverified', plugin: 'unverified' },
   cancel: 'unverified', stop: 'unverified', usage: 'unverified',
   recovery: { conversation: 'unverified', checkpoint: 'unsupported' },
@@ -36,7 +47,7 @@ export const CODEX_PROTOCOL_CAPABILITIES = freeze({
 
 /** Core catalog boundary. Offline scripts do not establish production recovery evidence. */
 export const CODEX_RECOVERY_CAPABILITIES: RuntimeRecoveryCapabilities = freeze({
-  schemaVersion: 1, runtimeId: 'codex', adapterVersion: '1.0.0', sdkVersion: '0.155.1',
+  schemaVersion: 1, runtimeId: 'codex', adapterVersion: '1.0.0', sdkVersion: CODEX_CURRENT_CLI_VERSION,
   nativeFormats: [{ format: 'codex-rollout', versions: ['0.155.1'] }],
   limits: ['native_archive_and_event_identity_profile_unverified'],
   capabilities: {
@@ -48,7 +59,7 @@ export const CODEX_RECOVERY_CAPABILITIES: RuntimeRecoveryCapabilities = freeze({
   },
 });
 
-/** Exact help-inspected version only; other versions require a separate compatibility review. */
+/** Reviewed profiles only; version admission never substitutes for capability evidence. */
 export function createCodexPreflight(probe: CodexProbe): { prepare(request: RuntimeExecutionRequest): HarnessPreparedExecution } {
   const available = probe.available;
   const version = probe.version;
@@ -58,7 +69,7 @@ export function createCodexPreflight(probe: CodexProbe): { prepare(request: Runt
   return { prepare(request) {
     if (!available) throw new RuntimeError('missing_runtime', 'codex_cli_missing');
     if (version === null) throw new RuntimeError('configuration', 'codex_version_unknown');
-    if (version !== '0.155.1') throw new RuntimeError('configuration', 'codex_version_incompatible');
+    if (!isSupportedCodexCliVersion(version)) throw new RuntimeError('configuration', 'codex_version_incompatible');
     if (jsonl !== 'supported') throw new RuntimeError('configuration', 'required_capability_unavailable');
     if (authentication !== 'supported') throw new RuntimeError('authentication', 'codex_authentication_unavailable');
     const validated = validateRuntimeExecutionRequest(request);

@@ -129,3 +129,14 @@ describe('F09-T002 controlled Codex preparation (in-memory evidence only)', () =
     await expect(f.build().prepare(f.request)).rejects.toThrow('codex_process_input_limit');
   });
 });
+
+it('binds the actual supported CLI version into preparation and recovery recording', async () => {
+ const f=fixture(); f.options.probe.version='0.172.0';
+ const prep=f.build(); const p=await prep.prepare(f.request);
+ expect(f.verify.mock.calls[0][0].version).toBe('0.172.0');
+ expect(prep.recovery(p).recording.sdkVersion).toBe('0.172.0');
+ const cmd=await prep.command(p,f.request);
+ expect(cmd.argv).toContain('--ignore-user-config');
+ expect(cmd.argv).toContain('--ignore-rules');
+ expect(cmd.argv).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+});

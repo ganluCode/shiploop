@@ -1,4 +1,5 @@
 /** Trusted Core recovery handoff. No native discovery, private DB reads or credential copying. */
+import { CODEX_CURRENT_CLI_VERSION, isSupportedCodexCliVersion } from './codex-capabilities.js';
 import { createHash } from 'node:crypto';
 import { RuntimeError, stableStringify, validateRuntimeRecoveryDecision, validateRuntimeRecoveryRecording } from 'shiploop-core';
 import type { RuntimeExecutionRequest, RuntimeRecoveryReference, RuntimeRecoveryDecision, RuntimeRecoveryRecording } from 'shiploop-core';
@@ -46,7 +47,8 @@ export interface CodexPreparedRecovery {
   readonly usageScope: 'current_turn' | 'unknown';
   readonly assertCurrent: () => Promise<void>;
 }
-export async function prepareCodexRecovery(request: RuntimeExecutionRequest, options?: CodexRecoveryOptions): Promise<CodexPreparedRecovery> {
+export async function prepareCodexRecovery(request: RuntimeExecutionRequest, options?: CodexRecoveryOptions, cliVersion: string | null = CODEX_CURRENT_CLI_VERSION): Promise<CodexPreparedRecovery> {
+  if (!isSupportedCodexCliVersion(cliVersion)) reject('codex_version_incompatible');
   const selection = request.recovery;
   const source = selection.mode === 'new' ? null : selection.source ?? null;
   let decision: RuntimeRecoveryDecision = { mode: 'new', reasons: [selection.mode === 'new' ? 'explicit_new' : 'source:missing'] };
@@ -93,7 +95,7 @@ export async function prepareCodexRecovery(request: RuntimeExecutionRequest, opt
       if (source.provider !== request.strategy.provider || source.model !== request.strategy.model ||
         archive.provider !== request.strategy.provider || archive.model !== request.strategy.model) reject('codex_recovery_model_mismatch');
       if (source.nativeFormat !== 'codex-rollout' || source.nativeFormatVersion !== '0.155.1' ||
-        archive.cliVersion !== '0.155.1' || archive.format !== source.nativeFormat || archive.formatVersion !== source.nativeFormatVersion) reject('codex_recovery_version_incompatible');
+        archive.cliVersion !== cliVersion || archive.cliVersion !== source.nativeFormatVersion || archive.format !== source.nativeFormat || archive.formatVersion !== source.nativeFormatVersion) reject('codex_recovery_version_incompatible');
       if (archive.bytes.byteLength === 0 || archive.bytes.byteLength > 8_388_608 || archive.valid !== true ||
         createHash('sha256').update(archive.bytes).digest('hex') !== source.sourceDigest) reject('codex_recovery_archive_corrupt');
       if (!token(source.providerSessionId) || archive.sessionId !== source.providerSessionId) reject('codex_recovery_native_identity');
@@ -106,7 +108,7 @@ export async function prepareCodexRecovery(request: RuntimeExecutionRequest, opt
   const resumed = decision.mode === 'resume';
   const recording = freeze(validateRuntimeRecoveryRecording({ schemaVersion: 1, requestedMode: selection.mode, source, decision,
     sourceWatermark: null, sourceGaps: [], nativeSourceWatermark: resumed ? { entryCount: lease!.archive.entryCount, lastEntryId: lease!.archive.lastEntryId } : null,
-    sourceSdkVersion: source?.nativeFormatVersion ?? null, sdkVersion: '0.155.1', nativeFormat: source?.nativeFormat ?? null,
+    sourceSdkVersion: source?.nativeFormatVersion ?? null, sdkVersion: cliVersion, nativeFormat: source?.nativeFormat ?? null,
     nativeFormatVersion: source?.nativeFormatVersion ?? null, providerSessionId: resumed ? source!.providerSessionId : null,
     actualProvider: request.strategy.provider, actualModel: request.strategy.model, historicalUsage: 'excluded_unknown_scope',
     newEvents: { firstSequence: 1, scope: 'current_invocation' }, coverage: 'partial', gaps: ['source_watermark_unknown',
