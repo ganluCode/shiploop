@@ -252,8 +252,13 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
     && /^request\s+(?:timed\s+out|timeout)[.!]?$/i.test(item.message?.trim() ?? ''));
   const fetchFailed = (input.errorChain ?? []).some(item => (item.source === 'sdk' || item.source === 'transport')
     && /^fetch failed[.!]?$/i.test(item.message?.trim() ?? ''));
+  const trustedTransportText = (input.errorChain ?? [])
+    .filter(item => item.source === 'sdk' || item.source === 'transport')
+    .map(item => `${item.code ?? ''} ${item.name ?? ''} ${item.message ?? ''}`)
+    .join(' ')
+    .toLowerCase();
   const connection = requestTimeout || fetchFailed
-    || /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(`${code} ${text}`);
+    || /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(trustedTransportText);
   const server = (typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599)
     || /\b(service_unavailable|server_error|overloaded|upstream_failure|bad_gateway|gateway_timeout)\b/.test(`${code} ${text}`);
   const existing = input.existingRuntimeError;
