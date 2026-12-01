@@ -6,7 +6,7 @@ import { debugEvent, debugSpan } from './execution-debug.js';
 export interface FeatureCloseoutConsumers {
   /** Recheck approved plan/policy, Task gate, control state and manual holds. */
   authorize(key: FeatureCloseoutKey): Promise<{ allowed: boolean; reason: string }>;
-  verify(key: FeatureCloseoutKey): Promise<{ passed: boolean; evidenceRef: string; reason: string }>;
+  verify(key: FeatureCloseoutKey): Promise<{ passed: boolean; evidenceRef: string; reason: string; repairable?: boolean }>;
   /** Owns persistent Runtime budget and stop confirmation; never edits Task metadata. */
   repair(key: FeatureCloseoutKey, ordinal: number): Promise<{ stopped: boolean; repaired: boolean }>;
   /** Must recheck code/evidence/approval and use the controlled Git operation service. */
@@ -63,6 +63,8 @@ export function createFeatureCloseoutCoordinator(options: {
         row = options.store.transition(row, { stage: 'verified', evidenceRef: verified.evidenceRef });
         continue;
       }
+      if (verified.repairable === false) return options.store.transition(row, { stage: 'blocked',
+        evidenceRef: verified.evidenceRef, reason: verified.reason });
       if (row.repairCount >= row.maxRepairs) return options.store.transition(row, { stage: 'failed',
         evidenceRef: verified.evidenceRef, reason: 'verification_failed' });
       row = options.store.transition(row, { stage: 'repairing', evidenceRef: verified.evidenceRef, reason: verified.reason });

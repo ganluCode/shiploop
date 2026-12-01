@@ -93,7 +93,7 @@ export interface WorkAccessResource {
 export interface WorkAccessConfiguration {
   readonly schemaVersion: typeof WORK_ACCESS_SCHEMA_VERSION;
   readonly context: WorkAccessContext;
-  readonly runtime: 'pi';
+  readonly runtime: 'pi' | 'codex_cli' | 'claude_code';
   readonly provider: string;
   readonly model: string;
   readonly authentication: WorkAccessAuthentication;
@@ -231,7 +231,7 @@ export function validateWorkAccessConfiguration(value: unknown, binding: WorkAcc
     if (!plugins.some((entry) => entry.id === authentication.pluginId && entry.required && entry.onUnavailable === 'reject')) reject('invalid_reference');
   } else if (authentication.pluginId !== null) reject('invalid_reference');
   if (plugins.some((entry) => entry.id !== authentication.pluginId)) reject('invalid_reference');
-  const runtime = member(raw.runtime, ['pi']);
+  const runtime = member(raw.runtime, ['pi', 'codex_cli', 'claude_code']);
   const provider = token(raw.provider);
   const model = token(raw.model, true);
   if (runtime !== binding.strategy.runtime || provider !== binding.strategy.provider || model !== binding.strategy.model) {

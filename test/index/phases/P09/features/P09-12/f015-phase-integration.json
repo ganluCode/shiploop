@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "task_id": "F-015",
+  "phase_status": "not_run",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        { "file": "test/phase/p09/harness-stop-control.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-stop-cancellation.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-stop-restart.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-stop-fencing.test.ts", "all": true, "level": "integration" }
+      ]
+    }
+  ]
+}

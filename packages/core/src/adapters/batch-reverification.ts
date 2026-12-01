@@ -1,3 +1,4 @@
+import { selectTrustedGitAdapters, type TrustedGitAdapters } from './fs/git-adapter-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,20 +19,20 @@ import { createSqliteBatchFinalizationCandidateStore } from './sqlite/batch-fina
 import { createSqliteFeatureResourceAccess } from './sqlite/feature-resources.js';
 import { createSqliteGitIntegrationJournal } from './sqlite/git-integration-journal.js';
 import { observeCommandProcessStopped } from './process/command-process.js';
-import { createWorkspaceInspector } from './fs/workspace-inspector.js';
-import { createGitCommitDriver } from './fs/git-commit-driver.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { prepareIntegrationDependencies } from './fs/integration-dependencies.js';
 import { createNodeIntegrationVerificationExecutor } from './integration-verification.js';
 
 /** Rechecks an already merged candidate. No Run, merge, commit or model is started. */
 export function createBatchReverification(options: {
+  gitAdapters?: TrustedGitAdapters;
   session: SqliteStorageSession; dataRoot: string; processes: CommandProcessPort;
   artifacts: ArtifactStore; files: ArtifactFileStore; publisher: ArtifactPublisher;
   nowUtcMs(): number; signal: AbortSignal; assertCanDispatch(): void;
   prepare(request: BatchFinalizationRunRequest): Promise<BatchFinalizationPrepareResult>;
   prove(current: ReturnType<ReturnType<typeof createSqliteBatchDeliveryContext>['snapshot']>): Promise<unknown>;
 }) {
+  const gitAdapters = options.gitAdapters ?? selectTrustedGitAdapters();
   const { session, nowUtcMs: now } = options, db = session.database;
   const context = createSqliteBatchDeliveryContext(session);
   let active: CommandTransaction | undefined;
@@ -100,11 +101,11 @@ export function createBatchReverification(options: {
     if (!await stopped(operation.intent.operationId)) fail('integration_stop_unconfirmed');
     await options.prove(initial);
     const confirmRead = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
-    const inspector = createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
+    const inspector = gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
       processes: options.processes, confirmProcessIdentity: confirmRead });
     const before = await inspector.inspect(baseline);
     if (before.statusPorcelainBase64 !== '') fail('integration_workspace_dirty');
-    const driver = createGitCommitDriver({ processes: options.processes, signal: options.signal, confirmProcessIdentity: confirmRead });
+    const driver = gitAdapters.createGitCommitDriver({ processes: options.processes, signal: options.signal, confirmProcessIdentity: confirmRead });
     const git = driver.open(baseline, current);
     const facts = await git.facts();
     if (facts.head !== input.candidateCommitSha) fail('integration_head_drift');
@@ -160,8 +161,8 @@ export function createBatchReverification(options: {
       const workspace = { ...original, ...owner, plan: recheckPlan, currentHead: facts.head,
         facts: { ...facts, statusPorcelain: '', unresolvedPaths: [] } };
       const verified = await createNodeIntegrationVerificationExecutor({ processes, artifacts: options.artifacts, files: options.files,
-        publisher: options.publisher, inspector: createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
-          processes, confirmProcessIdentity: confirmRead }), driverFor: () => createGitCommitDriver({ processes, signal: options.signal, confirmProcessIdentity: confirmRead }),
+        publisher: options.publisher, inspector: gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], integrationRepair: true,
+          processes, confirmProcessIdentity: confirmRead }), driverFor: () => gitAdapters.createGitCommitDriver({ processes, signal: options.signal, confirmProcessIdentity: confirmRead }),
         authorize: async () => { held(); return { deadlineUtcMs: initial.batch.deadlineAtUtcMs,
           bindingId: initial.binding.id, bindingRevision: initial.binding.bindingRevision }; },
         confirmProcessIdentity: async (_input, identity) => confirmRead(identity),

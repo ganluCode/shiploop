@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "phase": "P09",
+  "requirements": ["FR-1", "FR-2", "FR-3", "FR-4", "FR-5", "FR-6"],
+  "items": [
+    {"id":"P09-CODE-DELIVERY","requirement":"FR-6","layer":"code-delivery","required":true,"description":"核对 P09-7 至 P09-12 交付身份；交付本身不代表阶段通过"},
+    {"id":"P09-TASK-LOCAL","requirement":"FR-6","layer":"task-local","required":true,"description":"各 Task 的真实局部检查及断言"},
+    {"id":"P09-FEATURE-GATE","requirement":"FR-4","layer":"feature-gate","required":true,"description":"Feature 最终门禁及受测身份"},
+    {"id":"P09-HARNESS-LIFECYCLE","requirement":"FR-1","layer":"phase-integration","required":true,"description":"Codex 与 Claude 启动、规范、工具、测试、结果及安全停止"},
+    {"id":"P09-FAILURE-RECOVERY","requirement":"FR-2","layer":"phase-integration","required":true,"description":"诊断、暂停、恢复、重试与未知资源占用"},
+    {"id":"P09-CONFIG-FREEZE","requirement":"FR-3","layer":"phase-integration","required":true,"description":"当前 Session 配置冻结与后续 Task 模型切换，含旧 Pi 兼容"},
+    {"id":"P09-DELIVERY-DAG","requirement":"FR-4","layer":"phase-integration","required":true,"description":"单 Feature、并发、DAG 合并、验收、Phase 收尾与 auto_push"},
+    {"id":"P09-NOTIFICATIONS","requirement":"FR-5","layer":"phase-integration","required":true,"description":"飞书六类生命周期通知内容与持久去重"},
+    {"id":"P09-REPORT","requirement":"FR-6","layer":"phase-integration","required":true,"description":"按 Node、Runtime、Provider、model、范围和 SHA 的结构化报告及适用回归和工程检查"},
+    {"id":"P09-LIVE-SMOKE","requirement":"FR-1","layer":"live","required":true,"description":"独立授权的 Codex/Claude 三个 Node 版本真实 CLI 最小冒烟"},
+    {"id":"P09-LIVE-FEATURE","requirement":"FR-4","layer":"live","required":true,"description":"至少一次独立登记的真实 Feature 闭环"},
+    {"id":"P09-OWNER","requirement":"FR-6","layer":"manual","required":true,"description":"负责人复核并确认，已有人工阻塞不得覆盖"}
+  ],
+  "matrix": [
+    {"platform":"macOS","node":22,"runtime":"pi","category":"offline"}, {"platform":"macOS","node":24,"runtime":"pi","category":"offline"}, {"platform":"macOS","node":26,"runtime":"pi","category":"offline"},
+    {"platform":"macOS","node":22,"runtime":"codex","category":"offline"}, {"platform":"macOS","node":24,"runtime":"codex","category":"offline"}, {"platform":"macOS","node":26,"runtime":"codex","category":"offline"},
+    {"platform":"macOS","node":22,"runtime":"claude-cli","category":"offline"}, {"platform":"macOS","node":24,"runtime":"claude-cli","category":"offline"}, {"platform":"macOS","node":26,"runtime":"claude-cli","category":"offline"},
+    {"platform":"macOS","node":22,"runtime":"codex","category":"live"}, {"platform":"macOS","node":24,"runtime":"codex","category":"live"}, {"platform":"macOS","node":26,"runtime":"codex","category":"live"},
+    {"platform":"macOS","node":22,"runtime":"claude-cli","category":"live"}, {"platform":"macOS","node":24,"runtime":"claude-cli","category":"live"}, {"platform":"macOS","node":26,"runtime":"claude-cli","category":"live"}
+  ],
+  "identityPolicy": {"provider":"actual-or-unknown","model":"actual-or-unknown","status":"not_run","fullFeatureCombination":null,"note":"执行时逐项登记实际 Provider/model 和完整闭环的精确组合；未知不以默认值补写，其余组合不外推。"}
+}

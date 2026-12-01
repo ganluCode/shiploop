@@ -75,3 +75,12 @@ fallbacks 是同一 Task 获批策略中的有序备用链。无备用列表时�
 标准 Pi 的规划候选提交桥已接通；规划结果仍须经正式接口审阅与批准，不把候选提交当自动批准。规划降级的范围依现有 Core 约束，不套用编码 Task 的全部切换保证。
 
 重试、Codemode、自动修复、auto_push 和飞书政策也能放入项目 YAML/JSON，详见 [production-runtime.md](production-runtime.md)。模板默认不开修复、远端推送或外部通知；开启前必须核对预算、Git 身份及私有凭据。
+
+
+### 对象有效配置查询
+
+`shiploop config effective --project <projectId> [--phase <phaseId> | --feature <featureId> | --task <taskId>] [--json]`
+
+一次只选择一个稳定对象 ID，项目归属和祖先层级由 Core 核对。优先级为全局、项目、Phase、Feature、Task；显式 Task 策略单独标注。来源含作用域、键和 revision。查询展示当前默认及后续 Task 边界使用的配置，不替换已运行 Attempt/Session 的冻结输入，不启动模型、不修改用户全局 Codex/Claude 配置。
+
+Harness 支持历史 `pi` 与兼容别名 `pi_agent`，以及 `codex_cli`、`claude_code`；可配置 `provider`、`model`、`credentialRef`、`sandbox`、`allowedCommands`、`timeout`、`retry`、`fallback`、`codemode`、`locale`。凭据始终是不透明引用。项目对象覆盖与项目配置共用 revision，使用 `objectOverrides.remove` 才会显式恢复父级继承。坏配置或 CAS 冲突保留原有效设置；未知提交结果先查询原 `commandId`，否则重新读取当前 revision 后再提交。

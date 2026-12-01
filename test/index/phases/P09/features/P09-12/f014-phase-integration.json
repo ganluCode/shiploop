@@ -1,0 +1,15 @@
+{
+  "schema_version": 2,
+  "task_id": "F-014",
+  "phase_status": "not_run",
+  "projects": [
+    {
+      "id": "shiploop",
+      "tests": [
+        { "file": "test/phase/p09/harness-failure-routing.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-verification-gates.test.ts", "all": true, "level": "integration" },
+        { "file": "test/phase/p09/harness-git-notification.test.ts", "all": true, "level": "integration" }
+      ]
+    }
+  ]
+}

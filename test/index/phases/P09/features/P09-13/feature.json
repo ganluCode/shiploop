@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "kind": "feature",
+  "phase": "P09",
+  "feature": "P09-13",
+  "scope": "Partial delivered Task-local registry; pending Task assets are not prefilled. Phase acceptance remains independent.",
+  "tasks": [
+    {
+      "task_id": "F-001",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-001.json"
+    },
+    {
+      "task_id": "F-002",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-002.json"
+    },
+    {
+      "task_id": "F-003",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-003.json"
+    },
+    {
+      "task_id": "F-005",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-005.json"
+    },
+    {
+      "task_id": "F-006",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-006.json"
+    },
+    {
+      "task_id": "F-007",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-007.json"
+    },
+    {
+      "task_id": "F-008",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-008.json"
+    },
+    {
+      "task_id": "F-009",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-009.json"
+    },
+    {
+      "task_id": "F-010",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-010.json"
+    },
+    {
+      "task_id": "F-011",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-011.json"
+    },
+    {
+      "task_id": "F-015",
+      "index": "test/index/phases/P09/features/P09-13/tasks/F-015.json"
+    }
+  ]
+}

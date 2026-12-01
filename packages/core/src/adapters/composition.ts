@@ -1,3 +1,4 @@
+import { readReportTraceUsage, type TraceUsageReader } from '../application/run-trace-usage.js';
 /**
  * P01-3 / F-012 Core 装配公共入口（adapters 层组合根：把 SQLite/文件适配器接到
  * ports，并装配 application 用例；契约区不反向依赖本模块）。
@@ -48,7 +49,8 @@ import { createWorkRecoveryReconciler } from '../application/work-recovery-recon
 import { createWorkRecoveryContinuationService } from '../application/work-recovery-continuation.js';
 import type { WorkRecoveryContinuationService } from '../application/work-recovery-continuation.js';
 import { createRecoveryGitReader } from './fs/recovery-git-reader.js';
-import { createGitCommitDriver } from './fs/git-commit-driver.js';
+import { selectTrustedGitAdapters } from './fs/git-adapter-selection.js';
+import type { GitImplementation } from './fs/git-adapter-selection.js';
 export type { WorkRuntimeFactory, WorkRuntimeContext, WorkFailureRoutingAssembly } from './work-execution.js';
 export type { ManagedDocuments } from './sqlite/managed-documents.js';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -166,11 +168,6 @@ import type { WorkToolChannelDeps } from '../application/work-tool-channel.js';
 import { createVerificationCandidateValidator } from '../application/verification-candidates.js';
 import { createTestTargetResolver } from './fs/verification-target-resolver.js';
 import { createWorkWorkspaceAuthority } from './fs/work-workspace.js';
-import { createWorkspaceInspector } from './fs/workspace-inspector.js';
-import { createFeatureWorktreePreparer } from './fs/feature-worktree-preparer.js';
-import { createPlanningSnapshotWorktreePreparer } from './fs/planning-snapshot-workspace.js';
-import { createFeatureWorktreeCleaner } from './fs/feature-worktree-cleaner.js';
-import { createFeatureWorktreeDiscarder } from './fs/feature-worktree-discarder.js';
 import { createSqliteWorkResourceAccess } from './sqlite/work-resources.js';
 import { createSqliteRuntimeFallbackSwitchService } from './sqlite/runtime-fallback-switch.js';
 import { createSqliteAttemptAccess } from './sqlite/attempt-store.js';
@@ -220,6 +217,8 @@ import { createExecutionPreflight } from './execution-preflight.js';
 import { observeExecutionPreflight } from '../application/execution-preflight-observation.js';
 import { readRunProgress } from './fs/run-progress-query.js';
 import { readRunObservationSnapshot } from './sqlite/run-observation-snapshot.js';
+import { createRunTraceObserver } from '../application/run-trace.js';
+import type { RunTraceSink, RunTraceObserver } from '../ports/run-trace.js';
 import { runObservationLogFields } from '../application/run-observation.js';
 import { createLocalOwnerPrincipal } from '../ports/authorization.js';
 import type { ExecutionPreviewPort } from '../application/execution-preview.js';
@@ -273,7 +272,8 @@ import { createBaselinePartialOutputReader } from './fs/baseline-partial-output.
 import { createBaselineRepositoryGuard } from './fs/baseline-repository-guard.js';
 import { createGitPublicMetadataLock } from './fs/git-public-metadata-lock.js';
 import { createQueuedGitPublicMetadataLock } from './fs/git-metadata-queue.js';
-import { createCommandProcessAdapter, observeCommandProcessStopped } from './process/command-process.js';
+import { createCommandProcessFactory, observeCommandProcessStopped } from './process/command-process.js';
+import type { CommandProcessBackend } from './process/command-process.js';
 import { createProbeProcessAdapter } from './process/probe-process.js';
 import { assembleFeatureCloseout } from './feature-closeout.js';
 import { assembleFinalization, recoverStoppedFinalizationResources } from './finalization.js';
@@ -339,7 +339,10 @@ import { readRetainedIntegrationTarget } from './sqlite/retained-integration-tar
 import type { ExecutionBaselineAuthority } from '../application/execution-baseline-authority.js';
 
 // F-009 standalone process adapter; baseline execution orchestration is not assembled yet.
-export { createCommandProcessAdapter } from './process/command-process.js';
+export { createCommandProcessAdapter, createCommandProcessFactory } from './process/command-process.js';
+export type { CommandProcessBackend, TrustedCommandProcessFactory } from './process/command-process.js';
+export { createHarnessProcessLauncher, createProcessBackedHarness } from './process/harness-process.js';
+export type { HarnessProcessOptions, HarnessProcessLaunch, HarnessProcessLauncher, HarnessProcess } from './process/harness-process.js';
 export {
   createLocalProjectResourceCandidateSourceReader,
   createProjectResourceCandidateSourceReader,
@@ -349,12 +352,18 @@ const OPERATION = 'CoreApplication.open';
 
 /** 装配选项（边界为 unknown，经运行时校验；非法选项在任何 I/O 之前拒绝）。 */
 export interface CoreApplicationOptions {
+  /** Trusted static selection only; never read from settings, payloads or environment. */
+  readonly gitImplementation?: GitImplementation;
   /** Trusted minimum operational severity; defaults to info. */
   readonly logLevel?: LogLevel;
+  /** Trusted optional instance sink; absence leaves tracing disabled. */
+  readonly runTraceSink?: RunTraceSink;
   readonly debugHostInstanceId?: string;
   readonly debugSourceRevision?: string;
   /** Host sets this under the writer lock, before any trusted adapter factory runs. */
   readonly workStartupRecoveryRequired?: boolean;
+  /** Trusted command backend selection; never sourced from task/model input. */
+  readonly commandProcessBackend?: CommandProcessBackend;
   /** P07-3：可信维护占用资格；检查发生在各写事务内。 */
   readonly maintenanceGate?: MaintenanceWriteGate;
   /** Trusted static adapter assembly; never a settings/argv/env field. */
@@ -436,6 +445,7 @@ export interface CoreApplication {
   createWorkToolChannel(authority: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>): ReturnType<typeof createWorkToolChannel>;
   readonly workExecution: WorkExecution;
   readonly executionProgress: ReturnType<typeof createExecutionProgressLog>;
+  readonly runTrace: RunTraceObserver;
   readonly logger: StructuredLogger;
   closeDiagnostics(): Promise<boolean>;
   readonly workspaceCleanupRuntime: ReturnType<typeof createWorkspaceCleanupRuntime>;
@@ -608,8 +618,10 @@ export interface CoreApplication {
 }
 
 const ALLOWED_OPTION_KEYS = [
-  'debugHostInstanceId', 'debugSourceRevision', 'logLevel',
+  'gitImplementation',
+  'debugHostInstanceId', 'debugSourceRevision', 'logLevel', 'runTraceSink',
   'workStartupRecoveryRequired',
+  'commandProcessBackend',
   'maintenanceGate',
   'workRuntimeFactory',
   'workTaskVerificationFactory',
@@ -711,9 +723,14 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
   const context: ValidationContext = { operation: OPERATION };
   const object = requirePlainObject(options, context, 'options');
   rejectUnknownKeys(object, ALLOWED_OPTION_KEYS, context, 'options');
+  const gitAdapters = selectTrustedGitAdapters(object.gitImplementation);
   if (object.workStartupRecoveryRequired !== undefined && typeof object.workStartupRecoveryRequired !== 'boolean') {
     throw validationError(context, 'workStartupRecoveryRequired', 'Expected boolean');
   }
+  if (object.commandProcessBackend !== undefined && object.commandProcessBackend !== 'native' && object.commandProcessBackend !== 'execa') {
+    throw validationError(context, 'commandProcessBackend', 'native_or_execa');
+  }
+  const createProcessPort = createCommandProcessFactory(object.commandProcessBackend as CommandProcessBackend | undefined);
   const capabilityCatalog = requireCapabilityCatalog(object.capabilityCatalog, context);
   if (object.executionReadiness !== undefined && typeof object.executionReadiness !== 'function') {
     throw validationError(context, 'executionReadiness', 'Expected trusted offline inspection function');
@@ -837,6 +854,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
 
   const operationalLogging = createOperationalLogging({ level: object.logLevel as LogLevel | undefined });
   const logger = operationalLogging.logger.child({ stage: 'core', ...(object.debugHostInstanceId ? { hostInstanceId: object.debugHostInstanceId as string } : {}) });
+  let traceUsageReader: TraceUsageReader | undefined;
+  const runTrace = createRunTraceObserver({ readUsage: (ids, scope) => traceUsageReader?.(ids, scope) ?? Promise.resolve(undefined), sink: object.runTraceSink as RunTraceSink | undefined,
+    nowUtcMs: object.nowUtcMs as (() => number) | undefined });
   let openedDebug: ExecutionDebug | undefined;
   try {
     const debugIdentities = new Map<string, import('../ports/execution-debug.js').DebugScope>();
@@ -946,6 +966,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(maintenanceGate === undefined ? {} : { maintenanceGate }),
     }));
     const executionProgress = createExecutionProgressLog({ session, dataRoot: basePathService.dataRoot(),
+      ...(object.runTraceSink ? { onObservation: runTrace.observe, onAttemptResult: runTrace.finishAttempt } : {}),
       mirrorLogger: logger.child({ stage: 'execution' }),
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
       onError: () => { logger.log('warn', 'execution.progress.unavailable', { errorCode: 'execution_progress_log_unavailable' }); },
@@ -1077,7 +1098,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
 
-    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
+    const atomicStore = createSqliteAtomicCommandStore(session, nowUtcMs === undefined ? {} : { nowUtcMs }, { runPause: true, runStop: true });
     const verificationStore = createSqliteVerificationStore(session, nowUtcMs === undefined ? {} : { nowUtcMs });
     // P03-2 / F-006：执行输入准备服务（视图捕获 + 事务外采集/组装/发布 +
     // 正文复验；命令服务在同一装配内接线，最终重核/事件/回执在命令短写事务内）。
@@ -1186,6 +1207,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       }), { hostInstanceId: randomUUID(), ...(nowUtcMs === undefined ? {} : { now: nowUtcMs }),
         emit: event => {
           if (event.runId && executionProgress.observe(event)) return;
+          runTrace.observe(event);
           const fields = runObservationLogFields(event);
           if (fields) return logger.log('info', 'execution.progress.execution_preflight_completed', fields);
         },
@@ -1265,7 +1287,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       preparationPaths: pathService,
       planningInspectorForBinding: plannerInspector,
     });
-    const workspaceCommandProcess = executionDebug.instrument('process', createCommandProcessAdapter());
+    const workspaceCommandProcess = executionDebug.instrument('process', createProcessPort());
     const probeProcesses = createProbeProcessAdapter({ dataRoot: basePathService.dataRoot(), processes: workspaceCommandProcess });
     const confirmProbeIdentity = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
     if (typeof workspaceCommandProcess.recoverStop !== 'function') {
@@ -1327,7 +1349,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const workspaceGitLock = createQueuedGitPublicMetadataLock();
     const recoveryInspectorForCall = async (projectId: string) => {
       const binding = await stateStore.getRepositoryBinding(projectId);
-      return createWorkspaceInspector({
+      return gitAdapters.createWorkspaceInspector({
         authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
         processes: probeProcesses,
         confirmProcessIdentity: confirmProbeIdentity,
@@ -1338,7 +1360,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       store: recoverySnapshots,
       inspect: async (projectId, baseline) => (await recoveryInspectorForCall(projectId)).inspect(baseline),
       git: createRecoveryGitReader({
-        driverFor: () => createGitCommitDriver({
+        driverFor: () => gitAdapters.createGitCommitDriver({
           processes: probeProcesses,
           confirmProcessIdentity: confirmProbeIdentity,
         }),
@@ -1460,7 +1482,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     /** 按调用构造受界检查器：数据根 + 该次调用项目登记绑定的规范源路径。 */
     const workspaceInspectorForCall = async (projectId: string) => {
       const binding = await stateStore.getRepositoryBinding(projectId);
-      return createWorkspaceInspector({
+      return gitAdapters.createWorkspaceInspector({
         authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
         processes: probeProcesses,
         confirmProcessIdentity: confirmProbeIdentity,
@@ -1553,7 +1575,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           authority: workWorkspaceAuthority,
           resources: workResources,
           gitLock: workspaceGitLock,
-          preparer: createFeatureWorktreePreparer({ inspector, confirmProcessIdentity: confirm }),
+          preparer: gitAdapters.createFeatureWorktreePreparer({ inspector, confirmProcessIdentity: confirm }),
           verifyPreparationStop: verifyWorkspaceStop,
           publishEvidence: publishWorkspaceEvidence,
         }).prepare(input);
@@ -1569,7 +1591,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           { operation: 'PlanningWorkspace.ensure' },
           'binding.projectId',
         );
-        return createPlanningSnapshotWorktreePreparer({
+        return gitAdapters.createPlanningSnapshotWorktreePreparer({
           inspector: plannerInspector(await stateStore.getRepositoryBinding(projectId)),
           paths: pathService,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
@@ -1593,7 +1615,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         return createWorkspaceCleanerService({
           store: workspaceCleanerStore,
           gitLock: workspaceGitLock,
-          cleaner: createFeatureWorktreeCleaner({
+          cleaner: gitAdapters.createFeatureWorktreeCleaner({
             inspector,
             confirmProcessIdentity: confirmWorkspaceProcessIdentity(input.identity.projectId),
           }),
@@ -1606,7 +1628,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       journal:createWorkspaceCleanupJournal(session,nowUtcMs),
       confirmPush:async(_projectId,baseline,push,assertCurrent)=>{
         const remoteProbes=createProbeProcessAdapter({dataRoot:basePathService.dataRoot(),processes:workspaceCommandProcess,allowRemoteRead:true});
-        const driver=createGitCommitDriver({processes:remoteProbes,confirmProcessIdentity:confirmProbeIdentity}).open(baseline,assertCurrent);
+        const driver=gitAdapters.createGitCommitDriver({processes:remoteProbes,confirmProcessIdentity:confirmProbeIdentity}).open(baseline,assertCurrent);
         return await driver.remoteIdentity!(push.remote)===push.remote_digest
           && await driver.remoteHead!(push.remote,push.branch)===push.commit_sha;
       },
@@ -1640,7 +1662,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           store: workspaceDiscardStore,
           inspector,
           gitLock: workspaceGitLock,
-          discarder: createFeatureWorktreeDiscarder({
+          discarder: gitAdapters.createFeatureWorktreeDiscarder({
             inspector,
             confirmProcessIdentity: confirmWorkspaceProcessIdentity(input.projectId),
           }),
@@ -1657,7 +1679,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           store: workspaceDiscardStore,
           inspector,
           gitLock: workspaceGitLock,
-          discarder: createFeatureWorktreeDiscarder({
+          discarder: gitAdapters.createFeatureWorktreeDiscarder({
             inspector,
             confirmProcessIdentity: confirmWorkspaceProcessIdentity(input.projectId),
           }),
@@ -1770,7 +1792,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       finalizationFactory: identity => assembleFinalization({ ...identity, session, resources: workResources,
         planner: finalizationRetryPlanner, artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
         processes: closeoutProcesses, inspectorFor: workspaceInspectorForCall,
-        driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+        driverFor: (projectId, signal, observeStop) => gitAdapters.createGitCommitDriver({ signal, observeStop,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
         lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
         confirmProcessIdentity: async (projectId, process) => { await confirmWorkspaceProcessIdentity(projectId)(process); },
@@ -1780,7 +1802,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         ?? (identity => assembleWorkTaskVerification({ ...identity, session, resources: workResources,
         artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
         processes: workspaceCommandProcess, inspectorFor: workspaceInspectorForCall,
-        driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+        driverFor: (projectId, signal, observeStop) => gitAdapters.createGitCommitDriver({ signal, observeStop,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
         lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
         completion: () => taskVerificationCompletion,
@@ -1798,7 +1820,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       featureCloseoutFactory: identity => assembleFeatureCloseout({ ...identity, session, resources: workResources,
         artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
         processes: closeoutProcesses, inspectorFor: workspaceInspectorForCall,
-        driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+        driverFor: (projectId, signal, observeStop) => gitAdapters.createGitCommitDriver({ signal, observeStop,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
         lock: workspaceGitLock, stopControl: verificationStops, nowUtcMs,
         confirmProcessIdentity: async (projectId, process) => { await confirmWorkspaceProcessIdentity(projectId)(process); },
@@ -1813,6 +1835,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       capabilityCatalog, runtimeFactory: dataRestoreIsolation ? undefined : object.workRuntimeFactory as WorkRuntimeFactory | undefined,
       notificationWake: () => notificationRuntime.wake(), deliveryWake: () => batchFinalizationRuntime?.wake(),
       recordingMode: object.workRecordingMode as CoreApplicationOptions['workRecordingMode'], nowUtcMs, readReworkScene, startupRecovery,
+      onRunEntered: executionProgress.enterRun,
       ...(object.finalizationExecution === undefined ? {} : {
         finalizationExecution: object.finalizationExecution as FinalizationExecutionPort,
       }),
@@ -1824,7 +1847,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       }) }));
     /* P07-1 / F-008：受信补回执后恢复状态重评为 complete 时，恢复周期调度
      * （start 幂等；startup 时被 blocked 跳过的定时器在此补启）。 */
-    dagIntegration = assembleDagIntegration({session,dataRoot:basePathService.dataRoot(),artifacts:artifactStore,files:artifactFileStore,
+    dagIntegration = assembleDagIntegration({gitAdapters,session,dataRoot:basePathService.dataRoot(),artifacts:artifactStore,files:artifactFileStore,
       capabilityCatalog,
       runtimeFactory: dataRestoreIsolation ? undefined : object.gitAgentRuntimeFactory as ProductionGitAgentRuntimeFactory | undefined,
       publisher:workspacePublisher,processes:workspaceCommandProcess,lock:workspaceGitLock,nowUtcMs,
@@ -1838,6 +1861,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // WorkExecution.cancel 的既有受监督命令路径；Verifier 使用同一 CommandProcess
     // AbortSignal 停止路径。证据经既有 Artifact 发布，不写供应商私有存储。
     const executionStopControl = createExecutionStopControl({
+      runStopModel: true,
       atomic: atomicStore,
       attempts: createSqliteAttemptAccess(session),
       resources: workResources,
@@ -1863,7 +1887,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const commitTask = createSqliteTaskCommitter({ session, resources: workResources, stopVerifier: workspaceStopVerifier,
       publisher: workspacePublisher, files: artifactFileStore, stopControl: verificationStops,
       inspectorFor: workspaceInspectorForCall,
-      driverFor: (projectId, signal, observeStop) => createGitCommitDriver({ signal, observeStop,
+      driverFor: (projectId, signal, observeStop) => gitAdapters.createGitCommitDriver({ signal, observeStop,
         confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId) }),
       lock: workspaceGitLock, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }) });
     const taskVerificationCompletion = executionDebug.instrument('verification', createTaskVerificationCompletionService({
@@ -1898,7 +1922,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       confirmProcessIdentity: (projectId, process) => confirmWorkspaceProcessIdentity(projectId)(process),
       completion: () => taskVerificationCompletion, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
     }).recover;
-    const batchDeliveryRuntime = executionDebug.instrument('batch', assembleBatchDelivery({ session, dataRoot: basePathService.dataRoot(),
+    const batchDeliveryRuntime = executionDebug.instrument('batch', assembleBatchDelivery({ gitAdapters, session, dataRoot: basePathService.dataRoot(),
       capabilityCatalog,
       runtimeFactory: dataRestoreIsolation ? undefined : object.gitAgentRuntimeFactory as ProductionGitAgentRuntimeFactory | undefined,
       artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
@@ -1983,9 +2007,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       bindingFor: projectId => stateStore.getRepositoryBinding(projectId),
       async cleanerFor(projectId, confirm) {
         const binding = await stateStore.getRepositoryBinding(projectId);
-        const inspector = createWorkspaceInspector({ authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
+        const inspector = gitAdapters.createWorkspaceInspector({ authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
           confirmProcessIdentity: confirm });
-        return createFeatureWorktreeCleaner({ inspector, confirmProcessIdentity: confirm });
+        return gitAdapters.createFeatureWorktreeCleaner({ inspector, confirmProcessIdentity: confirm });
       },
       verifyProcessStop: verifyWorkspaceStop,
     });
@@ -2166,6 +2190,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       ...(nowUtcMs === undefined ? {} : { nowUtcMs }),
     });
 
+    traceUsageReader = async (ids, scope) => {
+      const report = await queryService.getFeatureReport(createLocalOwnerPrincipal(), { projectId: ids.projectId, featureId: ids.featureId });
+      return readReportTraceUsage(report, ids, scope);
+    };
+
     // P05-1 / F-011：规划上下文/候选只读授权查询（复用同一 queryStore 窄端口
     // 与既有预算/制品设施；候选正文与 F-006 提交入口同一完整性界）。
     const planningQueryService = createPlanningQueryService({
@@ -2201,7 +2230,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const baselineExecutionService = createBaselineExecutionService({
       commands: commandService, atomicStore, baselines: baselineStore, state: stateStore,
       inspector: repositoryInspector, workspace: baselineWorkspaceReader,
-      processes: createCommandProcessAdapter(), artifacts: artifactStore, files: artifactFileStore,
+      processes: workspaceCommandProcess, artifacts: artifactStore, files: artifactFileStore,
       repositoryGuard: createBaselineRepositoryGuard({ lock: gitPublicMetadataLock }),
       recoverPartialOutput: createBaselinePartialOutputReader(basePathService.dataRoot()),
       environmentDirectory: baselineEnvironmentDirectory,
@@ -2304,6 +2333,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       notificationProjection,
       notificationRuntime,
       executionProgress,
+      runTrace,
       logger,
       closeDiagnostics: () => operationalLogging.close().catch(() => false),
       workspaceCleanupRuntime,
@@ -2345,6 +2375,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
         if(batchDeliveryRuntime.activeCount()>0) throw new StorageError('conflict','CoreApplication.close','Batch 集成尚未确认停止');
         notificationRuntime.close();
         executionProgress.close();
+        runTrace.close();
         void executionDebug.close();
         void operationalLogging.close().catch(() => false);
         session.close();
@@ -2352,6 +2383,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     };
     return application;
   } catch (error) {
+    runTrace.close();
     try { await openedDebug?.close(); } catch { /* auxiliary cleanup */ }
     await operationalLogging.close().catch(() => false);
     try {

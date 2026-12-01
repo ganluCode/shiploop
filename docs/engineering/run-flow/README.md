@@ -1,6 +1,6 @@
 # Run 链路图
 
-按业务执行顺序查询 PRD、Phase、Feature、Planner、审批、Task、Git、验收与恢复判断，见 [全生命周期判断清单](lifecycle-checklist.md)。
+按业务执行顺序查询 PRD、Phase、Feature、Planner、审批、Task、Git、验收与恢复判断，见 [全生命周期判断清单](lifecycle-checklist.md)。三种 Runtime（Pi、Codex、Claude）在 Planner、Task、Feature 修复、并发集成、停止恢复与通知中的实际入口，以及 Runtime completed、Task passed、Feature delivery 与人工批准的边界，见 [三 Runtime 执行链路与完成语义](harness-runtimes.md)。
 
 直接在浏览器打开同目录 `index.html`，无需服务端、构建或联网。HTML、数据、样式和渲染脚本需一起保留。此页只描述源码行为，不连接 Host，不读取生产数据库，不执行模型、Git 或恢复命令。
 
@@ -18,6 +18,7 @@
 | 文件 | 修改时机 |
 | --- | --- |
 | `flow-data.js` | 行为变化时改对应 gate / reason / view，通常只需局部修改。稳定 ID 不随文案变化。 |
+| `harness-runtimes.md` | Harness Runtime 装配、各阶段入口、完成语义或证据所有权变化时。 |
 | `source-snapshot.js` | 完成源码审阅后由命令生成，不手填哈希或行号。 |
 | `viewer.js` / `viewer.css` | 仅交互或布局改变时修改，普通 Bug 修复无需改。 |
 | `index.html` | 页面外壳，通常不变。 |

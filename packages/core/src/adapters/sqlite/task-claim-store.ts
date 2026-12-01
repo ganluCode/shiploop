@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evaluateTaskDag } from '../../application/task-dag.js';
-import { resolveTaskRuntimeStrategy } from '../../application/task-runtime-strategy.js';
+import { resolveTaskRuntimeStrategy, resolveTaskConfigurationSnapshot } from '../../application/task-runtime-strategy.js';
+import { DEFAULT_TASK_MAX_CODE_ATTEMPTS } from '../../ports/execution-budget.js';
 import { computeExecutionStrategyCopyDigest } from '../../ports/execution-input-prepare.js';
 import { mergeEffectiveSettings } from '../../application/effective-settings.js';
 import { validateAttemptRecord, validateWorkspaceLeaseRecord } from '../../ports/attempt-store.js';
@@ -22,7 +23,30 @@ import { createSqliteWorkResourceAccess } from './work-resources.js';
 import { createSqliteStateAccess } from './state-store.js';
 import type { SqliteStorageSession } from './session.js';
 
+import type { TaskRecord, FeatureRecord } from '../../ports/plan-store.js';
+import type { ExecutionInputPreparationView, PreparedExecutionInputGroup } from '../../ports/execution-input-prepare.js';
+
 const operation = 'TaskClaim.claimTask';
+
+/** Pure portion of the committing claim gate, also usable with bounded claim-port tests. */
+export function assertTaskClaimConfiguration(task: TaskRecord, settings: ExecutionInputPreparationView['settings'],
+  feature: FeatureRecord, snapshot: PreparedExecutionInputGroup, codeAttemptsUsed: number): void {
+  const fail = (eligibility: string): never => {
+    throw new StorageError('conflict', operation, 'Task claim rejected: not_ready', { details: { reason: 'not_ready', eligibility } });
+  };
+  if (snapshot.strategyBinding !== 'task_start') return;
+  const boundaryStrategy = resolveTaskRuntimeStrategy(task, settings, feature);
+  if (codeAttemptsUsed >= (boundaryStrategy.executionConfig.maxCodeAttempts ?? DEFAULT_TASK_MAX_CODE_ATTEMPTS)) fail('budget_exhausted');
+  if (snapshot.strategyBinding === 'task_start') {
+    const { schemaVersion: _version, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
+      harness: _harness, fallbacks: _fallbacks, fallbackPolicy: _policy, ...selected } = boundaryStrategy.executionConfig;
+    if (!isDeepStrictEqual(selected, snapshot.selectedStrategy)) fail('selected_strategy_changed');
+    if (computeExecutionStrategyCopyDigest(boundaryStrategy) !== snapshot.digests.strategyCopyDigest) fail('input_identity_changed');
+  }
+  if (snapshot.configuration !== undefined
+    && resolveTaskConfigurationSnapshot(task, settings, feature, boundaryStrategy).digest !== snapshot.configuration.digest) fail('task_configuration_changed');
+}
+
 
 /** No workspace preparation, Git, process or Runtime I/O belongs in this adapter. */
 export function createSqliteTaskClaimStore(session: SqliteStorageSession, options: {
@@ -129,11 +153,7 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             fail(reason === 'resource_busy' ? 'resource_busy' : 'not_ready', { eligibility: reason });
           }
           const snapshot = valid.inputSnapshot;
-          if (snapshot.strategyBinding === 'task_start') {
-            const { schemaVersion: _version, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
-              fallbacks: _fallbacks, fallbackPolicy: _policy, ...selected } = resolveTaskRuntimeStrategy(task, view.settings).executionConfig;
-            if (!isDeepStrictEqual(selected, snapshot.selectedStrategy)) fail('not_ready', { eligibility: 'selected_strategy_changed' });
-          }
+          assertTaskClaimConfiguration(task, view.settings, view.plan.feature, snapshot, fact.codeAttemptsUsed);
           const memberApproval=Array.isArray(view.batch.configSnapshot.members)
             ? (view.batch.configSnapshot.members as {featureId:string;approval?:Record<string,unknown>}[]).find(member=>member.featureId===view.run.featureId)?.approval : undefined;
           const approval = memberApproval ?? view.batch.configSnapshot.approval as Record<string, unknown>;
@@ -145,9 +165,8 @@ export function createSqliteTaskClaimStore(session: SqliteStorageSession, option
             || snapshot.taskId !== valid.taskId || snapshot.approval.planDigest !== approval.planDigest
             || snapshot.approval.decisionId !== approval.decisionId
             || snapshot.approval.checkPolicyDigest !== approval.checkPolicyDigest
-            || snapshot.digests.strategyCopyDigest !== (snapshot.strategyBinding === 'task_start'
-              ? computeExecutionStrategyCopyDigest(resolveTaskRuntimeStrategy(task, view.settings))
-              : strategies.find(t => t.taskId === valid.taskId)?.digest)
+            || (snapshot.strategyBinding !== 'task_start'
+              && snapshot.digests.strategyCopyDigest !== strategies.find(t => t.taskId === valid.taskId)?.digest)
             || snapshot.digests.permissionsDigest !== permissions.find(t => t.taskId === valid.taskId)?.digest) {
             fail('not_ready', { eligibility: 'input_identity_changed' });
           }

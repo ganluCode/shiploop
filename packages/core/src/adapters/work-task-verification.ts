@@ -64,9 +64,9 @@ export function recordTaskVerificationFailure(session: SqliteStorageSession, att
   });
 }
 
-export function selectFrozenTaskChecks(copy: unknown, taskId?: string) {
+export function selectFrozenTaskChecks(copy: unknown, taskId?: string, featureId?: string) {
   const policy = validateConfirmedTaskVerificationPolicy(copy ?? {}, { operation: 'WorkTaskVerification.policy' });
-  const checks = localTaskChecks(policy, taskId);
+  const checks = localTaskChecks(policy, taskId, featureId);
   if (!checks.length || !checks.some(check => check.required)) {
     throw new StorageError('conflict', 'WorkTaskVerification.policy', 'Confirmed local Task checks are required',
       { details: { reason: 'task_check_policy_missing' } });
@@ -99,10 +99,10 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const view = atomic.transact('TaskVerification.authorize', tx => {
         const run = tx.getExecutionRun(projectId, attempt.runId);
         const batch = tx.getExecutionBatch(projectId, run.batchId);
-        if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
-          || !['queued', 'running', 'paused'].includes(run.status)
+        // Pause fences new claims; the current Attempt still verifies and commits.
+        if (!['queued', 'running', 'pausing', 'paused'].includes(run.status)
           || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
-          || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+          || !['queued', 'running', 'pausing'].includes(batch.status)) fail('verification_control_blocked');
         return { run, batch };
       });
       const deadline = Math.min(view.batch.deadlineAtUtcMs, runDeadlineUtcMs(view.run, now()));
@@ -110,7 +110,7 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const body = await verifier.readVerifiedContent(projectId, attempt.inputSnapshot.group.snapshot.artifactId);
       const snapshot = JSON.parse(Buffer.from(body.content).toString('utf8'));
       if (snapshot.projectId !== projectId || snapshot.taskId !== attempt.taskId) fail('verification_snapshot_identity');
-      const checks = selectFrozenTaskChecks(snapshot.checkPolicy?.copy, attempt.taskId);
+      const checks = selectFrozenTaskChecks(snapshot.checkPolicy?.copy, attempt.taskId, attempt.featureId);
       debugEvent('verification.selected', { projectId, runId: attempt.runId, taskId: attempt.taskId, attemptId: attempt.id,
         checks, policyDigest: snapshot.checkPolicy.digest });
       if (!attempt.diagnosticRef) fail('runtime_evidence_missing');
@@ -141,10 +141,10 @@ export function assembleWorkTaskVerification(options: Dependencies & {
         atomic.transact('TaskVerification.control', tx => {
           const run = tx.getExecutionRun(projectId, attempt.runId);
           const batch = tx.getExecutionBatch(projectId, run.batchId);
-          if (run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
-            || !['queued', 'running', 'paused'].includes(run.status)
+          // Pause fences new claims; the current Attempt still verifies and commits.
+          if (!['queued', 'running', 'pausing', 'paused'].includes(run.status)
             || (run.status === 'paused' && run.reason !== 'verification_not_assembled')
-            || !['queued', 'running'].includes(batch.status)) fail('verification_control_blocked');
+            || !['queued', 'running', 'pausing'].includes(batch.status)) fail('verification_control_blocked');
         });
       };
       const executor = createNodeTaskVerificationExecutor({ atomic, verification, processes: options.processes, reportTargets: 'check',

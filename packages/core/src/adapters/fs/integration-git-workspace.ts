@@ -132,6 +132,11 @@ export function createIntegrationGitWorkspace(options: {
 
   async function run(cwd: string, args: readonly string[], input: IntegrationWorkspacePrepareInput,
     allowedExitCodes: readonly number[] = [0], stdin?: Uint8Array, beforeLaunch?: () => void): Promise<GitResult> {
+    if (await safeRealpath(cwd) !== cwd) throw new IntegrationGitError('path_changed');
+    const commonDir = input.plan.target.gitCommonDir;
+    if (await safeRealpath(commonDir) !== commonDir
+      || (!matchesRepositoryIdentity(deriveObservedRepoIdentity(commonDir), input.plan.target.repoIdentity)
+        && deriveRepoIdentity(commonDir) !== input.plan.target.repoIdentity)) throw new IntegrationGitError('repo_identity_changed');
     let handle;
     try {
       handle = await processes.start({
@@ -253,7 +258,7 @@ export function createIntegrationGitWorkspace(options: {
     return Object.freeze({ workspaceId: state.workspaceId, ownerId: state.input.owner.ownerId,
       ownerVersion: state.input.owner.ownerVersion, path: state.input.integrationPath,
       gitCommonDir: state.input.plan.target.gitCommonDir, repoIdentity: state.input.plan.target.repoIdentity,
-      targetBase: state.input.plan.target.baseCommit, plan: state.input.plan, gitIdentity: state.input.gitIdentity,
+      targetBase: state.input.plan.target.baseCommit, plan: structuredClone(state.input.plan), gitIdentity: { ...state.input.gitIdentity },
       status, currentHead, steps: [...steps], facts: workspaceFacts });
   }
   function outcome(status: IntegrationWorkspaceOutcome['status'], reason: IntegrationWorkspaceReason | null,
@@ -279,6 +284,8 @@ export function createIntegrationGitWorkspace(options: {
   async function prepare(input: IntegrationWorkspacePrepareInput): Promise<IntegrationWorkspaceOutcome> {
     let state: State | undefined;
     try {
+      // Retain the admitted SHA/order even if the caller later reuses its input object.
+      input = { ...input, plan: structuredClone(input.plan), owner: { ...input.owner }, gitIdentity: { ...input.gitIdentity } };
       if (!input.plan || !input.plan.target || !input.integrationPath || !isAbsolute(input.integrationPath)
         || input.integrationPath.includes('\0') || input.integrationPath === input.plan.target.canonicalPath
         || inside(input.plan.target.canonicalPath, input.integrationPath)
@@ -412,7 +419,9 @@ export function createIntegrationGitWorkspace(options: {
       if ((workspace.status !== 'ready' && workspace.status !== 'succeeded') || workspace.steps.length !== state.input.plan.mergeOrder.length) {
         return outcome('blocked', 'workspace_not_clean', workspace);
       }
+      await verifyTarget(state.input);
       const current = await facts(state.input.integrationPath, state.input);
+      if (current.head !== workspace.currentHead) return outcome('blocked', 'workspace_head_drift', workspace);
       if (current.statusPorcelain !== '' || current.unresolvedPaths.length > 0) return outcome('blocked', 'workspace_not_clean', workspace);
       if (await lockPresent(state.privateGitDir, state.source.commonDir, state.input)) return outcome('blocked', 'git_lock_present', workspace);
       if (!(await sourceUnchanged(state, state.input))) return outcome('blocked', 'source_changed', workspace);
@@ -432,6 +441,7 @@ export function createIntegrationGitWorkspace(options: {
   }
   async function resume(input: IntegrationWorkspacePrepareInput, workspace: IntegrationWorkspaceHandle): Promise<IntegrationWorkspaceOutcome> {
     try {
+      input = { ...input, plan: structuredClone(input.plan), owner: { ...input.owner }, gitIdentity: { ...input.gitIdentity } };
       if (input.integrationPath !== workspace.path || !isDeepStrictEqual(input.plan, workspace.plan)
         || workspace.ownerId !== input.owner.ownerId || workspace.ownerVersion !== input.owner.ownerVersion) throw new IntegrationGitError('workspace_not_owned');
       const source = await verifyTarget(input);

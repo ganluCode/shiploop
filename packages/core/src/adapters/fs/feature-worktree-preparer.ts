@@ -11,6 +11,9 @@ import { WorkspaceInspectionError } from '../../ports/workspace-inspector.js';
 import { validateWorkspaceBaseline } from '../../ports/workspace.js';
 import { verifyPreparationDirectoryIdentity } from './preparation-directory-identity.js';
 import { redactOutputText } from '../../application/output-redaction.js';
+import { deriveObservedRepoIdentity } from './repository-inspector.js';
+import { matchesRepositoryIdentity } from './repository-identity.js';
+import { deriveRepoIdentity } from '../../ports/repository-inspector.js';
 
 export function createFeatureWorktreePreparer(options: {
   readonly inspector: WorkspaceInspector;
@@ -45,9 +48,19 @@ export function createFeatureWorktreePreparer(options: {
         const endedAtUtcMs = Date.now();
         return { startedAtUtcMs, endedAtUtcMs, durationMs: endedAtUtcMs - startedAtUtcMs, exitCode, signal };
       }
+      async function verifyBinding() {
+        if (binding.id !== baseline.repositoryBindingId || binding.bindingRevision !== baseline.repositoryBindingRevision
+          || binding.repoIdentity !== baseline.repoIdentity || binding.gitCommonDir !== baseline.gitCommonDir) {
+          throw new Error('repository_binding_mismatch');
+        }
+        if (await realpath(binding.canonicalPath) !== binding.canonicalPath
+          || await realpath(baseline.gitCommonDir) !== baseline.gitCommonDir) throw new Error('source_path_changed');
+        if (!matchesRepositoryIdentity(deriveObservedRepoIdentity(baseline.gitCommonDir), baseline.repoIdentity)
+          && deriveRepoIdentity(baseline.gitCommonDir) !== baseline.repoIdentity) throw new Error('repo_identity_changed');
+      }
       async function git(args: string[], allowed = [0], mutating = false) {
         admit();
-        if (await realpath(binding.canonicalPath) !== binding.canonicalPath) throw new Error('source_path_changed');
+        await verifyBinding();
         const previouslyIsolated = isolated;
         // A startup/result exception cannot prove that the supervised group stopped.
         isolated = true;
@@ -61,7 +74,10 @@ export function createFeatureWorktreePreparer(options: {
           maxInputBytes: 65_536, maxOutputBytes: options.maxOutputBytes ?? 1024 * 1024,
           timeoutMs: options.timeoutMs ?? 30_000 }, async identity => {
             if (mutating) persist(() => checkpoint.recordProcess(identity));
-            return options.confirmProcessIdentity(identity);
+            const receipt = await options.confirmProcessIdentity(identity);
+            await verifyBinding();
+            admit();
+            return receipt;
           });
         const chunks: Buffer[] = [];
         const stderr: Buffer[] = [];

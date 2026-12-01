@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "kind": "shiploop.p09-11.f012.evidence-index",
+  "feature": "P09-11",
+  "task": "F-012",
+  "requirements": {
+    "artifactId": "0fb97533-9197-41f7-b072-ba96bb86e5ca",
+    "version": 1,
+    "sha256": "67ab94c5d0abb07c1863a717869c6fd20df3465cf9a90cf8091fab84fa915022",
+    "scope": "固定受管 requirements；本文件不复制正文"
+  },
+  "nodeMatrix": [
+    {"version":"22.19.0","supported":"^22.19.0","taskLocal":"executed","featureGate":"not_run","phaseMatrix":"not_run","ci":"not_run"},
+    {"version":"24.14.1","supported":"^24.14.1","taskLocal":"not_run","featureGate":"not_run","phaseMatrix":"not_run","ci":"not_run"},
+    {"version":"26.7.0","supported":"^26.7.0","taskLocal":"not_run","featureGate":"not_run","phaseMatrix":"not_run","ci":"not_run"}
+  ],
+  "platformMatrix": [{"platform":"macOS","taskLocalDocCheck":"executed","processCrossLayer":"not_run","phaseMatrix":"not_run","ci":"not_run"}],
+  "taskLocalCheck": {
+    "command":"/Users/ganlu/.nvm/versions/node/v22.19.0/bin/node packages/core/src/adapters/process/scoped-check.ts p09-f11-t012 test/modules/p09/f11/t012.test.ts",
+    "node":"22.19.0","status":"executed","exitCode":0,"testCount":4,
+    "evidence":"Task 局部仅检查场景组装、证据格式、索引引用及失败不误标通过"
+  },
+  "layers": [
+    {"id":"task-local","status":"executed","scope":"test/modules/p09/f11/t012.test.ts only","evidence":"定向检查；不运行真实跨层场景"},
+    {"id":"feature-gate","status":"not_run","scope":"P09-11 Task 索引并集及 typecheck/build/check:boundaries","evidence":"由 Core 按受信配置执行；本 Task 未运行"},
+    {"id":"phase-integration","status":"not_run","scope":"真实 SQLite/Git/Host/HostClient/进程与跨层故障场景","evidence":"Phase 必需集登记但未运行"},
+    {"id":"ci-full-repo","status":"not_run","scope":"全仓回归与 Node 22/24/26 矩阵","evidence":"本 Feature 未执行，交 P09-13 独立授权"}
+  ],
+  "evidence": [
+    {"path":"test/helpers/harness-config-f012/matrix.ts","role":"F-012 场景、层级和证据数据","sha256":"36abc727abe21ba485d169b1189920a827351157d5cbb9dc2595ba479cfd6271"},
+    {"path":"test/modules/p09/f11/t001.test.ts","role":"配置解析 Task 测试","sha256":"fb9d788b6a595f5b8a8bfb0a3b8d04863fc6bf4da884c4b7a9920138af275188"},
+    {"path":"test/modules/p09/f11/t002.test.ts","role":"分层 effective Task 测试","sha256":"68396f686f82e7755d6085bec58c35063bd3fbe672fcd0d81643d6c441d8401b"},
+    {"path":"test/modules/p09/f11/t003.test.ts","role":"命令事务 Task 测试","sha256":"d0fe6a2039ce42f05c71f27b1b7e838f96f837382c09560bf9b066c0e97450c0"},
+    {"path":"test/modules/p09/f11/t004.test.ts","role":"配置文件与 watch Task 测试","sha256":"492b3f0bdae46fd146bd200c7c44b520f2ba55e460af27521a4c516bd2e15f84"},
+    {"path":"test/modules/p09/f11/t005.test.ts","role":"Runtime 能力 Task 测试","sha256":"112481a9db73d5e94648e326968b18a3cc88b1bf45ec4ea65b3f600156c5913f"},
+    {"path":"test/modules/p09/f11/t006.test.ts","role":"凭据诊断 Task 测试","sha256":"8a261f100e3416bfb9e30ef05f83708c0d3408556ab1d5144aaf0c3b7004f534"},
+    {"path":"test/modules/p09/f11/t007.test.ts","role":"Task 冻结 Task 测试","sha256":"a8a57d0c4a0bcf96717766ee4b23391dc3b0f1ad22caff22dbac3a781feb7394"},
+    {"path":"test/modules/p09/f11/t008.test.ts","role":"输入摘要 Task 测试","sha256":"37b5890cddc653540638621f96130c8142800e8bf38d6fa627711c61c8cf5088"},
+    {"path":"test/modules/p09/f11/t009.test.ts","role":"装配接线 Task 测试","sha256":"ea205d8e02e52f4349052fe70c366890cd3b122a89f16f9a1af60e1b6b50f170"},
+    {"path":"test/modules/p09/f11/t010.test.ts","role":"CLI 配置入口 Task 测试","sha256":"46ff59c72b7175ff09b78f9c5e35d5f884dbed8629b5ba69400c2412e35c23fd"},
+    {"path":"test/modules/p09/f11/t011.test.ts","role":"跨层装配与失败边界 Task 测试","sha256":"da109c44ee99fa5b137f6b142ffa017d7af31824ce0a5dc76f95b1322d6c648c"},
+    {"path":"test/modules/p09/f11/t012.test.ts","role":"F-012 索引、证据和 not_run 守护","sha256":"9a7718c99df6c68d9764c525765d89b262923252a9b9bceeacb220ca88f37608"}
+  ],
+  "absentAssets": [{"path":"test/phase/p09/harness-configuration.test.ts","registeredBy":"F-012","reason":"Phase 真实配置跨层入口已登记，当前 Task 不创建或运行；不得以局部单元绿灯替代"}],
+  "featureGateAttempt": {"status":"not_run","note":"本 Task 未执行 Feature 门禁"},
+  "phaseIntegration": {"status":"not_run","scenarios":"CFG-LAYERS-YAML-JSON, CFG-WATCH-CAS-BARRIER, TX-CAS-ROLLBACK-REPLAY, FREEZE-SESSION-A-TASK-B, REJECT-PROCESS-BOUNDARY, DELIVERY-EVIDENCE-P09-13"},
+  "productionModels": "not_run",
+  "ownerConfirmation": "pending"
+}

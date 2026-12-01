@@ -98,6 +98,9 @@ export function superviseExecution(input: {
       receipt => { cancel = receipt.accepted ? 'accepted' : 'rejected'; },
       () => { cancel = 'failed'; },
     );
+    // v2 stop controls resources independently of cancellation acceptance/result.
+    // Its evidence also settles the session's compatibility stopped observation.
+    if (input.runtime.stop) void Promise.resolve().then(() => input.runtime.stop!()).catch(() => undefined);
     resolveStop();
   };
   const elapsed = (): number => Math.max(0, Math.round(performance.now() - observedFromMs));
@@ -174,7 +177,13 @@ export function superviseExecution(input: {
       drainedAndClean = cleanupConfirmed && observations !== undefined && (recording?.status === 'fulfilled'
         || (recording?.status === 'rejected' && recording.reason instanceof WorkEvidenceRecordingError
           && recording.reason.cleanupStatus === 'confirmed'));
-      if (!cleanupConfirmed) input.quarantine();
+      // An acknowledged cancellation abort may close recording with an honest gap.
+      // Required storage/coverage failures must retain occupancy even after process cleanup.
+      const recordingBlocked = recording === null || (recordingRequiresStop(recording)
+        && !(recording.status === 'rejected' && recording.reason instanceof WorkEvidenceRecordingError
+          && recording.reason.reason === 'aborted' && !recording.reason.safeStopRequired));
+      const releaseConfirmed = cleanupConfirmed && !recordingBlocked;
+      if (!releaseConfirmed) input.quarantine();
       const recordingFlushed = recording?.status === 'fulfilled';
       // The controller's reason augments raw observations, preserving known usage and unknown fields.
       const control: RuntimeControlFacts | undefined = reason === null ? undefined : {
@@ -196,11 +205,12 @@ export function superviseExecution(input: {
       if (!receipt.resultSaved) throw new Error('result_not_saved');
       persisted = true;
       let retained = false;
-      const routed = cleanupConfirmed && receipt.status === 'failed' && receipt.disposition === 'applied'
+      const routed = releaseConfirmed && control?.reason !== 'service_close'
+        && receipt.status === 'failed' && receipt.disposition === 'applied'
         && recording !== null && !recordingRequiresStop(recording)
         && await input.options.routeFailure?.({ request: input.request, result, recording,
           stopped: stopped ?? null, receipt, ...(control ? { control } : {}) }) === true;
-      if (cleanupConfirmed && receipt.status !== 'verifying' && !routed) {
+      if (releaseConfirmed && receipt.status !== 'verifying' && !routed) {
         const evidenceRef = input.evidenceRef();
         if (evidenceRef === null) throw new Error('missing_settlement_evidence');
         const retentionReason: WorkspaceRetentionReason = receipt.status === 'cancelled' ? 'cancelled'
@@ -214,8 +224,9 @@ export function superviseExecution(input: {
           featureId: input.request.featureId, reason: retentionReason, evidenceRef });
         retained = true;
       }
-      return { stopConfirmed: confirmed, persisted: true, retained, error: cleanupConfirmed ? null : 'cleanup_unconfirmed', shutdownSafe: drainedAndClean,
-        recordingFlushed: recordingFlushed || persisted,
+      return { stopConfirmed: confirmed, persisted: true, retained,
+        error: !cleanupConfirmed ? 'cleanup_unconfirmed' : recordingBlocked ? 'recording_incomplete' : null, shutdownSafe: drainedAndClean,
+        recordingFlushed: !recordingBlocked && (recordingFlushed || persisted),
         exitCode: observedExit, signal: observedSignal, forced: observedForced };
     } catch {
       input.quarantine();

@@ -24,7 +24,10 @@ export function createProgressEmitter(options: { logger?: StructuredLogger; appe
       fields = projection.fields;
       if (summary.observation) {
         const observationFields = runObservationLogFields(summary.observation);
-        if (observationFields) {
+        const correlationKeys = ['projectId', 'phaseId', 'featureId', 'taskId', 'runId', 'attemptId', 'sessionId', 'batchId'] as const;
+        const matching = observationFields && observationFields.runId === fields.runId && correlationKeys.every(key =>
+          fields[key] === undefined || observationFields[key] === undefined || fields[key] === observationFields[key]);
+        if (observationFields && matching) {
           const merged = projectLogFields({ ...fields, ...observationFields });
           if (merged.ok) {
             fields = merged.fields;

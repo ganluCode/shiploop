@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createStaticRuntimeCapabilityCatalog, RuntimeError } from 'shiploop-core';
 import type { CommandProcessHandle, RuntimeExecutionRequest, WorkResourceSnapshot } from 'shiploop-core';
 import { createCommandProcessAdapter } from 'shiploop-core/assembly';
-import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
+import type { CommandProcessBackend, WorkRuntimeFactory } from 'shiploop-core/assembly';
 import { createPiWorkRuntimeFactory } from './pi-work-runtime.js';
 import { readProductionPiConfig } from './production-pi-config.js';
 import { parseProductionPiConfig } from './production-pi-config.js';
@@ -39,7 +39,8 @@ export interface ProductionPiBootstrap {
 }
 
 /** Returns an empty catalog until the operator explicitly installs private pi/runtime.json. */
-export async function productionPiOptions(dataRoot: string): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+export async function productionPiOptions(dataRoot: string, commandProcessBackend: CommandProcessBackend = 'native'): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+  if (commandProcessBackend !== 'native' && commandProcessBackend !== 'execa') throw new TypeError('Unknown command execution backend');
   dataRoot = existsSync(dataRoot) ? realpathSync(dataRoot) : dataRoot;
   const config = readProductionPiConfig(dataRoot);
   if (!config) return { capabilityCatalog: createStaticRuntimeCapabilityCatalog([]), executionReadiness: productionExecutionReadiness(dataRoot) };
@@ -57,7 +58,7 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
   let effectiveSettings: Parameters<WorkRuntimeFactory>[0]['effectiveSettings'];
   const workRuntimeFactory: WorkRuntimeFactory = context => {
     if (context.effectiveSettings) effectiveSettings = context.effectiveSettings;
-    const processPort = createCommandProcessAdapter();
+    const processPort = createCommandProcessAdapter({ backend: commandProcessBackend });
     const handles = new Map<string, CommandProcessHandle>();
     const proofs = new WeakMap<object, WorkResourceSnapshot>();
     const base = createPiWorkRuntimeFactory({
@@ -144,13 +145,23 @@ export async function productionPiOptions(dataRoot: string): Promise<Pick<HostSt
             }
           }
           const projectSkills = gitAgent ? undefined : await context.loadSelectedSkills?.(request.projectId);
-          const projectPolicies = context.effectiveSettings?.(request.projectId).policies;
-          const execution = { ...config.execution, ...projectPolicies?.piExecution?.value };
+          const frozenConfiguration = context.executionConfiguration?.(request);
+          const projectPolicies = frozenConfiguration === undefined
+            ? context.effectiveSettings?.(request.projectId).policies
+            : undefined;
+          const piAgent = frozenConfiguration?.payload.policies?.piAgent ?? projectPolicies?.piAgent?.value;
+          const piExecution = frozenConfiguration?.payload.policies?.piExecution ?? projectPolicies?.piExecution?.value;
+          const harness = frozenConfiguration?.payload.harness;
+          if (harness?.codemode === true && piExecution?.codemode === false) {
+            throw new RuntimeError('permission', 'production_harness_codemode_denied');
+          }
+          const execution = { ...config.execution, ...piExecution,
+            ...(harness?.codemode === undefined ? {} : { codemode: harness.codemode }) };
           for (const key of ['maxRequests', 'commandTimeoutMs'] as const) {
             if (config.execution?.[key] !== undefined && execution[key] !== undefined) execution[key] = Math.min(config.execution[key]!, execution[key]!);
           }
           const invocationConfig = parseProductionPiConfig({ ...config,
-            pi_agent: { ...config.pi_agent, ...projectPolicies?.piAgent?.value }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
+            pi_agent: { ...config.pi_agent, ...piAgent }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
           const bootstrap: ProductionPiBootstrap = { config: invocationConfig, dataRoot, cwd, invocationId: request.invocationId, bodies, projectSkills,
             requiredInputs: requiredInputs.map(body => body.ref),
             ...(projectDocuments ? { projectDocuments } : {}),

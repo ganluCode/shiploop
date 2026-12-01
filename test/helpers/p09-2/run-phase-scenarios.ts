@@ -43,10 +43,17 @@ async function queryNodes(read: (after?: string) => Promise<DebugPage>, runId: s
   throw new Error('observation_pagination_budget');
 }
 
-async function oneScenario(scenario: RunScenarioId, debug: boolean, directory: string, commit: string) {
+export interface RunScenarioHooks {
+  readonly traceCollectorUrl?: string;
+  readonly onStarting?: (debug: boolean, directory: string) => void;
+  readonly onCollected?: (facts: ScenarioFacts, debug: boolean, directory: string,
+    files: readonly { name: string; text: string }[], inspected: unknown) => void | Promise<void>;
+}
+async function oneScenario(scenario: RunScenarioId, debug: boolean, directory: string, commit: string, hooks: RunScenarioHooks = {}) {
   mkdirSync(directory, { recursive: true });
   validateRunScenario(scenario);
-  const f = await openLoggingFixture({ group: 'normal-query', fault: 'none', evidenceDir: directory, debug, runScenario: scenario });
+  hooks.onStarting?.(debug, directory);
+  const f = await openLoggingFixture({ group: 'normal-query', fault: 'none', evidenceDir: directory, debug, runScenario: scenario, ...(hooks.traceCollectorUrl ? { traceCollectorUrl: hooks.traceCollectorUrl } : {}) });
   let client: Awaited<ReturnType<typeof connectToHost>> | undefined;
   let result: ScenarioEvidence['outcome'] = 'fail';
   let facts: ScenarioFacts | undefined;
@@ -150,6 +157,7 @@ async function oneScenario(scenario: RunScenarioId, debug: boolean, directory: s
       git: { baseHead, head: git(['rev-parse', 'HEAD'], path).trim(), status: git(['status', '--porcelain'], path),
         remoteRef: f.remoteRef(branch), commits: git(['rev-list', 'HEAD'], path).trim().split('\n') } };
     assertScenarioFacts(facts, commit, scenario);
+    await hooks.onCollected?.(facts, debug, directory, files, inspected);
     assert.equal(git(['rev-parse', 'HEAD'], source).trim(), commit, 'tested commit changed');
     assert.equal(git(['status', '--porcelain'], source).trim(), '', 'tested source changed');
     const artifacts = [save('sqlite', { snapshot: facts.snapshot, durable: facts.durable }), save('git', facts.git),
@@ -181,7 +189,7 @@ async function oneScenario(scenario: RunScenarioId, debug: boolean, directory: s
 }
 
 /** All debug variants own fresh repositories, DBs, Host children and evidence directories. */
-export async function runRunScenario(scenario: RunScenarioId, directory: string) {
+export async function runRunScenario(scenario: RunScenarioId, directory: string, hooks: RunScenarioHooks = {}) {
   const definition = validateRunScenario(scenario);
   const commit = git(['rev-parse', 'HEAD'], source).trim();
   assert.equal(git(['status', '--porcelain'], source).trim(), '', 'Phase evidence requires a clean tested commit');
@@ -190,7 +198,7 @@ export async function runRunScenario(scenario: RunScenarioId, directory: string)
   try {
     for (const item of cases) {
       item.result = 'fail';
-      await oneScenario(scenario, item.debug, join(directory, item.debug ? 'debug-on' : 'debug-off'), commit);
+      await oneScenario(scenario, item.debug, join(directory, item.debug ? 'debug-on' : 'debug-off'), commit, hooks);
       item.result = 'passed';
     }
   } finally {

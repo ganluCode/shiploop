@@ -687,7 +687,12 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
       const serialized = JSON.stringify(current);
       // Settings may contain many confirmed checks. Keep the immutable receipt
       // bounded; the full current payload remains available via settings.get.
-      const result = Buffer.byteLength(serialized, 'utf8') <= RECEIPT_RESULT_MAX_BYTES ? current : {
+      const result = Buffer.byteLength(serialized, 'utf8') <= RECEIPT_RESULT_MAX_BYTES - 100 ? {
+        ...current,
+        ...(record.payload.objectOverrides === undefined ? {} : {
+          payloadDigest: createHash('sha256').update(JSON.stringify(current.payload)).digest('hex'),
+        }),
+      } : {
         scope: current.scope, schemaVersion: current.schemaVersion, revision: current.revision,
         payloadOmitted: true, payloadDigest: createHash('sha256').update(JSON.stringify(current.payload)).digest('hex'),
       };
@@ -715,6 +720,22 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
       return conflict({ reason: 'stale_dependency', entityType });
     };
 
+    const validateObjects = (): void => {
+      if (envelope.scope.kind !== 'project') return;
+      const projectId = envelope.scope.projectId;
+      for (const kind of ['phase', 'feature', 'task'] as const) {
+        const overrides = envelope.payload.objectOverrides;
+        const ids = [...Object.keys(overrides?.[kind] ?? {}), ...(overrides?.remove?.[kind] ?? [])];
+        for (const id of ids) {
+          if (kind === 'phase') transaction.getPhase(projectId, id);
+          else {
+            const featureId = kind === 'task' ? transaction.getTask(projectId, id).featureId : id;
+            const feature = transaction.getFeaturePlan(projectId, featureId).feature;
+            if (feature.phaseId !== null) transaction.getPhase(projectId, feature.phaseId);
+          }
+        }
+      }
+    };
     switch (envelope.operation) {
       case 'settings.global.create': {
         if (transaction.getGlobalSettingsOrNull() !== null) {
@@ -750,6 +771,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         }
         const stale = staleDependency();
         if (stale !== undefined) return stale;
+        validateObjects();
         return completed(
           transaction.createProjectSettings(envelope.scope.projectId, {
             payload: envelope.payload,
@@ -774,6 +796,7 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         }
         const stale = staleDependency();
         if (stale !== undefined) return stale;
+        validateObjects();
         return completed(
           transaction.updateProjectSettings(envelope.scope.projectId, {
             expectedRevision: envelope.expectedRevision,

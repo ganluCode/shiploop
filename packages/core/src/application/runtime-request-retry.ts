@@ -1,5 +1,5 @@
-/** Core owns the bounded request loop; the live Runner supplies I/O and observations. */
 import { RuntimeError } from '../ports/runtime-execution.js';
+import type { HarnessRetryPolicyV1 } from '../ports/settings-schema.js';
 import {
   decideSameAttemptRetry, recordRuntimeBackoff, recordRuntimeRequest, recordRuntimeSuccess,
   waitForRuntimeRetryBackoff,
@@ -10,11 +10,33 @@ import {
 export const DEFAULT_RUNTIME_REQUEST_RETRY_POLICY: RuntimeRetryPolicy = Object.freeze({
   maxRetries: 2, maxTotalRetries: 2, baseBackoffMs: 250, maxBackoffMs: 2_000,
 });
+
+/** 将已冻结的 Harness retry 映射到既有 Core 请求重试控制器。 */
+export function mapHarnessRetryToRuntimePolicy(
+  retry: HarnessRetryPolicyV1 | undefined,
+  source = 'default.runtime-request-retry',
+): { readonly source: string; readonly policy: RuntimeRetryPolicy } {
+  const normalized = retry ?? { attempts: DEFAULT_RUNTIME_REQUEST_RETRY_POLICY.maxRetries, backoffMs: DEFAULT_RUNTIME_REQUEST_RETRY_POLICY.baseBackoffMs };
+  if (!Number.isSafeInteger(normalized.attempts) || normalized.attempts < 0 || normalized.attempts > 10
+    || !Number.isSafeInteger(normalized.backoffMs) || normalized.backoffMs < 0 || normalized.backoffMs > 60_000) {
+    throw new RuntimeError('configuration', 'invalid_request_retry_policy');
+  }
+  return { source, policy: {
+    maxRetries: normalized.attempts,
+    maxTotalRetries: normalized.attempts,
+    baseBackoffMs: normalized.backoffMs,
+    maxBackoffMs: normalized.backoffMs,
+    budgetScope: 'attempt',
+    backoffMode: 'exponential',
+  } };
+}
+
 export interface RuntimeRequestRetryObservation {
   readonly kind: 'request' | 'failure' | 'backoff' | 'success' | 'stop';
   readonly counters: RuntimeRetryCounters;
   readonly decision?: RuntimeRetryDecision;
   readonly stopReason?: string;
+  readonly strategySource?: string;
 }
 export interface RuntimeRequestOutcome<T> {
   readonly value: T;
@@ -32,9 +54,9 @@ export interface RuntimeRequestRetryDeps {
   readonly runnerAlive: () => boolean;
   readonly signal?: AbortSignal;
   readonly wait: (delayMs: number, signal?: AbortSignal) => Promise<void>;
+  readonly strategySource?: string;
   readonly observe?: (event: RuntimeRequestRetryObservation) => void;
 }
-
 export function createRuntimeRequestRetryController(deps: RuntimeRequestRetryDeps): RuntimeRequestRetryController {
   if ((deps.policy.budgetScope !== undefined && !['attempt', 'consecutive'].includes(deps.policy.budgetScope))
     || (deps.policy.backoffMode !== undefined && !['exponential', 'linear'].includes(deps.policy.backoffMode))) {
@@ -51,7 +73,7 @@ export function createRuntimeRequestRetryController(deps: RuntimeRequestRetryDep
     consecutiveFailures: 0, peakConsecutiveFailures: 0, cumulativeFailures: 0, failureElapsedMs: 0, backoffElapsedMs: 0 };
   let active = false;
   const observe = (kind: RuntimeRequestRetryObservation['kind'], extra: Omit<RuntimeRequestRetryObservation, 'kind' | 'counters'> = {}) =>
-    deps.observe?.({ kind, counters: { ...counters }, ...extra });
+    deps.observe?.({ kind, counters: { ...counters }, ...(deps.strategySource === undefined ? {} : { strategySource: deps.strategySource }), ...extra });
   return {
     counters: () => ({ ...counters }),
     async execute<T>(request: () => Promise<RuntimeRequestOutcome<T>>): Promise<T> {

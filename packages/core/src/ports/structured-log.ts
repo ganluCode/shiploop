@@ -15,6 +15,7 @@ export interface LogContext extends DebugScope {
   readonly phase?: string;
   readonly hostInstanceId?: string; readonly sourceRevision?: string;
   readonly spanId?: string; readonly parentSpanId?: string;
+  readonly traceId?: string; readonly otelSpanId?: string;
   readonly invocationId?: string; readonly requestId?: string; readonly eventId?: string;
   readonly verificationBatchId?: string; readonly gitOperationId?: string;
 }

@@ -1312,6 +1312,19 @@ for (const packageDir of packageDirs) {
   // 加载它并执行装配/配置/受权路径序列（见 scripts/core-assembly-smoke.mjs）。
   let assemblyEntry: string | null = null;
   if (name === 'shiploop-core') {
+    for (const entry of [
+      'dist/adapters/process/command-supervisor.js',
+      'dist/adapters/process/command-execution-backend.js',
+      'dist/adapters/process/execa-command-backend.js',
+    ]) {
+      if (!existsSync(resolve(packageRoot, entry))) fail(`${name}: process artifact missing: ${entry}`);
+    }
+    const dependency = spawnSync(process.execPath, ['--input-type=module', '-e', "await import('execa')"], {
+      cwd: packageRoot, encoding: 'utf8', timeout: LOAD_TIMEOUT_MS,
+    });
+    if (dependency.error || dependency.signal || dependency.status !== 0) {
+      fail(`${name}: Execa runtime dependency cannot be loaded`);
+    }
     const assembly = manifest.exports?.['./assembly'];
     if (typeof assembly?.default !== 'string' || !assembly.default.startsWith('./dist/')) {
       fail(`${name}: exports['./assembly'].default must point at a ./dist/*.js artifact`);

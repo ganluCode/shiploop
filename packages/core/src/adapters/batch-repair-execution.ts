@@ -1,3 +1,4 @@
+import { selectTrustedGitAdapters, type TrustedGitAdapters } from './fs/git-adapter-selection.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -16,9 +17,6 @@ import { integrationRepairCandidatePaths } from './integration-repair-runtime.js
 import { createControlledGitCommitService } from '../application/controlled-git-commit.js';
 import { createIntegrationExecutionPlan } from '../ports/integration-execution-plan.js';
 import { verificationCodeIdentity } from '../ports/verification-aggregate.js';
-import { createWorkspaceInspector } from './fs/workspace-inspector.js';
-import { createGitCommitDriver } from './fs/git-commit-driver.js';
-import { createIntegrationGitWorkspace } from './fs/integration-git-workspace.js';
 import { createNodeIntegrationCandidateVerificationExecutor, createNodeIntegrationVerificationExecutor } from './integration-verification.js';
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import type { ProductionGitAgentRuntimeFactory, ProductionGitAgentAuthority } from '../ports/git-agent-production.js';
@@ -35,12 +33,14 @@ import type { CommandTransaction } from '../ports/atomic-commands.js';
 
 /** A terminal Batch owns a separate repair ledger, never a fabricated Run/dispatch claim. */
 export function createBatchRepairExecution(options: {
+  gitAdapters?: TrustedGitAdapters;
   session: SqliteStorageSession; dataRoot: string; processes: CommandProcessPort; lock: GitPublicMetadataLock;
   artifacts: ArtifactStore; files: ArtifactFileStore; publisher: ArtifactPublisher;
   runtimeFactory?: ProductionGitAgentRuntimeFactory; nowUtcMs: () => number; signal: AbortSignal;
   assertCanDispatch(): void; prepare(request: BatchFinalizationRunRequest): Promise<BatchFinalizationPrepareResult>;
   prove(current: ReturnType<ReturnType<typeof createSqliteBatchDeliveryContext>['snapshot']>): Promise<unknown>;
 }) {
+  const gitAdapters = options.gitAdapters ?? selectTrustedGitAdapters();
   const { session, nowUtcMs: now } = options, db = session.database;
   const context = createSqliteBatchDeliveryContext(session);
   let active: CommandTransaction | undefined;
@@ -112,7 +112,7 @@ export function createBatchRepairExecution(options: {
       return { launchId: identity.launchId };
     };
     const confirmRead = async (identity: CommandProcessIdentity) => ({ launchId: identity.launchId });
-    const inspector = createWorkspaceInspector({ authorizedRoots: [options.dataRoot], processes: options.processes,
+    const inspector = gitAdapters.createWorkspaceInspector({ authorizedRoots: [options.dataRoot], processes: options.processes,
       integrationRepair: true, confirmProcessIdentity: confirmRead });
     const observedBefore = await inspector.inspect(baseline);
     if (integrationRepairCandidatePaths(before, observedBefore, []).length || before.codeDigest !== observedBefore.codeDigest
@@ -208,7 +208,7 @@ export function createBatchRepairExecution(options: {
       const processes: CommandProcessPort = { recoverStop: options.processes.recoverStop, async start(input, commit, signal) {
         held(); return options.processes.start({...input,timeoutMs:Math.min(input.timeoutMs,executionDeadline-now())}, async identity => { await confirm(identity); return commit(identity); }, signal);
       } };
-      const driver = createGitCommitDriver({ processes, signal: options.signal, confirmProcessIdentity: confirmRead });
+      const driver = gitAdapters.createGitCommitDriver({ processes, signal: options.signal, confirmProcessIdentity: confirmRead });
       const git = driver.open(baseline, held);
       const beforeFacts = await git.facts();
       const mergeParents = await git.mergeHeads!();
@@ -259,7 +259,7 @@ export function createBatchRepairExecution(options: {
         steps: [...original.steps, { ordinal: original.steps.length + 1, featureId: repairedFeature, inputSha: mergeParents[0]!,
           parentBefore: beforeFacts.head, parents: facts.parents, commitSha: facts.head, treeSha: facts.tree, status: 'succeeded' as const }],
         facts: { head:facts.head,tree:facts.tree,parents:facts.parents,statusPorcelain: '', unresolvedPaths: [] } };
-      const merger = createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock, confirmProcessIdentity: confirmRead });
+      const merger = gitAdapters.createIntegrationGitWorkspace({ commandProcess: processes, metadataLock: options.lock, confirmProcessIdentity: confirmRead });
       const resumed = await merger.resume!({ plan, integrationPath: workspace.path, owner, gitIdentity: original.gitIdentity,
         signal: options.signal, beforeWrite: held }, workspace);
       if (resumed.status !== 'ready' || !resumed.workspace) fail(resumed.reason ?? 'repair_resume_failed');

@@ -1020,7 +1020,12 @@ function validateSettingsSummaryPayload(
   payload: Record<string, unknown>,
   operation: string,
 ): Record<string, unknown> {
-  exactPayloadKeys(operation, payload, ['schemaVersion', 'strategies', 'policies', 'resources']);
+  exactPayloadKeys(operation, payload, ['schemaVersion', 'strategies', 'policies', 'resources', 'objectOverrides']);
+  if (payload.objectOverrides !== undefined && (!Array.isArray(payload.objectOverrides)
+    || payload.objectOverrides.length > 6000 || payload.objectOverrides.some(item => typeof item !== 'string'
+      || !/^(phase|feature|task):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(item)))) {
+    corrupt(operation, 'event_payload_violation');
+  }
   if (payload.schemaVersion !== SETTINGS_SCHEMA_VERSION) {
     corrupt(operation, 'event_payload_violation');
   }
@@ -1042,6 +1047,7 @@ function validateSettingsSummaryPayload(
     strategies: [...(payload.strategies as string[])],
     policies: [...(payload.policies as string[])],
     ...(resources === undefined ? {} : { resources }),
+    ...(payload.objectOverrides === undefined ? {} : { objectOverrides: [...payload.objectOverrides as string[]] }),
   };
 }
 

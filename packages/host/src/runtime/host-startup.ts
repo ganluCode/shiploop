@@ -95,6 +95,7 @@ const ALLOWED_OPTION_KEYS = [
   'workTaskVerificationFactory',
   'gitAgentRuntimeFactory',
   'workRecordingMode',
+  'commandProcessBackend',
   'batchDeliveryFactory',
   'featureDeliveryFactory',
   'integrationPlanFactory',
@@ -117,9 +118,12 @@ const ALLOWED_OPTION_KEYS = [
   'baselineStopPolicy',
   'quiesceBudgetMs',
   'logLevel',
+  'runTraceSink',
 ] as const;
 
 export interface HostStartOptions {
+  /** Trusted instance sink only; never accepted from CLI, env or business requests. */
+  readonly runTraceSink?: CoreApplicationOptions['runTraceSink'];
   readonly logLevel?: CoreApplicationOptions['logLevel'];
   /** Trusted live Work/policy lookup; never populated from CLI, HTTP, env or native session data. */
   readonly workToolAuthority?: Pick<WorkToolChannelDeps, 'currentBinding' | 'candidateContext'>;
@@ -131,6 +135,8 @@ export interface HostStartOptions {
   readonly gitAgentRuntimeFactory?: CoreApplicationOptions['gitAgentRuntimeFactory'];
   /** Explicit trusted recording policy; omitted means required. Not a request/env/CLI option. */
   readonly workRecordingMode?: CoreApplicationOptions['workRecordingMode'];
+  /** Trusted command backend selection; never populated from CLI, environment, or requests. */
+  readonly commandProcessBackend?: CoreApplicationOptions['commandProcessBackend'];
   /** Static trusted adapters only; never read from argv, env or request fields. */
   readonly batchDeliveryFactory?: BatchDeliveryFactory;
   readonly featureDeliveryFactory?: FeatureDeliveryFactory;
@@ -234,11 +240,17 @@ function validateStartOptions(options: HostStartOptions): void {
       throw invalidInput('unknown_option_key', { field: key });
     }
   }
+  if (options.runTraceSink !== undefined && (options.runTraceSink === null || typeof options.runTraceSink !== 'object' || typeof options.runTraceSink.start !== 'function')) {
+    throw invalidInput('trusted_trace_sink_required', { field: 'runTraceSink' });
+  }
   if (options.logLevel !== undefined && !LOG_LEVELS.includes(options.logLevel)) {
     throw invalidInput('invalid_log_level', { field: 'logLevel' });
   }
   if (options.workRecordingMode !== undefined && options.workRecordingMode !== 'required' && options.workRecordingMode !== 'best_effort') {
     throw invalidInput('required_or_best_effort', { field: 'workRecordingMode' });
+  }
+  if (options.commandProcessBackend !== undefined && options.commandProcessBackend !== 'native' && options.commandProcessBackend !== 'execa') {
+    throw invalidInput('invalid_command_process_backend', { field: 'commandProcessBackend' });
   }
   if (options.workToolAuthority !== undefined && (options.workToolAuthority === null
     || typeof options.workToolAuthority.currentBinding !== 'function' || typeof options.workToolAuthority.candidateContext !== 'function')) {
@@ -417,6 +429,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
   const locked = await openLockedWriter<CoreApplication>(lockOptions, () =>
     openCoreApplication({
       dataRoot: canonicalRoot,
+      ...(options.runTraceSink === undefined ? {} : { runTraceSink: options.runTraceSink }),
       debugHostInstanceId: hostInstanceId,
       ...(options.logLevel === undefined ? {} : { logLevel: options.logLevel }),
       debugSourceRevision: (() => {
@@ -437,6 +450,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       ...(options.workTaskVerificationFactory === undefined ? {} : { workTaskVerificationFactory: options.workTaskVerificationFactory }),
       gitAgentRuntimeFactory: options.gitAgentRuntimeFactory,
       workRecordingMode: options.workRecordingMode,
+      ...(options.commandProcessBackend === undefined ? {} : { commandProcessBackend: options.commandProcessBackend }),
       batchDeliveryFactory: options.batchDeliveryFactory,
       featureDeliveryFactory: options.featureDeliveryFactory,
       integrationPlanFactory: options.integrationPlanFactory,

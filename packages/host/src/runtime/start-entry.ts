@@ -19,7 +19,8 @@ import { HostProtocolError, isHostProtocolError } from '../contract/index.js';
 import type { LifecycleState } from '../contract/index.js';
 import { startHost } from './host-startup.js';
 import type { HostStartOptions, RunningHost } from './host-startup.js';
-import { productionPiOptions } from './production-pi.js';
+import { productionHarnessOptions } from './production-harness-options.js';
+import type { ProductionHarnessInstallation } from './production-harness-options.js';
 
 const OPERATION = 'host.discovery';
 
@@ -106,8 +107,10 @@ export interface HostStartEntryIo {
 
 /** 受信测试注入（锁预算/原生适配器路径/能力目录）；绝非 argv/env 行为。 */
 export interface HostStartEntryOverrides {
+  /** Trusted Host installation only, never an argv/env/project value. */
+  readonly harnessInstallation?: ProductionHarnessInstallation;
   readonly startOptions?: Partial<
-    Pick<HostStartOptions, 'lockTimeoutMs' | 'nativeAddonPath' | 'capabilityCatalog'>
+    Pick<HostStartOptions, 'lockTimeoutMs' | 'nativeAddonPath' | 'capabilityCatalog' | 'commandProcessBackend'>
   >;
 }
 
@@ -167,7 +170,8 @@ export async function runHostStartEntry(
 
   try {
     const production = overrides?.startOptions?.capabilityCatalog === undefined
-      ? await productionPiOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()))
+      ? await productionHarnessOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()),
+        overrides?.harnessInstallation, overrides?.startOptions?.commandProcessBackend)
       : { capabilityCatalog: overrides.startOptions.capabilityCatalog };
     const startOptions: HostStartOptions = {
       ...production,

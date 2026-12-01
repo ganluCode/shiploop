@@ -22,7 +22,13 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build
+      - name: Build and compiled artifact smoke
+        run: npm run build
+      - name: Dual backend representative process regression
+        run: >-
+          node scripts/run-tests.ts
+          test/modules/runtime/p04-7-process-fault-matrix.test.ts
+          -t 'backend (native|execa).*graceful-tree'
       - name: Logging regression
         run: >-
           node scripts/run-tests.ts
@@ -43,3 +49,16 @@ jobs:
           test/modules/runtime/p04-1-pi-f007-contract.test.ts
           test/modules/runtime/p04-2-pi-authentication.test.ts
           test/modules/authorization/p04-2-authentication-preflight.test.ts
+      - name: Local package smoke on declared packaging toolchain
+        if: matrix.node == '22.19.0'
+        run: npm run pack:local -- --output artifacts/local-pack
+      - name: Verify local package artifacts
+        if: matrix.node == '22.19.0'
+        run: npm run verify:artifacts
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: node-compatibility-${{ matrix.node }}
+          path: artifacts/
+          if-no-files-found: ignore

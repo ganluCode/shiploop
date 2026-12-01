@@ -10,10 +10,17 @@ import type { CommandProcessHandle, CommandProcessIdentity, CommandProcessResult
 import type { StopEscalationProbe } from '../../packages/core/src/adapters/process/stop-escalation.ts';
 import { createTempSandbox } from './temp-sandbox.ts';
 
+export const processMatrixBackends = ['native', 'execa'] as const;
+export type ProcessMatrixBackend = typeof processMatrixBackends[number];
+export function processMatrixBackend(value: string): ProcessMatrixBackend {
+  if (value !== 'native' && value !== 'execa') throw new TypeError('Unknown process matrix backend');
+  return value;
+}
+
 export type MatrixStatus = 'pass' | 'unconfirmed' | 'manual_required' | 'not_run';
 export interface ProcessRow { pid: number; processGroupId: number; startTime: string; command: string }
 export interface CleanupManifest {
-  schemaVersion: 1; kind: 'p04-7-process-matrix'; name: string; status: MatrixStatus;
+  schemaVersion: 1; kind: 'p04-7-process-matrix'; name: string; backend: ProcessMatrixBackend; status: MatrixStatus;
   root: string; manifestPath: string; confirmed: boolean; processesGone: boolean; removed: boolean;
   processes: Array<ProcessRow & { role: string; absent: boolean; exit: CommandProcessResult | null }>;
   files: Array<{ path: string; sizeBytes: number; sha256: string }>;
@@ -87,14 +94,15 @@ export interface ProcessMatrix {
 }
 
 /** Evidence lives outside the sandbox. Failure/unknown retains the sandbox; only proved owned objects are removed. */
-export async function withProcessMatrix(name: string, run: (matrix: ProcessMatrix) => Promise<void>): Promise<CleanupManifest> {
+export async function withProcessMatrix(name: string, run: (matrix: ProcessMatrix) => Promise<void>, backend: ProcessMatrixBackend = 'native'): Promise<CleanupManifest> {
+  backend = processMatrixBackend(backend);
   const box = createTempSandbox('shiploop-p047-matrix-');
   const root = realpathSync(box.path);
   const evidenceRoot = process.env.SHIPLOOP_PROCESS_MATRIX_EVIDENCE_DIR ?? join(tmpdir(), 'shiploop-process-matrix-evidence');
   mkdirSync(evidenceRoot, { recursive: true });
   const evidenceDir = mkdtempSync(join(evidenceRoot, `${name}-`));
   const manifest: CleanupManifest = {
-    schemaVersion: 1, kind: 'p04-7-process-matrix', name, status: 'not_run', root,
+    schemaVersion: 1, kind: 'p04-7-process-matrix', name, backend, status: 'not_run', root,
     manifestPath: join(evidenceDir, 'cleanup-manifest.json'), confirmed: false, processesGone: false, removed: false,
     processes: [], files: [], resources: [], stops: [], observations: [], unconfirmed: [], error: null,
     live: { status: 'not_run', reason: 'No real model or external notification is used by this matrix.' },
@@ -121,7 +129,7 @@ export async function withProcessMatrix(name: string, run: (matrix: ProcessMatri
     root, manifestPath: manifest.manifestPath,
     retain(reason) { manifest.unconfirmed.push(reason); save(); },
     async start(mode, options = {}) {
-      const port = createCommandProcessAdapter({ stopGraceMs: 200, stopConfirmMs: 2_000, ...options.adapter });
+      const port = createCommandProcessAdapter({ stopGraceMs: 200, stopConfirmMs: 2_000, ...options.adapter, backend });
       const handle = await port.start({ argv: [process.execPath, matrixWriter, root, mode], cwd: root, environment: {},
         timeoutMs: options.timeoutMs ?? 15_000, maxInputBytes: 65_536, maxOutputBytes: 65_536 }, async identity => {
         await matrix.own(identity);

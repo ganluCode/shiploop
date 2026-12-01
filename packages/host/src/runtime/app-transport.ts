@@ -1077,6 +1077,7 @@ const QUERY_SPECS: Readonly<Partial<Record<ApplicationOperation, QuerySpec>>> = 
   'features.delivery.get': Object.freeze({ allowed: ['projectId'], repeatable: [] }),
   'features.report.get': Object.freeze({ allowed: ['projectId'], repeatable: [] }),
   'integration.plan.get': Object.freeze({ allowed: ['projectId'], repeatable: [] }),
+  'settings.project.effective': Object.freeze({ allowed: ['phaseId', 'featureId', 'taskId'], repeatable: [] }),
   'execution.run.control.get': Object.freeze({ allowed: ['projectId'], repeatable: [] }),
   'execution.batch.control.get': Object.freeze({ allowed: ['projectId'], repeatable: [] }),
   'execution.batch.delivery.get': Object.freeze({ allowed: ['projectId', 'limit', 'cursor'], repeatable: [] }),
@@ -1566,7 +1567,8 @@ async function handleQuery(input: ApplicationRequestInput): Promise<void> {
       result = await app.queryService.getProjectSettings(app.principal, pathParam?.value);
       break;
     case 'settings.project.effective':
-      result = await app.queryService.getEffectiveSettings(app.principal, pathParam?.value);
+      result = await app.queryService.getEffectiveSettings(app.principal, pathParam?.value,
+        params.size === 0 ? undefined : Object.fromEntries(params));
       break;
     case 'settings.project.export':
       result = await app.queryService.exportProjectSettings(app.principal, pathParam?.value);

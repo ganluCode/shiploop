@@ -44,3 +44,12 @@ After config apply/config watch synchronizes settings, the next Task resolves th
 Project YAML is not private pi/runtime.json or auth.json. Capabilities need Host restart; ordinary saved policies do not.
 locale is global only: en-US (default) or zh-CN. Add it to a global configuration submitted with --scope global, never the project template. Settings replacement is whole-payload: preserve existing fields.
 See [production policies](production-runtime.md); template auto-fix/push/notifications remain disabled until authorized.
+
+
+### Effective configuration for an object
+
+`shiploop config effective --project <projectId> [--phase <phaseId> | --feature <featureId> | --task <taskId>] [--json]`
+
+Select one stable object ID. Core verifies ownership and ancestry. Precedence is global, project, Phase, Feature, Task; an explicit Task strategy is reported separately. Provenance includes scope, key and revision. The query describes current defaults for subsequent Task boundaries, preserves existing Attempt/Session snapshots, starts no model and does not modify global Codex/Claude configuration.
+
+Harness fields support `pi` and the compatible `pi_agent` alias, plus `codex_cli` and `claude_code`, with `provider`, `model`, `credentialRef`, `sandbox`, `allowedCommands`, `timeout`, `retry`, `fallback`, `codemode`, and `locale`. Credentials remain opaque references. Project object overrides live in the same project settings revision; use `objectOverrides.remove` explicitly to restore parent inheritance. Invalid input or a stale CAS keeps the last valid configuration. If a submission result is unknown, query the original `commandId`; otherwise reread the current revision before retrying.

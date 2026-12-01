@@ -37,7 +37,7 @@ import { transactSqliteConsistentRead } from './sqlite/state-store.js';
 import { evaluateTaskDag } from '../application/task-dag.js';
 import { createFeatureDagService } from '../application/feature-dag.js';
 import { validateTaskExecutionConfig } from '../application/task-strategy-selection.js';
-import { resolveTaskRuntimeStrategy } from '../application/task-runtime-strategy.js';
+import { resolveTaskRuntimeStrategy, resolveTaskConfigurationSnapshot } from '../application/task-runtime-strategy.js';
 import { DEFAULT_TOOL_TIME_LIMIT_MS, DEFAULT_WORK_TIME_LIMIT_MS, resolveExecutionDeadlines, runElapsedMs } from '../ports/execution-time-limits.js';
 import { WORK_TIMEOUT_MS_MIN } from '../ports/settings-schema.js';
 import { createRuntimeExecutionService } from '../application/runtime-execution.js';
@@ -58,9 +58,10 @@ import { createExecutionWorkspaceRetainer } from '../application/execution-works
 import { createStaticRuntimeRegistry, type RuntimeRegistryEntry } from '../ports/runtime-registry.js';
 import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { observeWithin } from '../application/execution-supervision.js';
+import { createExecutionDrain } from '../application/execution-drain.js';
 import { StorageError } from '../ports/errors.js';
 import type { BoundExecutionInputReader } from '../ports/execution-input-binding.js';
-import { TRUSTED_PROJECT_PERMISSIONS_READER } from '../ports/execution-input-prepare.js';
+import { TRUSTED_PROJECT_PERMISSIONS_READER, type ExecutionConfigurationSnapshot } from '../ports/execution-input-prepare.js';
 import { validateRuntimeRecoveryDecision } from '../ports/runtime-recovery.js';
 import type { CommandProcessIdentity } from '../ports/command-process.js';
 import type { WorkResourceIdentity } from '../ports/work-resources.js';
@@ -97,6 +98,8 @@ export interface WorkRuntimeContext {
   readonly bindPlanningTool?: (request: RuntimeExecutionRequest) => WorkToolBridge;
   readonly loadSelectedSkills?: (projectId: string) => ReturnType<CoreApplication['projectResourceService']['loadSelectedSkills']>;
   readonly effectiveSettings?: (projectId: string) => EffectiveSettings;
+  /** Attempt-bound policy values; credentials still require the independent startup gate. */
+  readonly executionConfiguration?: (request: RuntimeExecutionRequest) => ExecutionConfigurationSnapshot | undefined;
   readonly nowUtcMs?: () => number;
   /** Publish additional invocation-time document evidence without changing approved Task inputs. */
   readonly publishDocumentContext?: (request: RuntimeExecutionRequest, content: Uint8Array) => Promise<RuntimeExecutionRequest['inputManifest']>;
@@ -112,7 +115,9 @@ export interface WorkFailureRoutingAssembly {
   authorize(context: { projectId: string; runId: string; taskId: string; source: string; strategy: RuntimeStrategyV1 }): Promise<boolean>;
 }
 
-/** A function supplied by trusted code only; never serialized in settings or commands. */
+/** Trusted static v2 or explicitly bridged v1 entries. Never serialized in settings or commands.
+ * assembleWorkExecution validates these entries and supplies the same RuntimeExecutionService
+ * to ExecutionService, Recorder and Core settlement; no vendor-specific execution branch. */
 export type WorkRuntimeFactory = (context: WorkRuntimeContext) => {
   readonly entries: readonly RuntimeRegistryEntry[];
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;
@@ -152,6 +157,8 @@ export function assembleWorkExecution(options: {
   readonly recordingMode?: RecordingMode;
   /** P07-4：业务终态事件提交后唤醒独立通知补扫；通知失败不得影响执行结算。 */
   readonly notificationWake?: () => void;
+  /** Actual finalization executor entry after committed scheduler admission; observation only. */
+  readonly onRunEntered?: (ref: { projectId: string; runId: string }) => unknown;
   /** Wake Batch integration only after Feature closeout and dispatch settlement. */
   readonly deliveryWake?: () => void;
   readonly taskVerificationFactory?: (identity: { ownerId: string; hostInstanceId: string }) => {
@@ -368,6 +375,15 @@ export function assembleWorkExecution(options: {
     publishDocumentContext: (request, content) => publishRuntimeDocumentContext(publisher, request, content),
     projectResourceSelection: projectId => app.projectResourceService.snapshotForAttempt(createLocalOwnerPrincipal(), projectId),
     loadSelectedSkills: projectId => app.projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
+    executionConfiguration(request) {
+      if (request.identity.purpose !== 'work' || !('taskId' in request.identity)) return undefined;
+      const attempt = attempts.getAttempt(request.projectId, request.identity.attemptId);
+      if (attempt.taskId !== request.identity.taskId || attempt.executionVersion !== request.executionVersion
+        || attempt.invocationId !== request.invocationId || isPlanningAttemptSnapshot(attempt.inputSnapshot)) {
+        throw new StorageError('conflict', 'WorkRuntime.configuration', 'Frozen execution identity mismatch');
+      }
+      return attempt.inputSnapshot.configuration === undefined ? undefined : structuredClone(attempt.inputSnapshot.configuration);
+    },
     effectiveSettings(projectId) {
       return createSqliteAtomicCommandStore(session).transact('WorkRuntime.settings', tx => {
         const global = tx.getGlobalSettingsOrNull(), project = tx.getProjectSettingsOrNull(projectId);
@@ -526,7 +542,7 @@ export function assembleWorkExecution(options: {
       else resources.releaseStoppedInTransaction(input.identity, stopToken);
     });
   }
-  execution = createExecutionService({ atomic: createSqliteAtomicCommandStore(session, { nowUtcMs: now }), resources, sessions, attempts, dag,
+  execution = createExecutionService({ runStopModel: true, atomic: createSqliteAtomicCommandStore(session, { nowUtcMs: now }), resources, sessions, attempts, dag,
     inputBinding: { async bind(input) { const bound = await inputBinding.bind(input); readers.set(bound.request.invocationId, bound.reader); return bound; } },
     runtime: createRuntimeExecutionService({ configuration: options.capabilityCatalog, registry }),
     settlement: createRuntimeSettlementService({ publisher, attempts, dag, sessions,
@@ -907,7 +923,7 @@ export function assembleWorkExecution(options: {
   const finalizationExecution = options.finalizationExecution ?? finalization?.execution;
   const finalizationCompletion = options.finalizationCompletion ?? finalization?.completion;
   const scheduler = createWorkScheduler({ store, featureDag, shouldScheduleRun: run =>
-      !options.startupRecovery.blocked() || run.purpose === 'plan',
+      !quiescing && (!options.startupRecovery.blocked() || run.purpose === 'plan'),
     dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
@@ -923,6 +939,10 @@ export function assembleWorkExecution(options: {
     ...(finalizationExecution === undefined ? {} : {
       finalization: {
         async execute(handoff: { readonly projectId: string; readonly runId: string }) {
+          try {
+            const observed = options.onRunEntered?.(handoff);
+            if (observed && typeof (observed as PromiseLike<unknown>).then === 'function') void Promise.resolve(observed).catch(() => {});
+          } catch { /* Observation cannot change finalization invocation or its outcome. */ }
           const result = await finalizationExecution!.execute({ projectId: handoff.projectId, runId: handoff.runId });
           return {
             recordHandoff: result.status === 'verification_passed'
@@ -967,15 +987,17 @@ export function assembleWorkExecution(options: {
       await options.integration?.ensure(projectId,candidate.run.id);
       const view = dag.readTaskDagView(projectId, candidate.run.id);
       const task = view.plan.tasks.find(task => task.id === taskId)!;
-      const config = validateTaskExecutionConfig(resolveTaskRuntimeStrategy(task, view.settings).executionConfig, 'WorkRuntime.prepare');
+      const boundaryStrategy = resolveTaskRuntimeStrategy(task, view.settings, view.plan.feature);
+      const boundaryConfiguration = resolveTaskConfigurationSnapshot(task, view.settings, view.plan.feature, boundaryStrategy);
+      const config = validateTaskExecutionConfig(boundaryStrategy.executionConfig, 'WorkRuntime.prepare');
       if (options.taskVerificationFactory) {
         const settings = mergeEffectiveSettings({ global: view.settings.global, project: view.settings.project });
-        selectFrozenTaskChecks(settings.policies.verification?.value, taskId);
+        selectFrozenTaskChecks(settings.policies.verification?.value, taskId, task.featureId);
       }
       // Check adapter availability before any claim, workspace process or debit.
       if (!registry.resolve(config.runtime)) throw new StorageError('conflict', 'WorkRuntime.prepare', 'Runtime adapter is not installed', { details: { reason: 'runtime_not_found' } });
       const { schemaVersion: _schema, maxCodeAttempts: _attempts, workTimeoutMs: _work, toolTimeoutMs: _tool,
-        fallbacks, fallbackPolicy, ...probeStrategy } = config;
+        harness: _harness, fallbacks, fallbackPolicy, ...probeStrategy } = config;
       const selectedRoute = runtimeAssembly?.failureRouting?.select({ projectId, runId: candidate.run.id, taskId,
         strategy: probeStrategy, routing: { fallbacks, fallbackPolicy } });
       const frozenRoute = selectedRoute === undefined ? undefined : { ...structuredClone(selectedRoute),
@@ -1037,7 +1059,8 @@ export function assembleWorkExecution(options: {
       const inputSnapshot = await app.executionInputPrepare.prepareExecutionInput(projectId, { featureId: task.featureId, taskId,
         items: buildRequirementInputItems(refs.map(ref => ref.artifactId)),
         ...(rework === undefined ? {} : { rework }) });
-      if (stableStringify(inputSnapshot.selectedStrategy) !== stableStringify(probeStrategy)) {
+      if (stableStringify(inputSnapshot.selectedStrategy) !== stableStringify(probeStrategy)
+        || inputSnapshot.configuration?.digest !== boundaryConfiguration.digest) {
         throw new StorageError('conflict','WorkRuntime.prepare','Model configuration changed during preparation',
           {details:{reason:'task_strategy_changed'}});
       }
@@ -1125,6 +1148,7 @@ export function assembleWorkExecution(options: {
           toolTimeoutMs: configuredToolLimit,
           fallbacks: _fallbacks,
           fallbackPolicy: _fallbackPolicy,
+          harness: _harness,
           ...preferredStrategy
         } = config;
         const strategy = attempt.inputSnapshot.runtimeFallback?.strategy ?? preferredStrategy;
@@ -1163,13 +1187,17 @@ export function assembleWorkExecution(options: {
         if (cancelRequested.delete(attempt.id)) void execution.cancel(identity).catch(() => undefined);
         void started.context.completion!.then(async result => {
           runtimeCompletions.delete(attempt.id);
-          if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
+          // The accepted Task remains active through verification and controlled commit.
+          let shutdownSafe = result.shutdownSafe === true
+            || (result.stopConfirmed && result.persisted && result.error === null);
           readers.delete(started.context.request.invocationId);
           routes.delete(attempt.id);
           if (result.stopConfirmed && result.persisted && result.error === null
             && attempts.getAttempt(attempt.projectId, attempt.id).status === 'verifying') {
             try { await taskVerification?.execute(attempt.projectId, attempt.id); }
             catch (error) {
+              // Runtime stop cannot prove that a failed Verifier/commit writer stopped.
+              shutdownSafe = false;
               recordTaskVerificationFailure(session, attempt, error, now());
             }
           }
@@ -1178,7 +1206,8 @@ export function assembleWorkExecution(options: {
           // 完成/失败/取消共用同一结算入口：是否释放由持久事实（活动 Attempt、
           // 停止/保留的占用、Run 状态）决定，不由结果 Promise 结束本身决定。
           settleRun(attempt.projectId, attempt.runId, fence);
-          scheduler.wake(attempt.projectId, attempt.runId);
+          if (shutdownSafe) active.delete(attempt.id);
+          if (!quiescing) scheduler.wake(attempt.projectId, attempt.runId);
           try { options.notificationWake?.(); } catch { /* notifications do not change settlement */ }
         }, () => { runtimeCompletions.delete(attempt.id); settleRun(attempt.projectId, attempt.runId, fence); });
       } catch (error) {
@@ -1221,6 +1250,10 @@ export function assembleWorkExecution(options: {
     if (!options.startupRecovery.blocked()) settleClaimedRuns();
     return scheduler.scan();
   };
+  const drain = createExecutionDrain({
+    enter() { quiescing = true; return scheduler.close(); },
+    pending,
+  });
   return {
     scan,
     enterRecovery: () => options.startupRecovery.enter(),
@@ -1278,11 +1311,16 @@ export function assembleWorkExecution(options: {
         settlement: settlementNotes.get(runKey(projectId, runId)) ?? null };
     },
     activeAttemptIds() { return pending(); },
-    enterQuiesce() { quiescing = true; const integration=options.integration?.enterQuiesce?.(); return { accepted: pending().length + (integration?.accepted ?? 0) }; },
+    enterQuiesce() {
+      const entry = drain.enterQuiesce();
+      const integration = options.integration?.enterQuiesce?.();
+      return { accepted: entry.accepted + (integration?.accepted ?? 0) };
+    },
     async awaitQuiesce(budgetMs: number) {
-      const result = await observeWithin(this.close(), Math.max(1, budgetMs));
-      const integration = options.integration?.awaitQuiesce ? await options.integration.awaitQuiesce(budgetMs) : { confirmed:true,pending:[] as readonly string[] };
-      return { confirmed: result?.closed === true && integration.confirmed, pending: [...(result?.pendingAttemptIds ?? pending()), ...integration.pending] };
+      // Keep Runtime, Verifier and heartbeat alive until the accepted Task drains.
+      const [result, integration] = await Promise.all([drain.awaitQuiesce(budgetMs),
+        options.integration?.awaitQuiesce?.(budgetMs) ?? Promise.resolve({ confirmed: true, pending: [] as readonly string[] })]);
+      return { confirmed: result.confirmed && integration.confirmed, pending: [...result.pending, ...integration.pending] };
     },
     async close() {
       quiescing = true;

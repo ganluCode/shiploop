@@ -16,7 +16,7 @@ export function createFeatureCloseoutVerifier(options: {
   verifyEvidence(projectId: string, batchId: string): Promise<boolean>;
 }) {
   return {
-    async verify(key: FeatureCloseoutKey): Promise<{ passed: boolean; evidenceRef: string; reason: string }> {
+    async verify(key: FeatureCloseoutKey): Promise<{ passed: boolean; evidenceRef: string; reason: string; repairable: boolean }> {
       const prepared = await options.prepare(key);
       const { input } = prepared;
       let policy;
@@ -55,7 +55,9 @@ export function createFeatureCloseoutVerifier(options: {
       }
       const intact = await options.verifyEvidence(key.projectId, result.batchId);
       return { passed: intact && result.status === 'passed' && !result.invalidated,
-        evidenceRef: result.batchId, reason: intact ? result.reason : 'verification_evidence_invalid' };
+        evidenceRef: result.batchId, reason: intact ? result.reason : 'verification_evidence_invalid',
+        repairable: intact && result.status === 'failed' && !result.invalidated
+          && result.execution !== undefined && result.execution.results.every(check => check.status === 'passed' || check.status === 'failed') };
     },
   };
 }

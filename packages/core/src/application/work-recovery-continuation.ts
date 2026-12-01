@@ -319,7 +319,9 @@ export function createWorkRecoveryContinuationService(
       fail('reconciliation_unsafe', 'reconciliation evidence kind/schema mismatch');
     }
     if (value.projectId !== request.projectId || value.featureId !== request.featureId ||
-        value.taskId !== request.taskId || value.attemptId !== candidate.id) {
+        value.taskId !== request.taskId || value.attemptId !== candidate.id ||
+        value.runId !== candidate.runId || value.owner !== candidate.owner ||
+        value.hostInstanceId !== candidate.hostInstanceId || value.executionVersion !== candidate.executionVersion) {
       fail('reconciliation_unsafe', 'reconciliation evidence belongs to a different attempt');
     }
     if (value.status !== 'reconciled' || value.taskPassed !== false || value.newAttemptCreated !== false) {
@@ -350,6 +352,9 @@ export function createWorkRecoveryContinuationService(
       fail('reconciliation_unsafe', 'recovery reconciliation has no recording facts');
     }
     const recordingFacts = recording as Record<string, unknown>;
+    if (recordingFacts.sessionId !== candidate.sessionId) {
+      fail('reconciliation_unsafe', 'recording session differs from the source Attempt');
+    }
     if (!Array.isArray(recordingFacts.gaps) || recordingFacts.gaps.length > 0) {
       fail('reconciliation_unsafe', 'recording waterline has gaps');
     }
@@ -409,17 +414,29 @@ export function createWorkRecoveryContinuationService(
       ? currentSnapshot.requiredInputs as ExecutionInputRef[]
       : [];
 
-    const sameTask = [...deps.attempts.listTaskAttempts(request.projectId, request.taskId)]
+    const readSameTask = () => [...deps.attempts.listTaskAttempts(request.projectId, request.taskId)]
       .filter((attempt) => attempt.id !== request.next.attemptId)
       .sort((left, right) => left.number - right.number);
+    const sameTask = readSameTask();
+    // Capture before any asynchronous source reads; injected views may be mutable.
+    const attemptBaseline = stableStringify(sameTask);
     if (sameTask.some(isActive)) {
       fail('previous_active', 'a same-task attempt is still active');
     }
     const candidate = sameTask.length === 0 ? undefined : sameTask[sameTask.length - 1];
     const taskAttemptIds = new Set(sameTask.map((attempt) => attempt.id));
-    const lingeringLeases = deps.attempts.listWorkspaceLeases(request.projectId)
+    const readLingeringLeases = () => deps.attempts.listWorkspaceLeases(request.projectId)
       .filter((lease) => taskAttemptIds.has(lease.owner) &&
         (lease.state === 'held' || lease.state === 'quarantined'));
+    const lingeringLeases = readLingeringLeases();
+    const assertAuthorityUnchanged = () => {
+      if (stableStringify(readSameTask()) !== attemptBaseline) {
+        fail('reconciliation_unsafe', 'same-task execution authority changed during continuation planning');
+      }
+      if (readLingeringLeases().length > 0) {
+        fail('occupancy_unresolved', 'previous execution acquired occupancy during continuation planning');
+      }
+    };
     if (lingeringLeases.length > 0) {
       fail('occupancy_unresolved', 'a previous same-task attempt still owns workspace occupancy', {
         owners: lingeringLeases.map((lease) => lease.owner),
@@ -459,13 +476,6 @@ export function createWorkRecoveryContinuationService(
           candidate.status !== 'cancelled' && candidate.status !== 'interrupted') {
         fail('previous_active', 'the direct previous attempt is not terminal');
       }
-      if (request.reconciliationEvidence === null) {
-        fail('reconciliation_missing', 'a continuation requires reconciled recovery evidence');
-      }
-      reconciliationRef = request.reconciliationEvidence;
-      const reconciliation = await readArtifact(request.projectId, reconciliationRef);
-      reconciliationFacts(parseJson(reconciliation.content, 'reconciliation evidence'), candidate, request, requestedSource);
-
       if (requestedSource !== null) {
         if (requestedSource.purpose !== 'work') {
           fail('source_invalid', 'Work continuation requires a Work source purpose');
@@ -476,6 +486,15 @@ export function createWorkRecoveryContinuationService(
         if (candidate.sessionId !== null && requestedSource.sourceSessionId !== candidate.sessionId) {
           fail('candidate_identity_mismatch', 'source Session does not match the source Attempt Session');
         }
+      }
+      if (request.reconciliationEvidence === null) {
+        fail('reconciliation_missing', 'a continuation requires reconciled recovery evidence');
+      }
+      reconciliationRef = request.reconciliationEvidence;
+      const reconciliation = await readArtifact(request.projectId, reconciliationRef);
+      reconciliationFacts(parseJson(reconciliation.content, 'reconciliation evidence'), candidate, request, requestedSource);
+
+      if (requestedSource !== null) {
         sourceAttemptId = candidate.id;
         sourceSessionId = requestedSource.sourceSessionId;
 
@@ -517,18 +536,9 @@ export function createWorkRecoveryContinuationService(
               checkpointRecord.sizeBytes === null) {
             fail('source_invalid', 'checkpoint artifact is not ready');
           }
-          extraInputs.push({
-            projectId: request.projectId,
-            artifactId: checkpointRecord.id,
-            kind: checkpointRecord.kind,
-            purpose: 'recovery-checkpoint',
-            version: checkpointRecord.version,
-            contentHash: checkpointRecord.contentHash,
-            sizeBytes: checkpointRecord.sizeBytes,
-            locator: checkpointRecord.locator,
-            mediaType: checkpointRecord.mediaType,
-            origin: { kind: 'artifact' },
-          });
+          extraInputs.push(await readByHash(
+            request.projectId, requestedSource.checkpointRef, checkpointRecord.contentHash, 'recovery-checkpoint',
+          ));
         }
       }
       decision = decideRuntimeRecovery({
@@ -600,6 +610,7 @@ export function createWorkRecoveryContinuationService(
       handoff,
       recordedAtUtcMs: now(),
     };
+    assertAuthorityUnchanged();
     const body = Buffer.from(stableStringify(record), 'utf8');
     const published = await deps.publisher.publishArtifact({
       projectId: request.projectId,
@@ -609,6 +620,9 @@ export function createWorkRecoveryContinuationService(
       locator: `${WORK_RECOVERY_CONTINUATION_LOCATOR_PREFIX}/${request.taskId}/${request.next.attemptId}`,
       content: [body],
     });
+    // A publication may outlive the authority read. Keep its artifact as diagnosis,
+    // but do not hand a stale plan to the existing claim/start gates.
+    assertAuthorityUnchanged();
     const artifact = published.artifact;
     return {
       record,

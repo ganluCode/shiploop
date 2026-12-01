@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "task_id": "F-010",
+  "phase_status": "not_run",
+  "projects": [{ "id": "shiploop", "tests": [
+    { "file": "test/phase/p09/harness-normal-execution.test.ts", "all": true, "level": "integration" },
+    { "file": "test/phase/p09/harness-result-usage.test.ts", "all": true, "level": "integration" },
+    { "file": "test/phase/p09/harness-sensitive-observation.test.ts", "all": true, "level": "integration" },
+    { "file": "test/phase/p09/harness-recorder-failure.test.ts", "all": true, "level": "integration" }
+  ]}]
+}
