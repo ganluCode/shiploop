@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { assertDagBarriers, assertDagBaseline, type DagBaseline } from './dag-concurrency.ts';
 /** F-013 scenario requirements. Descriptions alone do not constitute Phase evidence. */
 const features = [
   { id: 'A', runtime: 'codex_cli', dependsOn: [] },
@@ -25,7 +26,7 @@ export interface ConcurrencyIdentity {sha:string;node:string;adapter:string;case
 export interface ConcurrencyEvidence {status:string;identity?:ConcurrencyIdentity;facts:readonly {kind:string;ref:string;sha256?:string}[]}
 export const concurrencyDigest=(body:string|Uint8Array)=>createHash('sha256').update(body).digest('hex');
 /** Full evidence requires independently saved, hashed facts; filenames alone never prove execution. */
-export function validateConcurrencyEvidence(id:string,evidence:ConcurrencyEvidence,expected?:ConcurrencyIdentity,read?:(ref:string)=>Uint8Array):void{
+export function validateConcurrencyEvidence(id:string,evidence:ConcurrencyEvidence,expected?:ConcurrencyIdentity,read?:(ref:string)=>Uint8Array,dag?:DagBaseline):void{
   const scenario=selectConcurrencyCases().find(c=>c.id===id);
   if(!scenario)throw Error('scenario_unknown');
   if(evidence.status!=='passed')throw Error('scenario_not_passed');
@@ -34,5 +35,19 @@ export function validateConcurrencyEvidence(id:string,evidence:ConcurrencyEviden
   if(!expected||!evidence.identity||!read||expected.caseId!==id||!/^[a-f0-9]{40}$/.test(expected.sha)||!/^v\d+\.\d+\.\d+$/.test(expected.node)
     ||!expected.adapter||!expected.runId||![expected.inputDigest,expected.configDigest].every(d=>/^[a-f0-9]{64}$/.test(d))
     ||Object.keys(expected).some(k=>evidence.identity![k as keyof ConcurrencyIdentity]!==expected[k as keyof ConcurrencyIdentity]))throw Error('scenario_identity_mismatch');
-  for(const fact of evidence.facts){if(!fact.sha256||concurrencyDigest(read(fact.ref))!==fact.sha256)throw Error('scenario_fact_changed');}
+  // Read each fact once so semantic checks inspect the exact bytes whose hash was verified.
+  const bodies = new Map<string, Uint8Array>();
+  for(const fact of evidence.facts){
+    const body = read(fact.ref);
+    if(!fact.sha256||concurrencyDigest(body)!==fact.sha256)throw Error('scenario_fact_changed');
+    bodies.set(fact.kind, body);
+  }
+  if (dag) {
+    const parse = (kind: string, reason: string): unknown => {
+      try { return JSON.parse(Buffer.from(bodies.get(kind)!).toString('utf8')); }
+      catch { throw Error(reason); }
+    };
+    assertDagBarriers(id === 'serial' ? 'serial' : 'overlap', parse('barriers', 'dag_barrier_invalid'));
+    assertDagBaseline(dag, parse('commits', 'dag_baseline_invalid'));
+  }
 }
