@@ -36,12 +36,25 @@ function setup() {
 
 it('uses the existing fenced coordinator and validates the persistent outputs before accepting the batch', async () => {
   const t = setup();
-  expect(await createFeatureCloseoutVerifier(t).verify(key)).toEqual({ passed: true, evidenceRef: 'verification-batch', reason: 'verified' });
+  expect(await createFeatureCloseoutVerifier(t).verify(key)).toEqual({ passed: true, evidenceRef: 'verification-batch', reason: 'verified', repairable: false });
   expect(t.execute.mock.calls[0][0]).toMatchObject({ plan: { selectedCheckKeys: ['unit'], unselectedCheckKeys: ['all'] } });
   expect(t.execute.mock.calls[0][0]).toMatchObject({ environmentSummary: { featureCheckScope: { kind: 'feature-task-union', checkKeys: ['unit'] } } });
   expect(t.verifyEvidence).toHaveBeenCalledWith('p', 'verification-batch');
   t.verifyEvidence.mockResolvedValue(false);
-  expect(await createFeatureCloseoutVerifier(t).verify(key)).toMatchObject({ passed: false, reason: 'verification_evidence_invalid' });
+  expect(await createFeatureCloseoutVerifier(t).verify(key)).toMatchObject({ passed: false, reason: 'verification_evidence_invalid', repairable: false });
+});
+
+it.each([
+  ['failed', 'failed', true],
+  ['error', 'error', false],
+  ['inconclusive', 'inconclusive', false],
+  ['failed', 'error', false],
+] as const)('only ordinary failed checks can be repaired: batch=%s check=%s', async (status, checkStatus, repairable) => {
+  const t = setup();
+  const coordinator = { ...t.coordinator, execute: { start: async (input: { batchId: string }) => ({
+    batchId: input.batchId, status, results: [{ checkKey: 'unit', status: checkStatus, resultId: 'check-result', outputArtifactId: 'output' }],
+  }) } };
+  expect(await createFeatureCloseoutVerifier({ ...t, coordinator }).verify(key)).toMatchObject({ passed: false, repairable });
 });
 
 it('rejects stale identity or missing Feature scope before starting a command', async () => {
