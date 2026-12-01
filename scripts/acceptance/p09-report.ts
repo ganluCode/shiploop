@@ -116,7 +116,8 @@ function layerSummary(checks: readonly P09ReportCheck[], input: P09Compatibility
   return P09_LAYER_IDS.map(id => {
     const scoped = checks.filter(check => check.category === id && check.required);
     const counts = { pass: scoped.filter(check => check.status === 'pass').length, fail: scoped.filter(check => check.status === 'fail').length, not_run: scoped.filter(check => check.status === 'not_run').length };
-    const derived: P09ReportStatus = counts.fail > 0 ? 'fail' : counts.not_run > 0 ? 'not_run' : 'pass';
+    const declared = input.layers[id].status;
+    const derived: P09ReportStatus = declared === 'fail' || counts.fail > 0 ? 'fail' : declared === 'not_run' || scoped.length === 0 || counts.not_run > 0 ? 'not_run' : 'pass';
     return { id, status: derived, counts, checkIds: scoped.map(check => check.checkId), reason: input.layers[id].reason };
   });
 }
