@@ -110,6 +110,9 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
     '原因类别': summary.reason ?? summary.reasonCode ?? summary.resultCategory
       ?? (Array.isArray(summary.blockReasons) && summary.blockReasons.length ? summary.blockReasons.join('; ') : summary.status ?? null),
     '执行阶段': summary.executionStage ?? null,
+    'Runtime': summary.runtime ?? null,
+    '执行模型': Array.isArray(summary.models) && summary.models.length ? summary.models.join('; ')
+      : summary.provider && summary.model ? `${summary.provider}/${summary.model}` : null,
   };
   const metricEvent = kind === 'task_terminal' || kind === 'task_delivered' || kind === 'run_ended';
   if (kind === 'task_started') {
@@ -135,7 +138,7 @@ function cardBody(event: NotifyEvent, input: NotificationChannelSendInput, local
   const identityNames = (summary.notificationScope === 'batch'
     ? ['项目', 'Agent', 'Batch', 'Phase', '关联 Feature'] : ['项目', 'Agent', 'Feature', 'Task'])
     .filter(name => fields[name] !== null && fields[name] !== undefined);
-  const detailNames = ['原模型', '新模型', '恢复时间(Unix)', '原因类别','执行阶段'].filter(name => fields[name] !== null);
+  const detailNames = ['原模型', '新模型', '恢复时间(Unix)', '原因类别','执行阶段', 'Runtime'].filter(name => fields[name] !== null);
   const metricNames = ['难度', '执行模型', '会话耗时（本轮累计）', 'Token（含缓存）', '缓存命中率', '连接故障次数']
     .filter(name => fields[name] !== null && fields[name] !== undefined);
   const elements: Record<string, unknown>[] = [
