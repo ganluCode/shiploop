@@ -47,3 +47,8 @@ P09-8 F-010 已交付四个独立 Phase 入口：`test/phase/p09/harness-recover
 P09-9 F-011 Codex Adapter 能力边界、诊断与四层交接见 `docs/phases/p09/p09-9-f011-codex-adapter-handoff.md` 与 `test/index/phases/P09/features/P09-9/f011-handoff.json`。Task 局部入口为 `test/modules/p09/f09/t011.test.ts`；Feature 并集由 `test/index/phases/P09/features/P09-9/feature.json` 登记 F-001～F-011。F-008/F-009/F-010 的 Phase 真实进程/Git/SQLite/Host 场景、P09-13 真实 CLI/模型 smoke 与 Node 22/24/26 macOS 矩阵均保持 `not_run`；fake CLI、内存替身和文档检查不构成真实认证、sandbox、续接或阶段签署证据。
 
 P09-12 三 Runtime 执行链路、分层索引与 P09-13 候选交接见 `docs/phases/p09/p09-12-t016-acceptance-handoff.md` 与 `test/index/phases/P09/features/P09-12/f016-handoff.json`。Task 局部入口为 `test/modules/p09/f12/t016.test.ts`；Feature 并集由 `test/index/phases/P09/features/P09-12/feature.json` 登记 F-001～F-016；Phase 真实资源由 `f012`～`f015-phase-integration.json` 分别登记 `test/phase/p09/harness-*` 场景。当前 Phase 场景、Node 22/24/26 矩阵、真实 CLI/模型/飞书与负责人批准均为 `not_run`/`pending`，不以文档索引或 Fake 结果替代。
+
+
+P09-13 F-003 使用 `scripts/acceptance/p09-test-scope.ts` 收集真实 Feature/Task 索引，并分别记录局部检查、Phase 场景、来源与内容摘要。P09-8/P09-10 清单仅登记已经存在的局部文件；P09-13 清单目前是已交付子集，后续交付时才能追加。默认范围包含 P09 当前阶段、必要跨层与 Runtime/Host/CLI/配置/记录/恢复/租约/并发/Git/通知回归，最终 diff 涉及 Git、派发/锁/停止、迁移时加入对应矩阵；类型、边界和构建为独立工程检查。
+
+`selectP09TestScope` 输出完整 candidates/selected/deferred 分区、来源、摘要及 blocked。缺失 Phase 文件、空 Phase 声明、把 helper 当测试的旧索引均保留 `not_run` 阻塞，使 runnable=false，不能通过局部检查替代 Phase 完成；缺失局部文件、必需 Feature、坏 JSON、符号链接/路径越界与遗漏必需索引直接拒绝。旧 case 选择仅对实际测试文件保守执行整文件并去重，不把 helper 作为 Vitest 入口。全仓历史回归仅在显式 fullRegression=true 时选择，摘要绑定所选模式、最终 diff 和索引/文件内容。选择不是已运行，后续执行器仍须核对干净受测提交、实际收集测试数及执行证据。
