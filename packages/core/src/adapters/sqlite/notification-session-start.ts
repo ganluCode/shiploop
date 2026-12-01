@@ -14,10 +14,10 @@ export function deriveSessionStartNotification(db: Database.Database, row: {
     throw notificationDeliveryCorrupt(NOTIFICATION_PROJECTION_OPERATION, 'invalid_session_event');
   }
   if (payload.status !== 'started' || row.project_id === null) return null;
-  const owner = db.prepare(`SELECT a.id attempt_id,a.task_id,a.run_id FROM sessions s
+  const owner = db.prepare(`SELECT a.id attempt_id,a.task_id,a.run_id,s.runtime FROM sessions s
     JOIN attempts a ON a.id=s.attempt_id AND a.project_id=s.project_id
     WHERE s.id=? AND s.project_id=?`).get(row.aggregate_id, row.project_id) as {
-      attempt_id: string; task_id: string; run_id: string;
+      attempt_id: string; task_id: string; run_id: string; runtime: string;
     } | undefined;
   if (!owner) return null;
   const prior = db.prepare(`SELECT 1 FROM state_events WHERE run_id=? AND sequence<?
@@ -32,5 +32,5 @@ export function deriveSessionStartNotification(db: Database.Database, row: {
     .get(row.project_id, owner.run_id, row.sequence, owner.run_id, owner.task_id);
   if (priorTaskStart) return null;
   return { schemaVersion: 1, kind: 'task_started', runId: owner.run_id, taskId: owner.task_id,
-    attemptId: owner.attempt_id, sessionId: row.aggregate_id, runStarted: prior === undefined };
+    attemptId: owner.attempt_id, sessionId: row.aggregate_id, runtime: owner.runtime, runStarted: prior === undefined };
 }
