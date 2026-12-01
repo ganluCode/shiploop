@@ -75,9 +75,18 @@ async function seedFailedBatch(attempt: { id: string; execution_version: number;
 
 describe('F-012 同一 worktree 有界增量返工（全真实组装）', () => {
   it('代码检查失败 → 同 worktree 返工认领新 Attempt，首跑文件保留', async () => {
-    fixture = await openBindingFixture({ confirmProjectProfile: true });
+    fixture = await openBindingFixture({ confirmProjectProfile: true,
+      verificationPolicy: {
+        checkDefinitions: [{ checkKey: 'tests', scope: 'task', kind: 'command',
+          argv: [process.execPath, '--version'], cwdRef: null, environmentRef: null,
+          timeout: 5_000, required: true, requirementRefs: [] }],
+        fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'],
+      },
+    });
     core = await openFakeCoreApplication({
       dataRoot: fixture.box.dataRoot,
+      // This test submits its own immutable verification batch below.
+      workTaskVerificationFactory: null,
       capabilityCatalog: createStaticRuntimeCapabilityCatalog([
         { runtimeId: 'fake', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] },
       ]),

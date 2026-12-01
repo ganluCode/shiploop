@@ -285,6 +285,11 @@ describe('P07-4 / F-006 notification projection port contract', () => {
     expect(deriveNotificationSummary(mkEvent('execution.batch.ended', { type: 'execution_batch' as PublicStateEvent['aggregate']['type'], id: 'batch-1', revision: 3 },
       { schemaVersion: 1, status: 'failed', resultCategory: 'budget_exhausted', resultRef: null, batchId: 'batch-1', featureId: 'feature-1' }))).toBeNull();
     expect(deriveNotificationSummary(mkEvent('task.attempt.updated', taskAggregate, { updated: true }))).toBeNull();
+    expect(deriveNotificationSummary(mkEvent('task.attempt.updated', taskAggregate,
+      { schemaVersion: 1, status: 'succeeded' }))).toBeNull();
+    expect(deriveNotificationSummary(mkEvent('task.terminal', taskAggregate,
+      { schemaVersion: 1, status: 'passed', resultCategory: 'passed', attemptId: 'attempt-1', runId: 'run-1', resultRef: 'verification-1' })))
+      .toMatchObject({ kind: 'task_terminal', status: 'passed', resultCategory: 'passed' });
     expect(deriveNotificationSummary(mkEvent('task.attempt.updated', taskAggregate, { updated: true,
       fallback: { runId: 'run-1', category: 'quota_blocked', provider: 'offline', model: 'backup' } })))
       .toMatchObject({ kind: 'model_fallback', resultCategory: 'quota_blocked', provider: 'offline', model: 'backup' });

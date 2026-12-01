@@ -105,6 +105,12 @@ export function createTaskVerificationCompletionService(deps: {
         verificationBatchId: input.verificationBatchId,
         codeDigest: classified.batch.codeDigest,
         headCommit: input.observation.afterIdentity.headCommit,
+        assessment: {
+          stage: 'verification',
+          outcome: classified.assessment.outcome,
+          reason: classified.assessment.reason,
+          failures: input.failures,
+        },
       }), 'utf8');
       const published = await deps.publisher.publishArtifact({
         projectId: identity.projectId, kind: 'workspace_code', mediaType: 'application/json',

@@ -4,19 +4,25 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+type DiagnosticCode = 'required_test_missing' | 'invalid_test_target' | 'test_target_outside_workspace'
+  | 'test_runner_unavailable' | 'test_report_unavailable';
+
 /** Trusted-project test runner; path containment is not an OS sandbox. */
 export function runScopedUnitCheck(input: { cwd: string; checkKey: string; targets: readonly string[] }) {
-  const failed = (reason: string) => ({ exitCode: 1, stdout: '', stderr: `${reason}\n` });
+  const failed = (reason: string, code: DiagnosticCode = 'invalid_test_target', target: string | null = null) => ({ exitCode: 1,
+    stdout: 'SHIPLOOP_NODE_CHECK_DIAGNOSTIC=' + JSON.stringify({ schemaVersion: 1, protocol: 'shiploop.node-check-diagnostic',
+      checkKey: input.checkKey, code, target }) + '\n', stderr: `${reason}\n` });
   if (!/^[a-z][a-z0-9._-]{0,127}$/.test(input.checkKey) || !input.targets.length) return failed('Explicit check key and targets required');
   const root = realpathSync(input.cwd);
   for (const target of input.targets) {
     if (isAbsolute(target) || target.startsWith('-') || target.includes('\\')
       || target.split('/').some(part => !part || part === '.' || part === '..')) return failed('Invalid local test target');
     const path = resolve(root, target);
-    if (!existsSync(path)) return failed(`Missing confirmed test target: ${target}`);
+    if (!existsSync(path)) return failed(`Missing confirmed test target: ${target}`, 'required_test_missing', target);
     const contained = relative(root, realpathSync(path));
-    if (isAbsolute(contained) || contained === '..' || contained.startsWith('../')) return failed('Test target outside workspace');
+    if (isAbsolute(contained) || contained === '..' || contained.startsWith('../')) return failed('Test target outside workspace', 'test_target_outside_workspace');
   }
+  if (!existsSync(join(root, 'node_modules/vitest/vitest.mjs'))) return failed('Test runner unavailable', 'test_runner_unavailable');
   const directory = mkdtempSync(join(tmpdir(), 'shiploop-local-check-'));
   try {
     const output = join(directory, 'result.json');
@@ -28,7 +34,8 @@ export function runScopedUnitCheck(input: { cwd: string; checkKey: string; targe
         status?: string; fullName?: string; failureMessages?: string[];
       }[] }[] };
     try { report = JSON.parse(readFileSync(output, 'utf8')); }
-    catch { return { exitCode: 1, stdout: result.stdout ?? '', stderr: `${result.stderr ?? ''}\nTest report unavailable\n` }; }
+    catch { const failure = failed('Test report unavailable', 'test_report_unavailable');
+      return { ...failure, stdout: failure.stdout + (result.stdout ?? ''), stderr: `${result.stderr ?? ''}\n${failure.stderr}` }; }
     const count = report.numTotalTests;
     const suites = Array.isArray(report.testResults) ? report.testResults : [];
     const assertions = suites.flatMap(suite => suite.assertionResults ?? []);

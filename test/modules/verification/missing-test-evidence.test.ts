@@ -12,7 +12,7 @@ import { createCommandProcessAdapter } from '../../../packages/core/src/adapters
 
 const runner = fileURLToPath(new URL('../../../packages/core/src/adapters/process/scoped-check.ts', import.meta.url));
 const target = 'test/modules/p09/f11/t010.test.ts';
-it.each(['current', 'legacy', 'unbound', 'existing', 'symlink', 'traversal', 'extra-output', 'unknown-stop'])(
+it.each(['current', 'structured', 'legacy', 'unbound', 'existing', 'symlink', 'traversal', 'extra-output', 'unknown-stop'])(
   'requires independent, frozen-target, stopped missing-test evidence: %s', async mode => {
     const f = await openBindingFixture();
     try {
@@ -21,7 +21,8 @@ it.each(['current', 'legacy', 'unbound', 'existing', 'symlink', 'traversal', 'ex
       if (mode === 'existing') { mkdirSync(dirname(join(root, target)), { recursive: true }); writeFileSync(join(root, target), 'preserve'); }
       if (mode === 'symlink') { mkdirSync(join(root, 'test'), { recursive: true }); symlinkSync(f.box.repoDirB, join(root, 'test/modules')); }
       const prefix = mode === 'legacy' ? 'Required test target missing: ' : 'Missing confirmed test target: ';
-      const argv = mode === 'current' ? [process.execPath, runner, 'missing', target]
+      const argv = mode === 'structured' ? [process.execPath, '-e', `console.log('SHIPLOOP_NODE_CHECK_DIAGNOSTIC='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check-diagnostic',checkKey:'missing',code:'required_test_missing',target:${JSON.stringify(target)}}));process.stderr.write('任意本地化说明');process.exitCode=1;`, target]
+        : mode === 'current' ? [process.execPath, runner, 'missing', target]
         : [process.execPath, '-e', `process.stderr.write(${JSON.stringify(prefix)}+${JSON.stringify(missing)}+'\\n'${mode === 'extra-output' ? "+'unrelated error\\n'" : ''});process.exitCode=1;`,
           ...(mode === 'unbound' ? [] : [missing])];
       const processes = createCommandProcessAdapter({ stopGraceMs: 500, stopConfirmMs: 1000 });
@@ -43,7 +44,7 @@ it.each(['current', 'legacy', 'unbound', 'existing', 'symlink', 'traversal', 'ex
         plan: { status: 'ready', selectedChecks: [{ checkKey: 'missing', scope: 'task', kind: 'command', argv,
           cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] }] }, targets: ['missing'],
       });
-      if (['current','legacy'].includes(mode)) {
+      if (['current','structured','legacy'].includes(mode)) {
         expect(result.results[0]).toMatchObject({ status: 'failed', reason: 'required_test_missing', testCount: null });
       } else {
         expect(result.results[0].evidence).not.toBeNull();
