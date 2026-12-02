@@ -85,6 +85,7 @@ export interface HostActivityCounts {
  * 数据库或进程 I/O。authToken 只用于 timingSafeEqual 比较，从不进入响应。
  */
 export interface HostLifecycleContext {
+  readonly feishuBots?: import('./feishu-bots.js').FeishuBotRegistry;
   readonly debug?: ExecutionDebug;
   readonly logger?: StructuredLogger;
   readonly notificationHealth?: () => import('shiploop-core').NotificationHealth;
@@ -111,6 +112,9 @@ interface ResolvedRoute {
 }
 
 const ROUTES: Readonly<Record<string, ResolvedRoute>> = Object.freeze({
+  '/v1/host/feishu/bots': Object.freeze({ operation: 'host.feishu.list', method: 'GET' }),
+  '/v1/host/feishu/bots/set': Object.freeze({ operation: 'host.feishu.set', method: 'POST' }),
+  '/v1/host/feishu/bots/remove': Object.freeze({ operation: 'host.feishu.remove', method: 'POST' }),
   [HANDSHAKE_ROUTE]: Object.freeze({ operation: 'host.handshake' as const, method: 'POST' as const }),
   [STATUS_ROUTE]: Object.freeze({ operation: 'host.status' as const, method: 'GET' as const }),
   '/v1/host/debug': Object.freeze({ operation: 'host.debug.status' as const, method: 'GET' as const }),
@@ -316,6 +320,27 @@ async function handleRequest(
       return;
     }
 
+    if (route.operation.startsWith('host.feishu.')) {
+      authenticate(request, context, operation);
+      if (!context.feishuBots) throw new HostProtocolError('unsupported', operation, 'Feishu configuration unavailable');
+      if (rawQuery) throw new HostProtocolError('invalid_input', operation, 'Query parameters not supported');
+      if (method === 'POST' && context.getLifecycleState() !== 'ready') {
+        throw new HostProtocolError('not_ready', operation, 'Host is not ready');
+      }
+      try {
+        const result = operation === 'host.feishu.list' ? context.feishuBots.list()
+          : operation === 'host.feishu.set' ? { bots: [await context.feishuBots.set(parsedBody)] }
+          : await context.feishuBots.remove(parsedBody);
+        sendJson(response, 200, result);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : '';
+        const code = reason === 'feishu_revision_conflict' ? 'conflict' : reason === 'feishu_input_invalid' ? 'invalid_input' : 'internal';
+        throw new HostProtocolError(code, operation, 'Feishu configuration request failed', {
+          details: { reason: code === 'internal' ? 'feishu_configuration_unavailable' : reason },
+        });
+      }
+      return;
+    }
     if (route.operation.startsWith('host.debug.')) {
       authenticate(request, context, operation);
       if (!context.debug) throw new HostProtocolError('unsupported', operation, 'Debug unavailable');

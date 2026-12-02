@@ -55,7 +55,21 @@ tail -F "$HOME/Library/Application Support/shiploop/logs/batches/<batchId>.log" 
 
 注意实际时限取所有层最小值。Core 未配置时 Work 为60秒、工具30秒，不会因为生产 Shell 默认600秒就自动延长。Host 默认每 Session 最多256请求；模型上下文和输出能力由 Pi Provider/Model 配置决定，不施加额外输入字节、输出 Token 或估算剩余上下文的限制。Batch 有获批截止时间/启动计数，Token/费用总预算可省略；显式修复总预算不足时拒绝新请求，不通过缩短模型输出凑预算。长度截断报告 model_output_truncated，不当连接中断重试或判成功。
 
-私有凭据只加入当前 data-root 的 pi/auth.json（0600，目录0700），保留现有厂商字段：
+飞书机器人通过专用私有凭据接口管理，不写入普通项目配置、审批快照或对话：
+
+```bash
+shiploop feishu list --data-root "$DATA_ROOT" --json
+shiploop feishu set --input /absolute/private/bot.json --data-root "$DATA_ROOT" --json
+shiploop feishu remove --id ops --revision 1 --data-root "$DATA_ROOT" --json
+```
+
+输入 JSON 为 `{"id":"ops","expectedRevision":0,"name":"运维通知","key":"<机器人Key>","secret":"<签名密钥>"}`。Key 与完整 `webhookUrl` 二选一，凭据通过私有文件或 `--input -` 标准输入传递，不支持命令行 Key/secret 参数。创建使用 revision=0；编辑和删除先 list 读取 revision。编辑省略 secret 保留原值，null 清除签名密钥。响应只含 id、name、revision、enabled、hasWebhook、hasSecret，不返回完整或部分凭据。HostClient 同时提供 listFeishuBots/setFeishuBot/removeFeishuBot，供桌面端接入。
+
+机器人全局管理，项目政策通过 `policies.feishu.botIds: [ops, dev]` 选择接收者；未指定沿用 `[default]`，空数组不发送。旧单机器人配置兼容为 default。每次发送读取当前私有凭据，编辑后无需重启；新接口首次安装需要重启 Host。凭据与 Provider 共用私有锁和原子写入，避免覆盖 OAuth 更新。
+
+多个目标并行发送；同一通知首次发送冻结目标列表，已确认成功目标通过 SQLite 投递进度持久记录，失败后只重试未确认的目标。进度与最终发送回执分开，迁移87增加 destination_progress 列。关闭机器人会跳过该目标；删除仍被未完成投递引用的机器人会导致该目标失败，先移除项目选择再停用。远端已接受但响应丢失时仍可能重复，不能宣称严格 exactly-once。
+
+私有凭据最终保存在当前 data-root 的 pi/auth.json（0600，目录0700），保留现有厂商字段。旧格式仍支持：
 
 ```json
 {"feishu":{"type":"webhook","url":"https://open.feishu.cn/open-apis/bot/v2/hook/<id>","secret":"<可选签名密钥>"}}

@@ -312,6 +312,7 @@ export interface NotificationDeliveryRecord {
   readonly claimUntilAt: number | null;
   readonly claimGeneration: number;
   readonly receipt: Readonly<Record<string, unknown>> | null;
+  readonly destinationProgress?: Readonly<Record<string, unknown>> | null;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly revision: number;
@@ -380,6 +381,9 @@ export interface NotificationChannelSendInput {
   readonly attempt: number;
   readonly summary: Readonly<Record<string, unknown>>;
   readonly signal: AbortSignal;
+  readonly checkpoint?: Readonly<Record<string, unknown>> | null;
+  /** Fenced durable destination progress; contains no transport credentials. */
+  readonly saveCheckpoint?: (checkpoint: Readonly<Record<string, unknown>>) => void;
 }
 
 export interface NotificationChannelCancelInput {
@@ -740,6 +744,8 @@ export interface NotificationProjectionBatchResult {
  * 校验与持久化，拒绝路径零部分写入。
  */
 export interface NotificationDeliveryStore {
+  saveDeliveryCheckpoint?(input: { deliveryId: string; claimGeneration: number; attempt: number;
+    checkpoint: Readonly<Record<string, unknown>> }): void;
   /** 点读某次结果；缺失返回 null，供发送成功后的确认重试使用。 */
   readDeliveryResult(input: unknown): NotificationDeliveryResultRecord | null;
   /** 短事务原子认领到期 delivery；事务外才允许调用渠道。 */

@@ -60,5 +60,6 @@ export * from './launcher/index.js';
 export { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveWorkflowLocale } from 'shiploop-core';
 export type { WorkflowLocale } from 'shiploop-core';
 export { loginProductionProvider, logoutProductionProvider, providerAuthStatus, productionProviderModels } from './runtime/production-pi-auth.js';
+export type { FeishuBotList, FeishuBotStatus, SetFeishuBotInput, RemoveFeishuBotInput } from './contract/feishu-bots.js';
 export type { ProviderAuthStatus } from './runtime/production-pi-auth.js';
 export type { AuthInteraction, AuthPrompt, AuthEvent } from '@earendil-works/pi-ai';

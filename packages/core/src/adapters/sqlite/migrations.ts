@@ -4590,6 +4590,12 @@ BEGIN
 END;
 `;
 
+const NOTIFICATION_DESTINATION_PROGRESS_SQL = `
+ALTER TABLE notification_deliveries ADD COLUMN destination_progress TEXT
+  CHECK (destination_progress IS NULL OR
+    (json_valid(destination_progress) AND json_type(destination_progress)='object' AND length(destination_progress)<=8192));
+`;
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -4741,4 +4747,5 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 84, sql: RUN_DEADLINE_AMENDMENT_SQL, checksum: sha256Hex(RUN_DEADLINE_AMENDMENT_SQL) },
   { version: 85, sql: PAUSED_RUN_BUDGET_RECOVERY_SQL, checksum: sha256Hex(PAUSED_RUN_BUDGET_RECOVERY_SQL) },
   { version: 86, sql: RUN_ATTEMPT_CAP_SWITCH_SQL, checksum: sha256Hex(RUN_ATTEMPT_CAP_SWITCH_SQL) },
+  { version: 87, sql: NOTIFICATION_DESTINATION_PROGRESS_SQL, checksum: sha256Hex(NOTIFICATION_DESTINATION_PROGRESS_SQL) },
 ];

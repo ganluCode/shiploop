@@ -19,12 +19,18 @@ export interface PiExecutionPolicy {
 }
 export interface FeishuNotificationPolicy {
   readonly enabled?: boolean;
+  readonly botIds?: readonly string[];
   readonly notify?: Partial<Record<'run_started' | 'task_started' | 'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>>;
 }
 
 export function validateFeishuNotificationPolicy(value: unknown, context: ValidationContext, field: string): FeishuNotificationPolicy {
   const raw = requirePlainObject(value, context, field);
-  rejectUnknownKeys(raw, ['enabled', 'notify'], context, field);
+  rejectUnknownKeys(raw, ['enabled', 'notify', 'botIds'], context, field);
+  if (raw.botIds !== undefined && (!Array.isArray(raw.botIds) || raw.botIds.length > 32
+    || new Set(raw.botIds).size !== raw.botIds.length
+    || raw.botIds.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id)))) {
+    throw validationError(context, `${field}.botIds`, 'invalid_bot_ids');
+  }
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw validationError(context, `${field}.enabled`, '必须是布尔值');
   if (raw.notify !== undefined) {
     const switches = requirePlainObject(raw.notify, context, `${field}.notify`);

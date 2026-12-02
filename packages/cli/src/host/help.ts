@@ -26,6 +26,7 @@ const TOP_HELP = [
   'usage: shiploop --help',
   '       shiploop host <start|status|stop> [options]',
   '       shiploop provider <login|auth-status|logout|models> openai-codex [options]',
+  '       shiploop feishu <list|set|remove> [options]',
   '       shiploop project documents --project <id> [--json]',
   '       shiploop feature create --project <id> --phase <id> --title <title> --prd <relative.md>',
   '       shiploop planning start <featureId> --project <id> [--budget <file>]',

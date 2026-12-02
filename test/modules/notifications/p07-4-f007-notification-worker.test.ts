@@ -35,6 +35,30 @@ async function fixture() {
 }
 
 describe('P07-4 / F-007 notification delivery worker', () => {
+  it('persists destination checkpoints across failed attempts and reopening, rejecting stale or regressing writers', async () => {
+    const f = await fixture();
+    let reopened: SqliteStorageSession | undefined;
+    try {
+      const created = f.store.createDelivery({ eventId: f.eventId, channelId: 'local-results', summary: { kind: 'run_ended', status: 'failed' } }).delivery;
+      const first = f.store.claimDueDeliveries({ channelId: 'local-results', owner: 'bots', limit: 1 }).deliveries[0]!;
+      const checkpoint = { transport: 'feishu-multi', botIds: ['alpha', 'beta'], deliveredBotIds: ['alpha'] };
+      const identity = { deliveryId: created.deliveryId, claimGeneration: first.claimGeneration, attempt: first.attemptCount };
+      f.store.saveDeliveryCheckpoint!({ ...identity, checkpoint });
+      expect(() => f.store.saveDeliveryCheckpoint!({ ...identity, checkpoint: { ...checkpoint, deliveredBotIds: [] } })).toThrow();
+      expect(() => f.store.saveDeliveryCheckpoint!({ ...identity, checkpoint: { ...checkpoint, secret: 'must-not-persist' } })).toThrow();
+      f.store.recordDeliveryResult({ ...identity, outcome: 'failed', failureReason: 'channel_failed' });
+      expect(() => f.store.saveDeliveryCheckpoint!({ ...identity, checkpoint })).toThrow();
+      reopened = openSqliteStorageSession({ path: f.path });
+      const store = createSqliteNotificationDeliveryStore({ session: reopened, nowUtcMs: () => f.clock.now });
+      f.clock.now += 3_600_000;
+      const retry = store.claimDueDeliveries({ channelId: 'local-results', owner: 'restarted', limit: 1 }).deliveries[0]!;
+      expect(retry.destinationProgress).toEqual(checkpoint);
+      expect(() => store.saveDeliveryCheckpoint!({ ...identity, checkpoint })).toThrow();
+      store.saveDeliveryCheckpoint!({ deliveryId: created.deliveryId, claimGeneration: retry.claimGeneration,
+        attempt: retry.attemptCount, checkpoint: { ...checkpoint, deliveredBotIds: ['alpha', 'beta'] } });
+      expect(store.readDelivery({ deliveryId: created.deliveryId }).destinationProgress).toMatchObject({ deliveredBotIds: ['alpha', 'beta'] });
+    } finally { reopened?.close(); f.session.close(); f.sandbox.cleanup(); }
+  });
   it('[case:claim-fencing-competition] 真实 SQLite 两消费者竞争只产生一个 owner，旧代次不能写回', async () => {
     const f = await fixture();
     try {

@@ -8,11 +8,20 @@ it('accepts project JSON/YAML policies and merges them as explicit policy sectio
   const payload = { schemaVersion: 2, policies: { piAgent: { transient_retry_attempts: 10,
     transient_retry_backoff_base_seconds: 1, fallback_on_authentication: true },
     piExecution: { thinkingLevel: 'high', codemode: true },
-    feishu: { enabled: true, notify: { task_completed: true } } } };
+    feishu: { enabled: true, botIds: ['ops', 'dev'], notify: { task_completed: true } } } };
   expect(validateSettingsPayload(payload, { operation: 'test' })).toEqual(payload);
   const effective = mergeEffectiveSettings({ project: { scopeRevision: 1, payload } });
   expect(effective.policies.piAgent?.value).toEqual(payload.policies.piAgent);
   expect(effective.policies.feishu?.value).toEqual(payload.policies.feishu);
+});
+
+it('validates recipient selections in both public policy and private runtime configuration', () => {
+  for (const botIds of [['../escape'], ['ops', 'ops'], [1], 'ops']) {
+    expect(() => validateSettingsPayload({ schemaVersion: 2, policies: { feishu: { botIds } } }, { operation: 'test' })).toThrow();
+    expect(() => parseProductionPiConfig({ schemaVersion: 1, providers: [{ id: 'p', models: ['m'] }], notifications: { feishu: { botIds } } })).toThrow();
+  }
+  const config = { schemaVersion: 1, providers: [{ id: 'p', models: ['m'] }], notifications: { feishu: { enabled: true, botIds: ['ops'] } } };
+  expect(parseProductionPiConfig(config)).toEqual(config);
 });
 
 it('accepts explicit production request limits and Nezha-style retry configuration', () => {

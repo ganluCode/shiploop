@@ -1,7 +1,7 @@
 import { resolveWorkflowLocale, type WorkflowLocale } from 'shiploop-core';
 import { createHmac } from 'node:crypto';
 import type { NotificationChannel, NotificationChannelSendInput } from 'shiploop-core';
-import { readPrivatePiJson } from './production-pi-config.js';
+import { createFeishuBotRegistry } from './feishu-bots.js';
 import type { ProductionPiConfig } from './production-pi-config.js';
 import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
 
@@ -257,21 +257,46 @@ export function createFeishuResultsChannel(options: {
 }
 
 export function productionFeishuChannels(dataRoot: string, config: ProductionPiConfig,
-  currentSettings: () => Parameters<WorkRuntimeFactory>[0]['effectiveSettings']): readonly NotificationChannel[] {
+  currentSettings: () => Parameters<WorkRuntimeFactory>[0]['effectiveSettings'], transport?: typeof fetch): readonly NotificationChannel[] {
   const active = new Map<string, NotificationChannel>();
+  const registry = createFeishuBotRegistry(dataRoot);
   return [{ channelId: 'local-results', async send(input) {
     const project = input.projectId ? currentSettings()?.(input.projectId).policies.feishu?.value : undefined;
     const settings = project ?? config.notifications?.feishu;
     if (settings?.enabled !== true) return { channelId: 'local-results', deliveryId: input.deliveryId, attempt: input.attempt };
-    const auth = readPrivatePiJson(dataRoot, 'auth.json') as Record<string, unknown> | undefined;
-    const value = auth?.feishu as { type?: unknown; url?: unknown; secret?: unknown } | undefined;
-    if (!value || value.type !== 'webhook' || typeof value.url !== 'string'
-      || (value.secret !== undefined && (typeof value.secret !== 'string' || value.secret.length > 4096))
-      || Object.keys(value).some(key => !['type', 'url', 'secret'].includes(key))) throw new Error('feishu_config_invalid');
-    const key = `${input.deliveryId}:${input.attempt}`;
-    if (active.has(key)) throw new Error('feishu_delivery_in_flight');
-    const channel = createFeishuResultsChannel({ webhookUrl: value.url, secret: value.secret as string | undefined, notify: settings.notify });
-    active.set(key, channel);
-    try { return await channel.send(input); } finally { active.delete(key); }
-  }, async cancel(input) { return active.get(`${input.deliveryId}:${input.attempt}`)?.cancel?.(input) ?? true; } }];
+    const previous = input.checkpoint?.transport === 'feishu-multi' ? input.checkpoint : undefined;
+    const botIds = (previous?.botIds ?? settings.botIds ?? ['default']) as string[];
+    const delivered = new Set((previous?.deliveredBotIds ?? []) as string[]);
+    if (!Array.isArray(botIds) || botIds.length > 32 || new Set(botIds).size !== botIds.length
+      || botIds.some(id => typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(id))
+      || [...delivered].some(id => !botIds.includes(id))) throw new Error('feishu_config_invalid');
+    if (botIds.length > 1 && !input.saveCheckpoint) throw new Error('feishu_checkpoint_unavailable');
+    const progress = () => ({ transport: 'feishu-multi', botIds: [...botIds], deliveredBotIds: [...delivered] });
+    input.saveCheckpoint?.(progress());
+    let failed = false;
+    const outcomes = await Promise.allSettled(botIds.map(async id => {
+      input.signal.throwIfAborted();
+      if (delivered.has(id)) return;
+      const bot = registry.resolve(id);
+      if (!bot) { failed = true; return; }
+      if (!bot.enabled) { delivered.add(id); input.saveCheckpoint?.(progress()); return; }
+      const key = `${input.deliveryId}:${input.attempt}:${id}`;
+      if (active.has(key)) throw new Error('feishu_delivery_in_flight');
+      const channel = createFeishuResultsChannel({ webhookUrl: bot.url, secret: bot.secret, notify: settings.notify, fetch: transport });
+      active.set(key, channel);
+      let succeeded = false;
+      try { await channel.send(input); succeeded = true; }
+      catch { failed = true; }
+      finally { active.delete(key); }
+      if (succeeded) { delivered.add(id); input.saveCheckpoint?.(progress()); }
+    }));
+    if (outcomes.some(outcome => outcome.status === 'rejected')) throw new Error('feishu_checkpoint_failed');
+    if (failed) throw new Error('feishu_delivery_failed');
+    return progress();
+  }, async cancel(input) {
+    const prefix = `${input.deliveryId}:${input.attempt}:`;
+    const pending = [...active].filter(([key]) => key.startsWith(prefix));
+    const stopped = await Promise.all(pending.map(([, channel]) => channel.cancel?.(input) ?? false));
+    return stopped.every(Boolean);
+  } }];
 }

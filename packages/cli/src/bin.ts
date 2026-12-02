@@ -23,6 +23,7 @@ import { runHostCli } from './host/execute.js';
 import { CLI_EXIT_OBSERVATION_INTERRUPTED } from './host/output.js';
 import { runProviderCli } from './provider-auth.js';
 import { runDebugCli } from './debug.js';
+import { runFeishuCli } from './feishu.js';
 import { isManagedWorkflow, runManagedWorkflow } from './managed-workflow.js';
 
 const logging = createOperationalLogging();
@@ -63,7 +64,8 @@ if (providerCommand || debugCommand || (isAppCommand && (args[0] === 'events' ||
   observationSignal = controller.signal;
 }
 
-const run = debugCommand ? runDebugCli({ args, io, userHomeDir: homedir(), signal: observationSignal })
+const run = args[0] === 'feishu' ? runFeishuCli({ args, io, userHomeDir: homedir(), input: process.stdin })
+  : debugCommand ? runDebugCli({ args, io, userHomeDir: homedir(), signal: observationSignal })
   : isManagedWorkflow(args) ? runManagedWorkflow({ args, io, userHomeDir: homedir() })
   : providerCommand ? runProviderCli({ args, io, userHomeDir: homedir(), input: process.stdin, signal: observationSignal }) : isAppCommand
   ? runAppCli({

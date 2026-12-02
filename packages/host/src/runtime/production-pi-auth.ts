@@ -43,6 +43,14 @@ function atomicAuth(root: string, data: Record<string, unknown>): void {
   } finally { if (fd !== undefined) closeSync(fd); rmSync(temporary, { force: true }); }
 }
 
+/** Shared private-auth lock prevents bot edits from overwriting OAuth rotations. */
+export async function modifyProductionAuth(root: string, mutate: (data: Record<string, unknown>) => void): Promise<void> {
+  const dir = prepareDirectory(root);
+  const release = await acquirePrivateFileLock(join(dir, 'auth.lock'));
+  try { const data = authObject(root); mutate(data); atomicAuth(root, data); }
+  finally { release(); }
+}
+
 /** App-owned storage; SDK refresh executes under a real cross-process OS lock. */
 export function createProductionCredentialStore(root: string, onCredential?: (credential: Credential) => void): CredentialStore {
   checkRoot(root);

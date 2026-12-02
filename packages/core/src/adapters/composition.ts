@@ -1595,7 +1595,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
           inspector: plannerInspector(await stateStore.getRepositoryBinding(projectId)),
           paths: pathService,
           confirmProcessIdentity: confirmWorkspaceProcessIdentity(projectId),
-        }).ensure(raw as Parameters<ReturnType<typeof createPlanningSnapshotWorktreePreparer>['ensure']>[0]);
+        }).ensure(raw as Parameters<ReturnType<typeof gitAdapters.createPlanningSnapshotWorktreePreparer>['ensure']>[0]);
       },
     };
     const workspaceRetentionService = executionDebug.instrument('cleanup', createWorkspaceRetentionService({

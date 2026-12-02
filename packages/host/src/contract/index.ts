@@ -10,6 +10,7 @@
  * 协议形状，不得各自另立协议。
  */
 export * from './constants.js';
+export * from './feishu-bots.js';
 export * from './errors.js';
 export * from './identifiers.js';
 export * from './lifecycle.js';

@@ -17,6 +17,8 @@
  * F-003 受保护存储读取。
  */
 import { randomUUID } from 'node:crypto';
+import { validateFeishuBotList, type FeishuBotList, type FeishuBotStatus,
+  type SetFeishuBotInput, type RemoveFeishuBotInput } from '../contract/feishu-bots.js';
 import type { DebugConfiguration, DebugStatus, DebugReadRequest, DebugPage } from 'shiploop-core';
 import {
   APP_REQUEST_TIMEOUT_MS,
@@ -86,6 +88,9 @@ export interface HostClientStopOptions {
  * hostInstanceId 与 dataRootIdentity）下发送；close() 只释放本地观察资源。
  */
 export interface HostClient extends HostClientApplication {
+  listFeishuBots(): Promise<FeishuBotList>;
+  setFeishuBot(input: SetFeishuBotInput): Promise<FeishuBotStatus>;
+  removeFeishuBot(input: RemoveFeishuBotInput): Promise<FeishuBotList>;
   readonly hostInstanceId: string;
   readonly dataRootIdentity: string;
   readonly listenAddress: '127.0.0.1';
@@ -412,8 +417,25 @@ export async function connectToHost(options: ConnectHostClientOptions): Promise<
       return v;
     });
   }
+  async function feishuRequest(operation: HostOperation, path: string, body?: unknown): Promise<FeishuBotList> {
+    assertOpen(operation);
+    const response = await requestLoopbackJson({ port: discovery.port, token, method: body === undefined ? 'GET' : 'POST',
+      path, operation, ...(body === undefined ? {} : { body }), maxResponseBytes: 16384,
+      connectTimeoutMs: resolved.timeouts.connectMs, overallTimeoutMs: resolved.timeouts.appRequestMs });
+    return complete(operation, response.statusCode, response.json, () => {
+      try { return validateFeishuBotList(response.json); }
+      catch { throw new HostProtocolError('response_malformed', operation, 'Invalid Feishu configuration response'); }
+    });
+  }
   return {
     ...application,
+    listFeishuBots() { return feishuRequest('host.feishu.list', '/v1/host/feishu/bots'); },
+    async setFeishuBot(value) {
+      const result = await feishuRequest('host.feishu.set', '/v1/host/feishu/bots/set', value);
+      if (result.bots.length !== 1 || result.bots[0]!.id !== value.id) throw new HostProtocolError('response_malformed', 'host.feishu.set', 'Invalid bot response');
+      return result.bots[0]!;
+    },
+    removeFeishuBot(value) { return feishuRequest('host.feishu.remove', '/v1/host/feishu/bots/remove', value); },
     async debugStatus() { return debugRequest('host.debug.status', '/v1/host/debug') as Promise<DebugStatus>; },
     async configureDebug(value) { return debugRequest('host.debug.configure', '/v1/host/debug/configure', value) as Promise<DebugStatus>; },
     async debugLogs(value = {}) {

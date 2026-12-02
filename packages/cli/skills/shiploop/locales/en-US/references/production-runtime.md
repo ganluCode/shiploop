@@ -13,7 +13,7 @@ Host shutdown and business recovery are separate checks. Confirmed process stop,
 | featureAutoFix | enabled, strategy, maxRepairs, maxTokenTotal, timeoutMs, maxTurns | disabled; default high and 3 repairs (max3); optional repair-specific budgets, parent/Host/model limits remain |
 | deliveryPolicy | auto_push, push_remote | false / origin; formal commits need commitMode: task_and_feature and confirmed gitIdentity |
 | workspaceCleanup | enabled | disabled; only verified, delivered Features with confirmed Feature push qualify; branches remain |
-| feishu | enabled, notify | disabled; unspecified events enabled once notifications enabled |
+| feishu | enabled, notify, botIds | disabled; omitted botIds uses the legacy default bot |
 
 Feature checks run only after all Tasks pass. Enabled auto-fix uses a separate Runtime, confirms stop and rechecks independently for up to three persisted repair attempts; it never repeats passed Tasks, replaces owner approval or runs whole-repository checks.
 Push follows successful checks/approval/local commit, exact SHA to branch, never force. Reconcile unknown receipts with remote facts. Remote drift/auth failure retains local commit; do not recode to retry a push. Git isolation does not inherit arbitrary credential helpers.

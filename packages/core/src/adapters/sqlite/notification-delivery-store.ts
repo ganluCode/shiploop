@@ -78,6 +78,7 @@ type DeliveryRow = {
   summary_json: string; status: string; attempt_count: number; next_attempt_at: number;
   policy_version: number; policy_digest: string; claim_generation: number;
   claim_owner: string | null; claim_until_at: number | null; last_receipt: string | null;
+  destination_progress: string | null;
 };
 
 type ResultRow = {
@@ -154,6 +155,7 @@ function mapDeliveryRow(row: DeliveryRow): NotificationDeliveryRecord {
     claimUntilAt: row.claim_until_at,
     claimGeneration: row.claim_generation,
     receipt: row.last_receipt === null ? null : parseJsonObject(row.last_receipt, NOTIFICATION_DELIVERY_READ_OPERATION, 'invalid_receipt_json'),
+    destinationProgress: row.destination_progress == null ? null : parseJsonObject(row.destination_progress, NOTIFICATION_DELIVERY_READ_OPERATION, 'invalid_destination_progress'),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     revision: row.revision,
@@ -348,6 +350,38 @@ export function createSqliteNotificationDeliveryStore(options: SqliteNotificatio
       const updated = db.prepare<[string], DeliveryRow>('SELECT * FROM notification_deliveries WHERE id = ?').get(request.deliveryId);
       if (updated === undefined) throw notificationDeliveryCorrupt(NOTIFICATION_DELIVERY_RESULT_OPERATION, 'update_missing');
       return mapDeliveryRow(updated);
+    });
+  }
+
+  function saveDeliveryCheckpoint(input: { deliveryId: string; claimGeneration: number; attempt: number;
+    checkpoint: Readonly<Record<string, unknown>> }): void {
+    const request = validateNotificationDeliveryResultInput({ deliveryId: input.deliveryId,
+      claimGeneration: input.claimGeneration, attempt: input.attempt, outcome: 'succeeded', receipt: input.checkpoint });
+    const progress = input.checkpoint;
+    const ids = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 32
+      && value.every(id => typeof id === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(id))
+      && new Set(value).size === value.length;
+    if (Object.keys(progress).some(key => !['transport', 'botIds', 'deliveredBotIds'].includes(key))
+      || progress.transport !== 'feishu-multi' || !ids(progress.botIds) || !ids(progress.deliveredBotIds)
+      || progress.deliveredBotIds.some(id => !(progress.botIds as string[]).includes(id))) {
+      throw conflict(NOTIFICATION_DELIVERY_RESULT_OPERATION, 'invalid_checkpoint');
+    }
+    session.transactWrite(NOTIFICATION_DELIVERY_RESULT_OPERATION, db => {
+      assertWritable();
+      const row = db.prepare<[string], DeliveryRow>('SELECT * FROM notification_deliveries WHERE id=?').get(request.deliveryId);
+      if (!row || row.status !== 'in_flight' || row.claim_generation !== request.claimGeneration
+        || row.attempt_count !== request.attempt || row.claim_until_at === null || row.claim_until_at <= now()) {
+        throw conflict(NOTIFICATION_DELIVERY_RESULT_OPERATION, 'stale_claim_generation', request.deliveryId);
+      }
+      const previous = row.destination_progress === null ? null : parseJsonObject(row.destination_progress, NOTIFICATION_DELIVERY_RESULT_OPERATION, 'invalid_checkpoint');
+      if (previous?.transport === 'feishu-multi'
+        && (JSON.stringify(previous.botIds) !== JSON.stringify(progress.botIds)
+          || !Array.isArray(previous.deliveredBotIds)
+          || previous.deliveredBotIds.some(id => !(progress.deliveredBotIds as unknown[]).includes(id)))) {
+        throw conflict(NOTIFICATION_DELIVERY_RESULT_OPERATION, 'checkpoint_regression', request.deliveryId);
+      }
+      db.prepare('UPDATE notification_deliveries SET destination_progress=?,revision=revision+1,updated_at=? WHERE id=?')
+        .run(canonicalNotificationJson(progress), now(), request.deliveryId);
     });
   }
 
@@ -614,6 +648,7 @@ export function createSqliteNotificationDeliveryStore(options: SqliteNotificatio
   }
 
   return Object.freeze({
+    saveDeliveryCheckpoint,
     createDelivery,
     recordDeliveryResult,
     readDeliveryResult,

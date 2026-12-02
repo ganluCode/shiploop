@@ -110,6 +110,12 @@ export function createNotificationDeliveryService(options: NotificationDeliveryS
     const sendInput: NotificationChannelSendInput = {
       projectId: delivery.projectId,
       deliveryId: delivery.deliveryId, attempt: delivery.attemptCount, summary: delivery.summary, signal: controller.signal,
+      checkpoint: delivery.destinationProgress,
+      ...(options.store.saveDeliveryCheckpoint ? { saveCheckpoint: (checkpoint: Readonly<Record<string, unknown>>) => {
+        controller.signal.throwIfAborted();
+        options.store.saveDeliveryCheckpoint!({ deliveryId: delivery.deliveryId, claimGeneration: delivery.claimGeneration,
+          attempt: delivery.attemptCount, checkpoint });
+      } } : {}),
     };
     let sent: Completed<Readonly<Record<string, unknown>>> | TimedOut;
     try {

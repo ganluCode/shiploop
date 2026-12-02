@@ -51,6 +51,7 @@ import { createHostFileStore, resolveCanonicalDataRoot } from '../storage/index.
 import { openLockedWriter } from '../locking/index.js';
 import type { WriterLockOptions } from '../locking/index.js';
 import { createHostLifecycleServer } from './http-transport.js';
+import { createFeishuBotRegistry } from './feishu-bots.js';
 import { createHostStopController } from './host-stop.js';
 import type { HostActivityGate, SignalShutdownOutcome } from './host-stop.js';
 import { createEventStreamHub } from './sse-transport.js';
@@ -585,6 +586,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       getLifecycleState: () => lifecycle,
     });
     server = createHostLifecycleServer({
+      feishuBots: createFeishuBotRegistry(canonicalRoot),
       debug: locked.writer.executionDebug,
       logger: hostLogger,
       notificationHealth: () => locked.writer.notificationRuntime.state(),
