@@ -24,7 +24,7 @@ describe('F-007 finalization-only model wiring', () => {
     expect(decision.next).toEqual({ kind: 'create-finalization-run', historicalRunId: 'r', scope }); expect(decision.source).toBe(decision.target); expect(historical).toEqual(before);
   });
   it.each(['authorization','budget','occupancy','lease','evidence','git'] as const)('fails closed with unknown or expired %s', name => {
-    const scope = computeFinalizationRetryScope(plan); const unknown = gates(); unknown[name] = { ...unknown[name]!, result: 'unknown' };
+    const scope = computeFinalizationRetryScope(plan); const unknown = { ...gates(), [name]: { ...gates()[name]!, result: 'unknown' as const } };
     expect(() => adapter.assertFinalizationRetryModel(run, scope, unknown, 100)).toThrow();
     expect(() => adapter.assertFinalizationRetryModel(run, scope, { ...gates(), [name]: { ...gates()[name], validUntilUtcMs: 100 } }, 100)).toThrow();
   });

@@ -53,7 +53,8 @@ const schemas: Record<P09Fact['category'], { source: string; fields: readonly st
 };
 function validateCheck(c: P09Check): void {
   if (!c || !safe(c.checkId) || !sha.test(c.argvDigest) || !Number.isFinite(Date.parse(c.startedAt)) || !Number.isFinite(Date.parse(c.endedAt)) || Date.parse(c.endedAt) - Date.parse(c.startedAt) !== c.durationMs || c.durationMs < 0 || typeof c.timedOut !== 'boolean' || !((Number.isInteger(c.exitCode) && c.signal === null) || (c.exitCode === null && safe(c.signal))) || !Array.isArray(c.assertions) || !c.assertions.length || c.assertions.some(a => !safe(a.id) || typeof a.passed !== 'boolean') || !Array.isArray(c.facts) || !c.facts.length) throw new Error('invalid check');
-  for (const fact of c.facts) {
+  const facts: readonly P09Fact[] = c.facts;
+  for (const fact of facts) {
     const spec = schemas[fact.category];
     if (!spec) throw new Error('invalid fact source');
     const fields = fact.category === 'git' && Object.hasOwn(fact, 'branch') ? [...spec.fields, 'branch'] : spec.fields;

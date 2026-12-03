@@ -231,7 +231,7 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<string>
       const session = f.query('SELECT result_ref FROM sessions') as { result_ref: string };
       const settlement = await f.readArtifact(session.result_ref);
       report.evidence.push({ settlement });
-      expect(settlement.result.usage).toMatchObject({ inputTokens: 5, outputTokens: 2 });
+      expect(settlement.execution.result.usage).toMatchObject({ inputTokens: 5, outputTokens: 2 });
       expect(snapshot().task).not.toBe('passed');
       if (scenario.group === 'delivery') {
         expect(readFileSync(join(root, 'deliveries.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
@@ -239,7 +239,7 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<string>
         assertSingleDelivery({ processStarts: new Set(identities.map(identity => identity.launchId)).size, inputDeliveries: deliveries, fileDeliveries: countLines(join(root, 'deliveries.jsonl')),
           runtimeStartsBefore: beforeBudget, runtimeStartsAfter: budget(), reservations: scalar('SELECT count(*) AS n FROM runtime_start_reservations'),
           sessions: snapshot().sessions, settlements: snapshot().settlements, usageBefore: 7,
-          usageAfter: settlement.result.usage.inputTokens + settlement.result.usage.outputTokens });
+          usageAfter: settlement.execution.result.usage.inputTokens + settlement.execution.result.usage.outputTokens });
         await expect(f.start()).rejects.toThrow();
         expect(starts).toBe(1); expect(snapshot().settlements).toBe(1);
       } else {
@@ -262,7 +262,11 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<string>
         await handle.cancel(); const stop = await port.recoverStop!(handle.identity); expect(stop.confirmed).toBe(true);
         report.evidence.push({ stage: 'before-persistent-recovery', identity: handle.identity, independentStop: stop });
       }
-      expect((await f.service.close()).closed).toBe(true);
+      const oldOwnerClose = await f.service.close();
+      report.evidence.push({ stage: 'old-owner-close', result: oldOwnerClose });
+      // A fenced owner cannot finalize a newer generation; the new Host below
+      // independently verifies stopped resources before recovering that state.
+      expect(oldOwnerClose.closed).toBe(scenario.id !== 'late-generation');
       const durableBudget = budget(), durableDeliveries = countLines(join(root, 'deliveries.jsonl')),
         durableAttempts = scalar('SELECT count(*) AS n FROM attempts'), passedTasks = snapshot().passedTasks;
       for (let restart = 0; restart < (scenario.id === 'host-restart' ? 2 : 1); restart++) {
@@ -280,6 +284,7 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<string>
         expect(budget()).toBe(durableBudget); expect(countLines(join(root, 'deliveries.jsonl'))).toBe(durableDeliveries); expect(starts).toBe(1);
         expect(scalar('SELECT count(*) AS n FROM attempts')).toBe(durableAttempts); expect(snapshot().passedTasks).toEqual(passedTasks);
         client.close(); client = undefined; clientClosed = true;
+        expect((await host.core.workExecution.close()).closed).toBe(true);
         await host.close(); host = undefined; hostClosed = true;
       }
     }
@@ -321,9 +326,9 @@ export async function runFaultScenario(scenario: FaultScenario): Promise<string>
         if (existsSync(join(root, name))) writeFileSync(join(evidenceRoot, name), readFileSync(join(root, name)), { mode: 0o600 });
       for (const handle of memory) await handle.cancel();
       await Promise.all(drains);
-      const close = await f.service.close(); expect(close.closed).toBe(true);
+      const close = await f.service.close(); expect(close.closed).toBe(scenario.id !== 'late-generation');
       if (client) { client.close(); clientClosed = true; }
-      if (host) { await host.close(); hostClosed = true; }
+      if (host) { expect((await host.core.workExecution.close()).closed).toBe(true); await host.close(); hostClosed = true; }
       f.session.close(); databaseClosed = true;
       assertCleanup({ independentlyConfirmed, groupMembers: rows.filter(row => identities.some(identity => row.processGroupId === identity.processGroupId)).map(row => row.pid),
         writerBefore: before, writerAfter: after, hostClosed, databaseClosed, clientClosed });

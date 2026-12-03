@@ -371,7 +371,7 @@ export async function openLoggingFixture(options: { group: PhaseGroup; fault: Lo
     const check = { checkKey: 'result', scope: 'task', kind: 'command', required: true,
       argv: [process.execPath, '-e', `const fs=require('node:fs'),crypto=require('node:crypto');if(${runScenario?.failCheck === true ? 'true' : 'false'}||crypto.createHash('sha256').update(fs.readFileSync('result.txt')).digest('hex')!=='${sha(sentinels.code + '\n')}')process.exitCode=1;console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['result']}));`],
       cwdRef: null, environmentRef: null, timeout: 5000, requirementRefs: ['F-007'] };
-    await cli(['config', 'create', '--scope', 'global', '--input', input('config', { schemaVersion: 2,
+    await cli(['config', 'create', '--scope', 'project', '--project', projectId, '--input', input('config', { schemaVersion: 2,
       strategies: { defaultStrategy: strategy, modelMap: { low: strategy } }, policies: {
         workspaceCleanup: { enabled: false },
         executionLimits: { maxConcurrentWorks: resilience?.group === 'concurrency' && resilience.boundary !== 'independent-tasks' ? 2 : 1, workTimeoutMs: fixtureLimits.workMs },

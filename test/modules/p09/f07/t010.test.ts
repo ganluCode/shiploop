@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   F010_SCENARIOS,
-  assertEvidenceEnvelope,
   assertObservationBoundary,
   assertRecorderFailure,
   assertResultUsageReferences,

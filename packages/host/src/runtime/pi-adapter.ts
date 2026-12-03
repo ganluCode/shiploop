@@ -1,3 +1,4 @@
+import { createWorkOutcomeReporter } from './work-outcome-tool.js';
 /**
  * P04-1 标准 Pi Coding Agent 适配器。
  *
@@ -721,6 +722,7 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
         if (signal?.aborted) throw new RuntimeError('process', 'pi_start_cancelled');
       };
       assertActive();
+      const outcomeReporter = request.identity.purpose === 'work' ? createWorkOutcomeReporter() : undefined;
       const startupMcpEvents: RuntimeEventPayload[] = [];
       const mcpToolNames = new Set<string>();
       const dispatchedMcpCalls = new Set<string>();
@@ -742,7 +744,7 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
         if (request.workAccess !== undefined && request.workAccess.authentication.status !== 'ready') {
           throw new RuntimeError('authentication', 'work_authentication_not_ready');
         }
-        const submissionTools = await resolveSubmissionTools(options.assembly, request);
+        const submissionTools = [...await resolveSubmissionTools(options.assembly, request), ...(outcomeReporter ? [outcomeReporter.tool] : [])];
         if (submissionTools.some(tool => (PI_BUILT_IN_TOOL_NAMES as readonly string[]).includes(tool.name))) {
           throw startupError('custom_tool_builtin_collision', 'customTools');
         }
@@ -1147,8 +1149,10 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
             try { await lease?.release(); } catch { cleanupSucceeded = false; }
           }
         }
+        const workOutcome = outcomeReporter?.close();
         return {
           schemaVersion: 1,
+          ...(workOutcome === undefined ? {} : { workOutcome }),
           terminal,
           reason: terminal === 'completed' ? null : terminalReason ?? (terminal === 'cancelled' ? 'cancelled' : 'model_error'),
           exitCode: null,

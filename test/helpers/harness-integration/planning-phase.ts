@@ -44,6 +44,7 @@ export async function runPlannerScenario(runtime: 'pi'|'codex_cli'|'claude_code'
     await f.core.workExecution.scan();
     await f.waitForExecutingState();
     const published = await f.submitCandidate(f.candidateBody());
+    save('candidate-submit', published);
     expect(published).toMatchObject({status:'completed'});
     gate.release();
     await expect.poll(()=>f.query('SELECT status FROM runs WHERE id=?',f.planningRunId),{timeout:15000}).toMatchObject({status:'succeeded'});

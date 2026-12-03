@@ -56,7 +56,8 @@ import { createRuntimeSettlementService } from '../application/runtime-settlemen
 import { createWorkspaceRetentionService } from '../application/workspace-retention.js';
 import { createExecutionWorkspaceRetainer } from '../application/execution-workspace-retention.js';
 import { createStaticRuntimeRegistry, type RuntimeRegistryEntry } from '../ports/runtime-registry.js';
-import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
+import type { RuntimeAdapter, RuntimeExecutionRequest } from '../ports/runtime-execution.js';
+import type { HarnessAdapter } from '../ports/harness-runtime.js';
 import { observeWithin } from '../application/execution-supervision.js';
 import { createExecutionDrain } from '../application/execution-drain.js';
 import { StorageError } from '../ports/errors.js';
@@ -118,8 +119,8 @@ export interface WorkFailureRoutingAssembly {
 /** Trusted static v2 or explicitly bridged v1 entries. Never serialized in settings or commands.
  * assembleWorkExecution validates these entries and supplies the same RuntimeExecutionService
  * to ExecutionService, Recorder and Core settlement; no vendor-specific execution branch. */
-export type WorkRuntimeFactory = (context: WorkRuntimeContext) => {
-  readonly entries: readonly RuntimeRegistryEntry[];
+export type WorkRuntimeFactory<TAdapter extends RuntimeAdapter | HarnessAdapter = RuntimeAdapter | HarnessAdapter> = (context: WorkRuntimeContext) => {
+  readonly entries: readonly RuntimeRegistryEntry<TAdapter>[];
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;
   readonly prepareRequest?: (request: RuntimeExecutionRequest) => Promise<RuntimeExecutionRequest>;
   readonly inferencePreflight?: WorkInferencePreflightAssembly;

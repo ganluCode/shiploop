@@ -507,4 +507,3 @@ describe('F-006 resumed usage boundaries', () => {
     expect(rows[2]).toMatchObject({ counted: false, diagnostics: ['cumulative_without_recovery_baseline'] });
   });
 });
-

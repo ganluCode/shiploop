@@ -54,7 +54,7 @@ it('registers a v2 entry through the real WorkRuntimeFactory and wires all secur
  const factory=host.createSecureHarnessWorkRuntimeFactory(f.options);const assembly=factory(f.context);const adapter=assembly.entries[0].adapter as HarnessAdapter;
  const p=await adapter.prepare(f.request);expect(f.start).not.toHaveBeenCalled();const h=await adapter.start(p);await h.send();
  expect(f.trace.indexOf('authorize')).toBeLessThan(f.trace.indexOf('connect'));expect(f.trace.indexOf('connect')).toBeLessThan(f.trace.indexOf('launch'));expect(f.trace).toContain('confirm');
- expect(Object.keys(tools)).toEqual(['configuration','executeProcess']);
+ expect(Object.keys(tools)).toEqual(['configuration','createClaudeHook','executeProcess']);
  const e=await tools.executeProcess({invocationId:'invocation',commandId:'cmd',tool:'execute_command',cwd:'/work/attempt',executable:'/bin/echo',argv:['ok']});expect(e.exitCode).toBe(3);expect(f.events.map(e=>e.kind)).toEqual(['tool_started','tool_finished']);f.finish();expect(await h.stopped).toMatchObject({confirmed:true});
 });
 it.each(['environmentPolicy','commands','process','resources','workspace','native','toolStart','connect'] as const)('refuses missing trusted %s before protocol or process launch',async key=>{

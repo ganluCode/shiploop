@@ -70,8 +70,8 @@ describe('pure XState Run model', () => {
         expect(decision).toMatchObject({ kind: 'rejected', reason: 'gate_not_confirmed' });
       }
     }
-    expect(decideRunTransition('paused', event('resume'), gates({ budget: undefined })).reason).toBe('gate_not_confirmed');
-    expect(decideRunTransition('paused', event('resume'), gates({ budget: confirmed(99) })).reason).toBe('gate_expired');
+    expect(decideRunTransition('paused', event('resume'), gates({ budget: undefined }))).toMatchObject({ kind: 'rejected', reason: 'gate_not_confirmed' });
+    expect(decideRunTransition('paused', event('resume'), gates({ budget: confirmed(99) }))).toMatchObject({ kind: 'rejected', reason: 'gate_expired' });
   });
 
   it('requires trusted dispatch gates before leaving queued for execution', () => {

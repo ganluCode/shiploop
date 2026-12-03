@@ -1,6 +1,6 @@
 /** Trusted static Work assembly. Executable/environment are code dependencies, never project settings. */
 import { createStaticRuntimeRegistry, RuntimeError, createLegacyHarnessBridge } from 'shiploop-core';
-import type { HarnessCapabilities, HarnessV1Bridge, LegacyHarnessBridgeOptions } from 'shiploop-core';
+import type { HarnessCapabilities, HarnessV1Bridge, LegacyHarnessBridgeOptions, RuntimeAdapter } from 'shiploop-core';
 import type { WorkInferencePreflightAssembly } from 'shiploop-core';
 import type { WorkRuntimeFactory, WorkFailureRoutingAssembly } from 'shiploop-core/assembly';
 import {
@@ -21,7 +21,7 @@ export function createPiHarnessBridge(options: PiHarnessBridgeOptions): HarnessV
   return createLegacyHarnessBridge({ ...options, notStartedReason: 'pi_harness_not_started' });
 }
 
-export function createPiWorkRuntimeFactory(options: PiWorkRuntimeOptions): WorkRuntimeFactory {
+export function createPiWorkRuntimeFactory(options: PiWorkRuntimeOptions): WorkRuntimeFactory<RuntimeAdapter> {
   // Snapshot mutable caller arrays before the application becomes active.
   const descriptor = createPiRuntimeDescriptor(options);
   const argv = [...options.argv], environment = { ...options.environment };

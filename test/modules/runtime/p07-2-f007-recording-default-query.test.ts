@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../../helpers/rebind-runtime-entry.ts';
 import { expect, it, vi } from 'vitest';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -29,8 +30,8 @@ for (const scenario of ['normal', 'required-gap', 'best-effort-gap', 'disk'] as 
         ...(scenario === 'best-effort-gap' ? { workRecordingMode: 'best_effort' as const } : {}),
         workRuntimeFactory: context => {
           const runtime = base(context);
-          return { ...runtime, entries: runtime.entries.map(entry => ({ ...entry, adapter: { ...entry.adapter,
-            async start(request) { starts++; return entry.adapter.start(request); } } })) };
+          return { ...runtime, entries: runtime.entries.map(entry => (rebindTestRuntimeEntry({ ...entry, adapter: { ...entry.adapter,
+            async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) { starts++; return entry.adapter.start(request); } } }))) };
         } });
       if (scenario === 'disk') {
         const original = host.core.artifactFileStore.openStagingWrite.bind(host.core.artifactFileStore);

@@ -1,3 +1,4 @@
+import type { ScenarioIdentity } from '../../../helpers/harness-f012-t016/matrix.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

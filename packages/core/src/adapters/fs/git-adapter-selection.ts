@@ -31,7 +31,7 @@ const filesystem: TrustedGitAdapters = Object.freeze({
   createFeatureWorktreeDiscarder, createPlanningSnapshotWorktreePreparer,
   createIntegrationGitWorkspace, createWorkspaceInspector,
 });
-const simpleGit = Object.freeze<TrustedGitAdapters>({
+const simpleGit: TrustedGitAdapters = Object.freeze<TrustedGitAdapters>({
   createGitCommitDriver: options => createSimpleGitCommitDriver({ ...options,
     processes: options.processes ?? createCommandProcessAdapter() }),
   createFeatureWorktreePreparer: createSimpleGitFeatureWorktreePreparer,

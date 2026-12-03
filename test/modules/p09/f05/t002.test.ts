@@ -70,8 +70,8 @@ it.each([
 });
 
 it('does not launch after its input is closed while the loader is pending', async () => {
-  let resolve!: (runner: (file: string, args: readonly string[], options: never) => ReturnType<typeof subprocess>) => void;
-  const pending = new Promise<(file: string, args: readonly string[], options: never) => ReturnType<typeof subprocess>>(yes => { resolve = yes; });
+  let resolve!: (runner: (file: string, args: readonly string[], options: Parameters<Awaited<ReturnType<NonNullable<Parameters<typeof createExecaCommandBackend>[0]>>>>[2]) => ReturnType<typeof subprocess>) => void;
+  const pending = new Promise<(file: string, args: readonly string[], options: Parameters<Awaited<ReturnType<NonNullable<Parameters<typeof createExecaCommandBackend>[0]>>>>[2]) => ReturnType<typeof subprocess>>(yes => { resolve = yes; });
   const invoke = vi.fn(() => subprocess({ exitCode: 0 }));
   const done = vi.fn();
   const streams = createExecaCommandBackend(() => pending)(input, done);

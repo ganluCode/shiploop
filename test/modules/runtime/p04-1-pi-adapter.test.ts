@@ -350,3 +350,28 @@ describe('P04-1 standard Pi SDK contract', () => {
     expect(isRuntimeError(new Error('ordinary error'))).toBe(false);
   });
 });
+
+
+describe('structured Work outcome reporting', () => {
+  it('binds outcome declarations to a single invocation without treating completion as acceptance', async () => {
+    let report: any;
+    class ReportingSession extends FakePiSession {
+      override async prompt() {
+        const response = await report.execute('report-1', { status: 'blocked', reason: 'native_installation_missing', dependencies: ['codex'] });
+        expect(response.isError).not.toBe(true);
+        await super.prompt();
+      }
+    }
+    const registration = createPiRuntimeAdapter({ providers: [{ providerId: 'anthropic', models: ['claude-sonnet'] }],
+      permissionGrants: ['fs.read'], isolationModes: ['trusted_project'], assembly: assembly(),
+      sessionFactory: async options => {
+        report = options.customTools?.find(t => t.name === 'report_work_outcome');
+        expect(report).toBeDefined();
+        return new ReportingSession();
+      } });
+    const handle = await registration.adapter.start(request());
+    await expect(handle.result).resolves.toMatchObject({ terminal: 'completed',
+      workOutcome: { status: 'blocked', reason: 'native_installation_missing', dependencies: ['codex'] } });
+    await expect(report.execute('late', { status: 'ready_for_verification' })).resolves.toMatchObject({ isError: true });
+  });
+});

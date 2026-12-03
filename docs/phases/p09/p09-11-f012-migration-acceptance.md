@@ -43,3 +43,7 @@ Phase 集成必须使用临时 dataRoot、隔离真实 Git/SQLite、真实 loopb
 Node 22.19.0 的 Task 局部检查为本 Task 唯一执行层；Node 24.14.1、Node 26.7.0、macOS 矩阵的 Feature/Phase/CI 均为 not_run。本 Feature 不执行真实付费模型。真实 Codex/Claude CLI、Pi live、认证文件和 Node 22/24/26 矩阵由 P09-13 在独立授权下执行，未执行一律 not_run。负责人状态为 pending。
 
 test/index/phases/P09/features/P09-11/f012-phase-integration.json 登记 Phase 必需入口 test/phase/p09/harness-configuration.test.ts，当前文件不存在，证据索引将其列为 absentAssets，不得伪造通过。
+
+### P09 集成后的源码索引更新
+
+本次仅更新受测文件的源码摘要；原 Task 局部执行记录保持历史含义，不代表当前合并结果已通过 Feature、Phase、CI 或真实模型验收。旧摘要保存在索引的 sourceInventoryHistory 中。

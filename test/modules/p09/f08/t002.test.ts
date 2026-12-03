@@ -44,8 +44,8 @@ function isolated() {
   const f = fixture();
   const values: Record<string, string> = { [generalRef]: '/controlled/tmp', [authRef]: 'private-model-secret' };
   const authorization = { state: 'ready' as string, environmentRefs: [generalRef], authentication: {
-    kind: 'environment' as const, sourceRef: f.workAccess.authentication.sourceRef, pluginId: null, environmentRefs: [authRef] } };
-  const policy: HarnessEnvironmentOptions = { bindings: [
+    kind: 'environment' as 'environment' | 'local_login', sourceRef: f.workAccess.authentication.sourceRef, pluginId: null, environmentRefs: [authRef] } };
+  const policy: { -readonly [K in keyof HarnessEnvironmentOptions]: K extends 'bindings' ? { -readonly [P in keyof HarnessEnvironmentOptions['bindings'][number]]: HarnessEnvironmentOptions['bindings'][number][P] }[] : HarnessEnvironmentOptions[K] } = { bindings: [
     { name: 'TMPDIR', reference: generalRef, target: 'shared' },
     { name: 'MODEL_TOKEN', reference: authRef, target: 'runtime', authentication: true },
   ], authorize: async () => authorization as Awaited<ReturnType<HarnessEnvironmentOptions['authorize']>>,

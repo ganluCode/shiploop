@@ -137,14 +137,15 @@ export function createSqliteFeatureWorkspaceCleanup(options: {
         if(!inspection.complete||inspection.repository.headCommit!==push.commit_sha)return retain('pushed_head_changed');
         if(inspection.contents.untracked.length||Buffer.from(inspection.statusPorcelainBase64,'base64').toString('utf8')!==dirty)return retain('cleanup_facts_changed');
       }
-      if(inspection.excludedGeneratedPaths?.some(path=>!isRegenerableWorkspacePath(path)))return retain('generated_content_protected');
+      const trackedPaths=new Set(inspection.contents.tracked.map(entry=>entry.path));
+      if(inspection.excludedGeneratedPaths?.some(path=>!isRegenerableWorkspacePath(path,trackedPaths)))return retain('generated_content_protected');
       const occupiedPaths=[...inspection.contents.tracked,...inspection.contents.untracked,...inspection.contents.ignored].map(entry=>entry.path)
         .concat(inspection.excludedDependencyPaths??[],inspection.excludedGeneratedPaths??[]);
       // A complete scan accounts for every file; an empty tree has no bytes or excluded contents to preserve.
       const untrackedDirectory=inspection.contents.directories.some(directory=>
-        !isRegenerableWorkspacePath(directory)&&!inspection.contents.tracked.some(entry=>entry.path.startsWith(`${directory}/`))
+        !isRegenerableWorkspacePath(directory,trackedPaths)&&!inspection.contents.tracked.some(entry=>entry.path.startsWith(`${directory}/`))
         &&occupiedPaths.some(path=>path.startsWith(`${directory}/`)));
-      if(inspection.contents.ignored.some(entry=>!isRegenerableWorkspacePath(entry.path))||untrackedDirectory) return retain('ignored_or_directory_protected');
+      if(inspection.contents.ignored.some(entry=>!isRegenerableWorkspacePath(entry.path,trackedPaths))||untrackedDirectory) return retain('ignored_or_directory_protected');
       const expected={headCommit:inspection.repository.headCommit,codeDigest:inspection.codeDigest,ignoredDigest:inspection.ignoredDigest};
       const operationId=randomUUID();
       const evidenceRef=await options.publishEvidence(projectId,operationId,{schemaVersion:1,kind:'feature-workspace-cleanup',

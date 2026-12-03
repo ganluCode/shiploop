@@ -30,7 +30,7 @@ function request(cwd: string, script: string, overrides: Partial<CommandProcessR
 it('接入 Execa 的字节流并关闭结果缓冲，错误投影不携带原始诊断', async () => {
   const child = subprocess({ code: 'ENOENT', command: `tool --token=${secret}`, escapedCommand: `tool --token=${secret}`,
     env: { TOKEN: secret }, stdout: secret, stderr: secret }, true);
-  const invoke = vi.fn(() => child);
+  const invoke = vi.fn<Awaited<ReturnType<NonNullable<Parameters<typeof createExecaCommandBackend>[0]>>>>(() => child);
   const done = vi.fn();
   const streams = createExecaCommandBackend(async () => invoke)(input, done);
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());

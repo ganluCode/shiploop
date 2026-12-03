@@ -20,7 +20,7 @@ describe('F-006 trusted command process assembly', () => {
   it('selects execa explicitly and freezes the choice for new ports', () => {
     const nativePort = {} as CommandProcessPort;
     const execaPort = {} as CommandProcessPort;
-    const create = vi.fn(({ backend }: { backend: 'native' | 'execa' }) =>
+    const create = vi.fn(({ backend }: { backend?: 'native' | 'execa' }) =>
       backend === 'native' ? nativePort : execaPort);
 
     const native = createCommandProcessFactory('native', create);

@@ -2402,12 +2402,14 @@ export function createQueryService(options: QueryServiceOptions): QueryService {
         const projectId = requireProjectId(raw.projectId, operation);
         requireProjectVisible(principal, projectId, operation);
         const recordType = raw.recordType as WorkRecordingRecordType;
+        const direction = raw.direction === 'desc' ? 'desc' as const : 'asc' as const;
         const filter = validatedPlanFilter(raw, operation);
         const binding = planCursorBinding({ kind: 'work-recording', projectId,
-          parentKind: target.kind, parentId: target.id, recordType }, operation);
+          parentKind: target.kind, parentId: target.id, recordType,
+          ...(direction === 'desc' ? { direction } : {}) }, operation);
         const after = planListRequest(filter, binding, operation);
         const page = workSessionReads.listWorkRecordingRows(projectId, target, recordType, {
-          after: after.afterId === null ? null : decodeExecutionListKey(after.afterId, operation), limit: filter.limit });
+          after: after.afterId === null ? null : decodeExecutionListKey(after.afterId, operation), limit: filter.limit, direction });
         if (page === undefined) workSessionTargetNotFound(operation, target.kind === 'run' ? 'session' : target.kind);
         return { schemaVersion: WIRE_MESSAGE_SCHEMA_VERSION, scope: 'work-recording', recordType,
           records: page.records.map(publicWorkRecordingRow), limit: filter.limit,

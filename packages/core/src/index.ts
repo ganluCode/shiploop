@@ -108,6 +108,7 @@ export type { HarnessCommand, HarnessCommandRule, HarnessCommandPolicy, HarnessC
   HarnessCommandController, HarnessCommandRegistration } from './application/harness-commands.js';
 export type { HarnessWorkspaceOptions, HarnessWorkspaceInspection } from './application/harness-workspace.js';
 export type { HarnessPreparation, HarnessPreparationOptions, HarnessPrivateContext } from './application/harness-preparation.js';
+export * from './ports/work-outcome.js';
 export * from './ports/usage-diagnostics.js';
 export * from './ports/runtime-failure.js';
 export * from './ports/runtime-inference-preflight.js';

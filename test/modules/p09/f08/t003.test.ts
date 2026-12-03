@@ -13,7 +13,7 @@ const command: HarnessCommand = { invocationId: 'invocation', commandId: 'one', 
 function fixture() {
   // Identity is owned/validated by F-001; this test injects its execution-time callback.
   const request = { invocationId: 'invocation', workAccess: { policyDigest: policy.policyDigest } } as RuntimeExecutionRequest;
-  const beforeTool = vi.fn(async () => ({ cwd: command.cwd, prompt: '', inputManifest: '', environment: {} }));
+  const beforeTool = vi.fn(async () => ({ cwd: command.cwd, prompt: '', inputManifest: '', environment: {}, toolEnvironment: {} }));
   const inspectExecutable = vi.fn(async () => ({ path: rule.executable, identity: rule.executableIdentity }));
   const inspectPaths = vi.fn(async () => ['/work/attempt/business.db']);
   const approve = vi.fn<NonNullable<HarnessCommandOptions['approve']>>(async () => true);
@@ -115,7 +115,7 @@ describe('F-003 Core command authority', () => {
     const f = fixture(); const p = structuredClone(policy); p.rules[0].approval = true;
     f.approve.mockImplementation(async () => {
       if (drift === 'revoked') f.beforeTool.mockRejectedValue(new Error('secret'));
-      if (drift === 'cwd') f.beforeTool.mockResolvedValue({ cwd: '/work/sibling', prompt: '', inputManifest: '', environment: {} });
+      if (drift === 'cwd') f.beforeTool.mockResolvedValue({ cwd: '/work/sibling', prompt: '', inputManifest: '', environment: {}, toolEnvironment: {} });
       if (drift === 'executable') f.inspectExecutable.mockResolvedValue({ path: rule.executable, identity: 'replaced' });
       if (drift === 'paths') f.inspectPaths.mockResolvedValue(['/core/state.sqlite']);
       return true;

@@ -1,14 +1,14 @@
 /** Explicit test/acceptance assembly. Production assembly never imports this entry. */
 import { openCoreApplication, type CoreApplicationOptions, type WorkRuntimeFactory } from './composition.js';
 import { createFakeRuntime, fakeRuntimeCorrelationToken, type FakeRuntimeOptions } from './fake-runtime.js';
-import type { RuntimeExecutionRequest } from '../ports/runtime-execution.js';
+import type { RuntimeAdapter, RuntimeExecutionRequest } from '../ports/runtime-execution.js';
 import { createLegacyHarnessBridge } from '../application/legacy-harness-bridge.js';
 import type { HarnessCapabilities } from '../ports/harness-runtime.js';
 export { createFakeRuntimeGate } from './fake-runtime.js';
 export type { FakeRuntimeOptions } from './fake-runtime.js';
 
 export type FakeWorkOptions = Omit<FakeRuntimeOptions, 'workspaceRoots' | 'reader' | 'commitCommandIdentity'>;
-export function createFakeWorkRuntimeFactory(options: FakeWorkOptions): WorkRuntimeFactory {
+export function createFakeWorkRuntimeFactory(options: FakeWorkOptions): WorkRuntimeFactory<RuntimeAdapter> {
   return context => {
     const requests = new Map<string, RuntimeExecutionRequest>();
     const fake = createFakeRuntime({ ...options, workspaceRoots: context.workspaceRoots, reader: context.reader,

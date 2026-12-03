@@ -56,7 +56,7 @@ export async function main(manifestPath, role = 'cli') {
     });
     q.on('error', reject); q.setTimeout(2000, () => q.destroy(Error('hook_disconnected')));
     q.end(JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: `call-${++hookIndex}`, session_id: m.nativeSessionId,
-      cwd: process.cwd(), transcript_path: 'unused', tool_input: { command: [process.execPath, fileURLToPath(import.meta.url), manifestPath, 'tool'].map(value => JSON.stringify(value)).join(' ') } }));
+      cwd: process.cwd(), transcript_path: 'unused', tool_input: { command: [process.execPath, fileURLToPath(import.meta.url), manifestPath, 'tool'].join(' ') } }));
   });
   let hookIndex = 0;
   await runFaultProtocol(m.scenario, {

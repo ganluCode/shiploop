@@ -16,7 +16,7 @@ describe('P09-4 F-009 PoC 装配与观测', () => {
 
   it('观测关联安全身份和转换，不输出快照、路径或凭据', () => {
     const records: unknown[] = [];
-    const observer = createPocObservation({ write: record => records.push(record) });
+    const observer = createPocObservation({ write: record => { records.push(record); } });
     observer.transition(transition);
     expect(records[0]).toMatchObject({
       event: 'execution.model.transition', projectId: 'project', featureId: 'feature', taskId: 'task', runId: 'run',

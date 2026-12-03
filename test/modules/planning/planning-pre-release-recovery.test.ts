@@ -24,7 +24,7 @@ async function fixture(historicalOwner=false,ownerStopped=true) {
   const f=await openF007Fixture({prefix:'planning-pre-release-',skipSeedWorkspace:true,
     workRuntimeFactory:context=>({entries:[{
       descriptor:createPiRuntimeDescriptor({providers:[{providerId:'provider',models:['model']}],permissionGrants:[],isolationModes:['trusted_project']}),
-      adapter:{async start(request){
+      adapter:{async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest){
         const reader=context.reader(request)!;
         const bodies=[];
         for(const ref of [request.prompt,request.inputManifest]){

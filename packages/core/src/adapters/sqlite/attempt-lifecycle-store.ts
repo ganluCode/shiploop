@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { unchangedFailedRework } from './rework-progress.js';
 import { evaluateTaskDag } from '../../application/task-dag.js';
 import { verifyFeaturePlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
 import { validateTaskExecutionConfig } from '../../application/task-strategy-selection.js';
@@ -218,7 +219,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
               : runtime.result?.terminal === 'cancelled' ? 'cancelled' as const : 'error' as const,
             recordingComplete: runtime.recording.complete,
             ...(runtime.stopped === null ? {} : { stopConfirmed: runtime.stopped.confirmed }),
-            ...(runtime.failure === null ? {} : { errorCode: runtime.failure.reason }),
+            ...(runtime.failure !== null ? { errorCode: runtime.failure.reason }
+              : runtime.result?.workOutcome?.status === 'blocked' ? { errorCode: 'work_outcome_blocked' }
+              : runtime.result?.workOutcome?.status === 'failed' ? { errorCode: 'work_outcome_failed' } : {}),
             ...(runtime.result?.durationMs == null ? {} : { durationMs: runtime.result.durationMs }),
             recordingGaps: recordingGaps.length <= 32 ? recordingGaps : [...recordingGaps.slice(0, 31), 'gaps_overflow'] });
           if (runtime.stopped?.confirmed) sessions.applyWorkSessionProgressInTransaction(transaction, { ...identity,
@@ -715,7 +718,14 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
       // Run 回到 running，由既有调度重新认领并接返工快照。
       const config = validateTaskExecutionConfig(JSON.parse(task.execution_config), 'AttemptLifecycle.submitVerification');
       const exhausted = counters.codeAttemptsUsed >= (config.maxCodeAttempts ?? DEFAULT_TASK_MAX_CODE_ATTEMPTS);
-      if (exhausted) {
+      const declared = db.prepare(`SELECT json_extract(payload,'$.errorCode') AS outcome FROM state_events
+        WHERE project_id=? AND attempt_id=? AND aggregate_type='session'
+          AND json_extract(payload,'$.errorCode') IN ('work_outcome_blocked','work_outcome_failed')
+        ORDER BY sequence DESC LIMIT 1`).get(valid.projectId,valid.attemptId) as { outcome: string } | undefined;
+      const noProgress = unchangedFailedRework(session, valid.projectId, valid.taskId, valid.attemptId, valid.verificationBatchId);
+      const pauseReason = declared?.outcome === 'work_outcome_blocked' ? 'work_blocked'
+        : declared?.outcome === 'work_outcome_failed' ? 'work_reported_failed' : noProgress ? 'rework_no_progress' : 'code_attempts_exhausted';
+      if (exhausted || noProgress || declared !== undefined) {
         const taskFailed = db.prepare(`UPDATE tasks SET status = 'failed', revision = revision + 1, updated_at = ?
           WHERE id = ? AND execution_version = ? AND status = 'running'`).run(now, valid.taskId, valid.executionVersion);
         if (taskFailed.changes !== 1) throw new StorageError('conflict', operation, 'Verification Task CAS failed');
@@ -723,9 +733,9 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
         appendTaskTerminalEventInTransaction({ projectId: valid.projectId, taskId: valid.taskId, attemptId: valid.attemptId,
           runId: valid.runId, revision: terminalCounters.revision, status: 'failed', resultCategory: 'verification_failed',
           resultRef: valid.verificationBatchId });
-        db.prepare(`UPDATE runs SET status = 'paused', reason = 'code_attempts_exhausted', revision = revision + 1, updated_at = ?
+        db.prepare(`UPDATE runs SET status = 'paused', reason = ?, revision = revision + 1, updated_at = ?
           WHERE id = ? AND project_id = ? AND status IN ('queued', 'running', 'pausing', 'paused')
-          AND (reason IS NULL OR reason <> 'approval')`).run(now, valid.runId, valid.projectId);
+          AND (reason IS NULL OR reason NOT IN ('approval','user_pause'))`).run(pauseReason, now, valid.runId, valid.projectId);
       } else {
         const taskPending = db.prepare(`UPDATE tasks SET status = 'pending', revision = revision + 1, updated_at = ?
           WHERE id = ? AND execution_version = ? AND status = 'running'`).run(now, valid.taskId, valid.executionVersion);

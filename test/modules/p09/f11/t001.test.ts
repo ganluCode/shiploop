@@ -15,7 +15,7 @@ import {
   resolveRuntimeInput,
 } from '../../../../packages/core/src/ports/runtime-registry.ts';
 
-const context = { operation: 'p09.f11.t001', entity: { type: 'global_settings', id: 'global' } };
+const context = { operation: 'p09.f11.t001', entity: { type: 'global_settings' as const, id: 'global' } };
 const harness = {
   runtime: 'pi_agent',
   provider: 'wlb',

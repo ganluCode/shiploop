@@ -7,7 +7,7 @@ const digest = 'a'.repeat(64);
 const request = { invocationId: 'inv', workAccess: { policyDigest: digest } } as RuntimeExecutionRequest;
 const command = { invocationId: 'inv', commandId: '1', tool: 'execute_command', cwd: '/work', executable: '/bin/echo', argv: ['ok'] };
 function fixture(kind: 'codex' | 'claude') {
-  const controller = createHarnessCommandController({ request, cwd: '/work', policy: { policyDigest: digest, rules: [{ executable: '/bin/echo', executableIdentity: 'id', argv: ['ok'], approval: false }], protectedRoots: ['/core'] }, beforeTool: async () => ({ cwd: '/work', prompt: '', inputManifest: '', environment: {} }), inspectExecutable: async () => ({ path: '/bin/echo', identity: 'id' }), inspectPaths: async () => [], timeoutMs: 100 });
+  const controller = createHarnessCommandController({ request, cwd: '/work', policy: { policyDigest: digest, rules: [{ executable: '/bin/echo', executableIdentity: 'id', argv: ['ok'], approval: false }], protectedRoots: ['/core'] }, beforeTool: async () => ({ cwd: '/work', prompt: '', inputManifest: '', environment: {}, toolEnvironment: {} }), inspectExecutable: async () => ({ path: '/bin/echo', identity: 'id' }), inspectPaths: async () => [], timeoutMs: 100 });
   return { kind, request, cwd: '/work', controller, capabilities: { versionVerified: true, sandbox: true, commandInterception: true, trustedHook: true, allowedCommands: true }, allowedCommands: [{ executable: '/bin/echo', argv: ['ok'] }] } as const;
 }
 describe.each(['codex', 'claude'] as const)('native security contract %s', kind => {
@@ -31,7 +31,7 @@ describe.each(['codex', 'claude'] as const)('native security contract %s', kind 
   });
   it.each(['error', 'timeout', 'cancel'] as const)('denies on Core decision %s', async mode => {
     const abort = new AbortController();
-    const controller = createHarnessCommandController({ request, cwd: '/work', policy: { policyDigest: digest, rules: [{ executable: '/bin/echo', executableIdentity: 'id', argv: ['ok'], approval: true }], protectedRoots: [] }, beforeTool: async () => ({ cwd: '/work', prompt: '', inputManifest: '', environment: {} }), inspectExecutable: async () => ({ path: '/bin/echo', identity: 'id' }), inspectPaths: async () => [], timeoutMs: 20, signal: abort.signal, approve: async () => { if (mode === 'error') throw Error('secret'); if (mode === 'cancel') abort.abort(); return new Promise<boolean>(() => {}); } });
+    const controller = createHarnessCommandController({ request, cwd: '/work', policy: { policyDigest: digest, rules: [{ executable: '/bin/echo', executableIdentity: 'id', argv: ['ok'], approval: true }], protectedRoots: [] }, beforeTool: async () => ({ cwd: '/work', prompt: '', inputManifest: '', environment: {}, toolEnvironment: {} }), inspectExecutable: async () => ({ path: '/bin/echo', identity: 'id' }), inspectPaths: async () => [], timeoutMs: 20, signal: abort.signal, approve: async () => { if (mode === 'error') throw Error('secret'); if (mode === 'cancel') abort.abort(); return new Promise<boolean>(() => {}); } });
     const p = host.createNativeSecurityProjection({ ...fixture(kind), controller }); p.verify(p.configuration, { hookLoaded: true });
     const run = vi.fn(async () => 'ok');
     await expect(p.execute(command, run)).rejects.toMatchObject({ kind: 'permission' });

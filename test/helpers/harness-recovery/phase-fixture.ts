@@ -1,3 +1,4 @@
+import { createLocalOwnerPrincipal } from '../../../packages/core/src/ports/authorization.ts';
 /** Phase-only resources. Local t010 never imports this module. */
 import { fork, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -70,7 +71,7 @@ export async function runRecoveryScenario(scenario: RecoveryScenario): Promise<v
       const bytes = readFileSync(ref);
       observations.push({reused: reuse.id, ref, sha256: hash(bytes), report: JSON.parse(bytes.toString())});
     }
-    f = await openProcessRecoveryFixture(true, scenario.id === 'audit-cleanup-failure' ? 'flush-failed' : 'stopped', async binding => {
+    f = await openProcessRecoveryFixture(true, scenario.id === 'audit-cleanup-failure' ? 'flush-failed' : 'ended', async binding => {
       retainedRoot = binding.box.root;
       // Host starts before an Attempt exists; its startup recovery must not fence this new execution.
       if (scenario.id === 'host-loss') {
@@ -88,8 +89,11 @@ export async function runRecoveryScenario(scenario: RecoveryScenario): Promise<v
       }
     });
     retainedRoot = f.box.root;
+    // This lane models a crashed writer with incomplete recording, rather than
+    // inventing a finalized transcript. OS stop proof and recovery own release.
+    f.session.database.prepare('UPDATE attempts SET session_id = ? WHERE id = ?').run(`session-${f.identity.attemptId}`, f.identity.attemptId);
     const current = f;
-    const root = join(f.workspace.canonicalPath, '.harness-recovery'); mkdirSync(root);
+    const root = join(f.box.root, '.harness-recovery'); mkdirSync(root);
     const refsBefore = git(['show-ref'], f.workspace.canonicalPath);
     const tracked = join(f.workspace.canonicalPath, 'README.md'); writeFileSync(tracked, 'retain tracked progress\n');
     const untracked = join(f.workspace.canonicalPath, 'retain.bin'); writeFileSync(untracked, new Uint8Array([0,255,1]));
@@ -247,7 +251,7 @@ export async function runRecoveryScenario(scenario: RecoveryScenario): Promise<v
     expect(readFileSync(untracked)).toEqual(Buffer.from([0,255,1]));
     expect(f.session.database.prepare("SELECT id FROM tasks WHERE status = 'passed'").all()).toHaveLength(0);
     if (host) { const client = await connectToHost({canonicalRoot: f.box.dataRoot});
-      try { observations.push({hostQuery: await client.getWorkSession(f.projectId, f.identity.attemptId)}); } finally {client.close();} }
+      try { observations.push({ publicHostQuery: await host.core.queryService.getWorkSession(createLocalOwnerPrincipal(), { projectId: f.projectId, attemptId: f.identity.attemptId }) }); observations.push({hostQuery: await client.getWorkSession(f.projectId, f.identity.attemptId)}); } finally {client.close();} }
   } catch (error) { failure = error; }
   finally {
     // Keep evidence outside the resource root. No deletion or PID-only group killing in finally.

@@ -8,7 +8,7 @@ import { createTempSandbox } from '../../../helpers/temp-sandbox.ts';
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
-function fixture(replies: { output?: Uint8Array | string; exitCode?: number; reason?: string | null }[]) {
+function fixture(replies: { output?: Uint8Array | string; exitCode?: number; reason?: CommandProcessResult['reason'] | null }[]) {
   const box = createTempSandbox('git-read-'); cleanups.push(() => box.cleanup());
   const root = realpathSync(box.path); mkdirSync(join(root, '.git'));
   const requests: CommandProcessRequest[] = [];
@@ -51,7 +51,7 @@ describe('simple-git read-only facts', () => {
     const f = fixture([{ output: head + '\n' }, { output: `tree ${tree}\nparent ${parent}\nauthor A <a@b> 1 +0000\ncommitter C <c@d> 1 +0000\n\nmessage\n` }]);
     expect(await f.session.facts(head)).toEqual({ head, tree, parents: [parent], message: 'message\n', author: { name: 'A', email: 'a@b' }, committer: { name: 'C', email: 'c@d' } });
     const bad = fixture([{ output: `100644 ${head} 0\tfile\0` }, { output: `${head} blob 3\nabc\n` }]);
-    await expect(bad.session.verifyIndex!([{ path: 'file', state: 'present', mode: 0o644, sizeBytes: 3, digest: '0'.repeat(64) }])).rejects.toMatchObject({ reason: 'index_source_mismatch' });
+    await expect(bad.session.verifyIndex!([{ path: 'file', state: 'present', indexObject: null, indexMode: null, protection: 'tracked', mode: 0o644, sizeBytes: 3, digest: '0'.repeat(64) }])).rejects.toMatchObject({ reason: 'index_source_mismatch' });
   });
   it('rejects unexpected output for boolean and absent facts and empty path records', async () => {
     const a = fixture([{ output: 'unexpected', exitCode: 1 }]);
@@ -69,7 +69,7 @@ describe('simple-git read-only facts', () => {
   });
   it('rejects failed branch lookup rather than inventing an absent branch', async () => {
     const f = fixture([{}, { exitCode: 128 }]);
-    await expect(f.session.branchHead('main')).rejects.toMatchObject({ reason: 'invalid_git_output' });
+    await expect(f.session.branchHead!('main')).rejects.toMatchObject({ reason: 'invalid_git_output' });
   });
   it('rejects a commit lookup whose returned identity differs from the requested identity', async () => {
     const f = fixture([{ output: 'b'.repeat(40) + '\n' }]);

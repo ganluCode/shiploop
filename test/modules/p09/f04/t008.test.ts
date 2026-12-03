@@ -11,7 +11,7 @@ const identity = {
 const machine: MachineVerificationResult = {
   schemaVersion: 1, status: 'passed', machinePassed: true, category: 'passed', reason: 'ok',
   evidenceRefs: [], checkedCodeIdentity: { headCommit: 'h', codeDigest: 'c' },
-  runtime: { result: { terminal: 'completed', exitCode: 0, signal: null, reason: null }, stopped: { confirmed: true } },
+  runtime: { result: { schemaVersion: 1, terminal: 'completed', exitCode: 0, signal: null, reason: null, durationMs: 0, usage: null, lastEventSequence: null }, stopped: { schemaVersion: 1, confirmed: true, checkedAtUtc: '2026-12-01T00:00:00.000Z', detail: null } },
   diagnostic: false, checkStatuses: { local: 'passed' },
 };
 
@@ -88,7 +88,7 @@ describe('P09-4 F-008 Verification 接线', () => {
       publisher: { publishArtifact: vi.fn() } as never,
     });
     await expect(service.complete({ identity, taskId: 't', runId: 'r', verificationBatchId: 'v',
-      observation: { runtime: { result: { terminal: 'completed', exitCode: 0, signal: null, reason: null }, stopped: { confirmed: true } },
+      observation: { runtime: { result: { schemaVersion: 1, terminal: 'completed', exitCode: 0, signal: null, reason: null, durationMs: 0, usage: null, lastEventSequence: null }, stopped: { schemaVersion: 1, confirmed: true, checkedAtUtc: '2026-12-01T00:00:00.000Z', detail: null } },
         workspaceHeld: true, beforeIdentity: { headCommit: 'h', codeDigest: 'c' }, afterIdentity: { headCommit: 'h', codeDigest: 'c' },
         testCounts: { local: 1 } }, failures: {} })).rejects.toMatchObject({ details: { reason: 'identity_mismatch' } });
     expect(submit).not.toHaveBeenCalled();

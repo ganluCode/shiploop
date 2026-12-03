@@ -16,7 +16,7 @@ export interface WorkRecordingQueryRow {
 export interface WorkRecordingReadStore {
   /** Undefined folds missing, foreign and non-Work targets together. Same consistent read as the page. */
   listWorkRecordingRows(projectId: string, target: WorkRecordingTarget, recordType: WorkRecordingRecordType,
-    request: ExecutionListRequest): ExecutionRecordPage<WorkRecordingQueryRow> | undefined;
+    request: ExecutionListRequest & { readonly direction?: 'asc' | 'desc' }): ExecutionRecordPage<WorkRecordingQueryRow> | undefined;
   /** Exact persisted message/attachment/manifest membership, never locator-prefix authorization. */
   readWorkRecordingArtifactRef(projectId: string, target: WorkRecordingTarget,
     artifactId: string): WorkRecordingArtifactRef | undefined;
@@ -61,7 +61,7 @@ export function publicWorkRecordingManifestSummary(record: WorkRecordingManifest
 export function validateWorkRecordingTarget(input: unknown, operation: string, body = false) {
   const raw = requirePlainObject(input, { operation }, 'input');
   rejectUnknownKeys(raw, body ? ['projectId', 'runId', 'sessionId', 'attemptId', 'artifactId']
-    : ['projectId', 'runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor'], { operation }, 'input');
+    : ['projectId', 'runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor', 'direction'], { operation }, 'input');
   const keys = ['runId', 'attemptId', 'sessionId'].filter(key => raw[key] !== undefined);
   if (keys.length !== 1) throw validationError({ operation }, 'input', 'Exactly one recording parent is required');
   const key = keys[0];
@@ -69,6 +69,9 @@ export function validateWorkRecordingTarget(input: unknown, operation: string, b
     id: validateStableId(raw[key], { operation }, key) };
   if (!body && raw.recordType !== 'messages' && raw.recordType !== 'manifests') {
     throw validationError({ operation }, 'recordType', 'Expected messages or manifests');
+  }
+  if (!body && raw.direction !== undefined && raw.direction !== 'asc' && raw.direction !== 'desc') {
+    throw validationError({ operation }, 'direction', 'Expected asc or desc');
   }
   return { raw, target };
 }

@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../rebind-runtime-entry.ts';
 import { createHostTelemetry } from '../../../packages/host/src/runtime/host-telemetry.ts';
 import { createRunTraceSink } from '../../../packages/host/src/runtime/run-trace-sink.ts';
 /** Real Host child; only Runtime behavior and explicitly named fault boundaries are controlled. */
@@ -127,8 +128,8 @@ host = await startHost({ ...(telemetry ? { runTraceSink: createRunTraceSink(tele
         usage: { inputTokens: 11, outputTokens: 3, costUsdMicros: null } } },
     })(context);
     const factory = makeFactory();
-    return { ...factory, entries: factory.entries.map(entry => ({ ...entry, adapter: {
-      async start(request) {
+    return { ...factory, entries: factory.entries.map(entry => (rebindTestRuntimeEntry({ ...entry, adapter: {
+      async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
         if (request.identity.purpose !== 'work') throw new Error('only_work_allowed');
         const scope: DebugScope = { projectId: request.projectId, featureId: request.featureId,
           runId: request.identity.runId, taskId: request.identity.taskId, attemptId: request.identity.attemptId,
@@ -176,7 +177,7 @@ host = await startHost({ ...(telemetry ? { runTraceSink: createRunTraceSink(tele
         }
         return handle;
       },
-    } })) };
+    } }))) };
   },
 });
 
@@ -230,7 +231,11 @@ async function handle(message: Record<string, unknown>) {
     closing = true;
     for (const release of runtimeGates.values()) release(); runtimeGates.clear();
     releaseGit?.();
-    try { await host.close(); } finally {
+    try {
+      const workClosed = await host.core.workExecution.close();
+      if (!workClosed.closed) throw new Error('fixture_work_stop_unconfirmed');
+      await host.close();
+    } finally {
       await telemetry?.shutdown();
       if (telemetry) appendFileSync(join(operationalDir, 'telemetry.jsonl'), JSON.stringify({ event: 'fixture.telemetry.closed', commit: config.commit, platform: process.platform, node: process.version, enabled: telemetry.enabled, ...telemetry.status() }) + '\n');
       boundary?.restore();

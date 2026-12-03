@@ -955,7 +955,7 @@ const QUERY_SPECS: Readonly<Partial<Record<ApplicationOperation, QuerySpec>>> = 
   'execution.session.evidence.get': Object.freeze({ allowed: ['projectId', 'artifactId'], repeatable: [] }),
   // P04-5 / F-007：公开记录查询参数白名单（父级三选一/recordType/分页与
   // artifactId 的取值规则由 Core 单一权威复核）。
-  'execution.recording.list': Object.freeze({ allowed: ['projectId', 'runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor'], repeatable: [] }),
+  'execution.recording.list': Object.freeze({ allowed: ['projectId', 'runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor', 'direction'], repeatable: [] }),
   'execution.recording.body.get': Object.freeze({ allowed: ['projectId', 'runId', 'attemptId', 'sessionId', 'artifactId'], repeatable: [] }),
   // P07-4 / F-003：结果诊断查询参数白名单（projectId + 恰一父级键 + 分页；
   // 父级键与 Core RESULT_DIAGNOSTICS_INPUT_KEYS 同源（workSessionId），恰一/
@@ -1783,7 +1783,7 @@ async function handleQuery(input: ApplicationRequestInput): Promise<void> {
     // 不存在目标统一 not_found，不区分存在性；正文转 base64 同证据读取）。
     case 'execution.recording.list': {
       const query = buildPlanListQuery(params, operation, 'projectId');
-      for (const key of ['runId', 'attemptId', 'sessionId', 'recordType']) {
+      for (const key of ['runId', 'attemptId', 'sessionId', 'recordType', 'direction']) {
         if (params.has(key)) query[key] = params.get(key);
       }
       result = await app.queryService.listWorkRecording(app.principal, query);

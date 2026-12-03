@@ -1,8 +1,9 @@
+import type { WorkRuntimeContext } from '../../../../packages/core/src/adapters/composition.ts';
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { createCodexWorkRuntimeFactory, createCodexAdapter } from '../../../../packages/host/src/runtime/index.js';
 import type { CodexPreparationOptions } from '../../../../packages/host/src/runtime/codex-preparation.js';
-import type { CommandProcessPort, RuntimeExecutionRequest, WorkRuntimeContext } from '../../../../packages/core/src/index.js';
+import type { CommandProcessPort, RuntimeExecutionRequest } from '../../../../packages/core/src/index.js';
 import { createStaticRuntimeCapabilityCatalog, createStaticRuntimeRegistry, validateRuntimeExecutionRequest } from '../../../../packages/core/src/index.js';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -33,7 +34,7 @@ function fixture() {
       currentRequest: async () => request },
     environmentPolicy: { bindings: [], authorize: async () => ({ state: 'ready', environmentRefs: [], authentication: { kind: 'local_login', sourceRef: 'auth', pluginId: null, environmentRefs: [] } }), resolve: async () => '/tmp' },
     resolve: async () => ({ request, cwd: '/work/attempt', prompt: 'hello', inputManifest: '{}', environment: {} }),
-    native: { capabilities: { versionVerified: true, sandbox: true, commandInterception: true, trustedHook: true, allowedCommands: false }, allowedCommands: [], controller: { execute: async () => { throw Error('unused'); }, executeProcess: async () => { throw Error('unused'); } } },
+    native: { capabilities: { versionVerified: true, sandbox: true, commandInterception: true, trustedHook: true, allowedCommands: false }, allowedCommands: [], controller: { authorize: async () => { throw Error('unused'); }, execute: async () => { throw Error('unused'); }, executeProcess: async () => { throw Error('unused'); } } },
     verifyNative: async binding => ({ binding, hookLoaded: true, configurationIsolated: true, authenticationBound: true }),
   };
   return { request, options };
@@ -56,7 +57,7 @@ describe('P09-F008 Codex independent static assembly and offline contract smoke'
   it('exports a Host factory that registers Codex without loading Pi or starting a process', async () => {
     const f = fixture(); const transport = processPort(); const factory = createCodexWorkRuntimeFactory({
       descriptor: { schemaVersion: 1, runtimeId: 'codex', contractVersion: 2, adapterVersion: '1.0.0', sdkVersion: '0.155.1', providers: [{ providerId: 'provider', models: ['model'] }], permissionGrants: [], isolationModes: ['trusted_project'] },
-      capabilities: f.options.probe.capabilities, forRequest: async () => ({ ...f.options, process: transport.port, confirm: async identity => ({ launchId: identity.launchId }), inspectExecutable: async path => ({ path, identity: 'file:verified' }), maxExecutions: 4 }),
+      capabilities: f.options.probe.capabilities, forRequest: async () => ({ ...f.options, process: transport.port, confirm: async (identity: import('../../../../packages/core/src/ports/command-process.ts').CommandProcessIdentity) => ({ launchId: identity.launchId }), inspectExecutable: async (path: string) => ({ path, identity: 'file:verified' }), maxExecutions: 4 }),
     });
     const assembly = factory(context());
     expect(assembly.entries).toHaveLength(1); expect(assembly.entries[0]?.descriptor.runtimeId).toBe('codex'); expect(transport.starts).not.toHaveBeenCalled();
@@ -68,7 +69,7 @@ describe('P09-F008 Codex independent static assembly and offline contract smoke'
   });
 
   it.each(['missing', 'duplicate', 'version', 'capability'] as const)('rejects %s runtime assembly without Pi fallback', async mode => {
-    const f = fixture(); const transport = processPort(); const options = { descriptor: { schemaVersion: 1 as const, runtimeId: 'codex', contractVersion: 2 as const, adapterVersion: '1.0.0', providers: [{ providerId: 'provider', models: ['model'] }], permissionGrants: [], isolationModes: ['trusted_project'] }, capabilities: f.options.probe.capabilities, forRequest: async () => ({ ...f.options, process: transport.port, confirm: async identity => ({ launchId: identity.launchId }), inspectExecutable: async path => ({ path, identity: 'file:verified' }), maxExecutions: 4 }) };
+    const f = fixture(); const transport = processPort(); const options = { descriptor: { schemaVersion: 1 as const, runtimeId: 'codex', contractVersion: 2 as const, adapterVersion: '1.0.0', providers: [{ providerId: 'provider', models: ['model'] }], permissionGrants: [], isolationModes: ['trusted_project'] }, capabilities: f.options.probe.capabilities, forRequest: async () => ({ ...f.options, process: transport.port, confirm: async (identity: import('../../../../packages/core/src/ports/command-process.ts').CommandProcessIdentity) => ({ launchId: identity.launchId }), inspectExecutable: async (path: string) => ({ path, identity: 'file:verified' }), maxExecutions: 4 }) };
     const factory = createCodexWorkRuntimeFactory(options);
     if (mode === 'missing') expect(() => factory(context(createStaticRuntimeCapabilityCatalog([])))).toThrow();
     if (mode === 'duplicate') { const entry = factory(context()).entries[0]!; expect(() => createStaticRuntimeRegistry([entry, entry], context().capabilityCatalog)).toThrow(); }
@@ -77,7 +78,7 @@ describe('P09-F008 Codex independent static assembly and offline contract smoke'
   });
 
   it('keeps direct adapter usable when the optional Codex capability is absent and rejects unsupported input', async () => {
-    const f = fixture(); const transport = processPort(); const adapter = createCodexAdapter({ preparation: () => f.options, process: transport.port, confirm: async identity => ({ launchId: identity.launchId }), inspectExecutable: async path => ({ path, identity: 'file:verified' }), maxExecutions: 2 });
+    const f = fixture(); const transport = processPort(); const adapter = createCodexAdapter({ preparation: () => f.options, process: transport.port, confirm: async (identity: import('../../../../packages/core/src/ports/command-process.ts').CommandProcessIdentity) => ({ launchId: identity.launchId }), inspectExecutable: async (path: string) => ({ path, identity: 'file:verified' }), maxExecutions: 2 });
     await expect(adapter.prepare({} as RuntimeExecutionRequest)).rejects.toMatchObject({ kind: 'validation' });
     expect(transport.starts).not.toHaveBeenCalled();
   });

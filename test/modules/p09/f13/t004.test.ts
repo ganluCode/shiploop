@@ -32,7 +32,7 @@ function matrixFixture() {
     npmCli:'/npm/npm-cli.js',cells:[{runtime:'pi',mode:'offline',major:22,tests:['test/modules/example.test.ts']},{runtime:'pi',mode:'offline',major:24,tests:['test/modules/example.test.ts']},{runtime:'pi',mode:'offline',major:26,tests:['test/modules/example.test.ts']}],stepTimeoutMs:100,totalTimeoutMs:1000};
   const deps:MatrixDependencies={now:()=>now,verifySource:async()=>{},available:async()=>null,
     prepare:async()=>{},probe:async(cell)=>({version:`v${cell.major}.${cell.major===22?'19.0':cell.major===24?'14.1':'7.0'}`,platform:'darwin',executableDigest:'d'.repeat(64)}),
-    execute:async(cell,step,timeout)=>{active++;peak=Math.max(peak,active);calls.push({id:cell.id,step,cell,timeout});await Promise.resolve();active--;now+=1;return passed();},save:()=>{}};
+    execute:async(cell,step,timeout)=>{active++;peak=Math.max(peak,active);calls.push({id:cell.id!,step,cell,timeout});await Promise.resolve();active--;now+=1;return passed();},save:()=>{}};
   return {options,deps,calls,advance:(ms:number)=>{now+=ms;},peak:()=>peak};
 }
 
@@ -41,10 +41,10 @@ describe('P09 serial Node matrix orchestration with controlled process substitut
     const f=matrixFixture();const result=await runP09NodeMatrix(f.options,f.deps);
     expect(result.status).toBe('passed');expect(result.cells).toHaveLength(3);expect(f.peak()).toBe(1);
     expect(new Set(result.cells.map(c=>c.cell.repo)).size).toBe(3);
-    expect(new Set(result.cells.map(c=>c.cell.environment.HOME)).size).toBe(3);
+    expect(new Set(result.cells.map(c=>c.cell.environment!.HOME)).size).toBe(3);
     for(const record of result.cells){expect(record.steps.map(s=>s.step)).toEqual(['snapshot-clone','snapshot-checkout','install','native-sqlite','build','artifact-smoke','tests']);
-      expect(record.cell.environment.PATH.startsWith(record.cell.bin)).toBe(true);expect(record.identity?.executableDigest).toMatch(/^[a-f0-9]{64}$/);
-      expect(record.cell.identity).toEqual(f.options.identity);expect(record.cell.environment.NODE_PATH).toBeUndefined();}
+      expect(record.cell.environment!.PATH.startsWith(record.cell.bin!)).toBe(true);expect(record.identity?.executableDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(record.cell.identity).toEqual(f.options.identity);expect(record.cell.environment!.NODE_PATH).toBeUndefined();}
   });
   it('marks missing Node and missing build/CLI prerequisites not_run while other units continue',async()=>{
     const f=matrixFixture();delete f.options.nodeExecutables[24];f.deps.available=async c=>c.major===26?'missing_cli':null;

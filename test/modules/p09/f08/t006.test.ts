@@ -36,7 +36,7 @@ function snapshot(overrides: Partial<WorkResourceSnapshot> = {}): WorkResourceSn
       executionVersion: 7,
       state: 'held' as const,
       leaseUntilUtcMs: 10_000,
-      processIdentity,
+      processIdentity: { ...processIdentity, schemaVersion: 2 as const },
     })),
     ...overrides,
   };
@@ -108,7 +108,7 @@ it('证据签发后只接受冻结快照，迟到的现场变化不能解锁释�
   const token = await verifier.verify(resource);
   expect(token).not.toBeNull();
 
-  resource.leases[0]!.state = 'quarantined';
+  Object.assign(resource.leases[0]!, { state: 'quarantined' });
   expect(verifier.inspect(token)).toEqual(snapshot());
   expect(verifier.inspect(token)).not.toEqual(resource);
 });

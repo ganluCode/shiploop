@@ -302,13 +302,14 @@ export {
   EXECUTION_INPUT_GROUP_LOCATOR_PREFIX,
   EXECUTION_GROUP_JSON_MEDIA_TYPE,
   EXECUTION_GROUP_PROMPT_MEDIA_TYPE,
+  validateExecutionConfigurationSnapshot,
   EXECUTION_GROUP_MANIFEST_PURPOSE,
   EXECUTION_GROUP_PROMPT_PURPOSE,
   EXECUTION_GROUP_SNAPSHOT_PURPOSE,
 } from './ports/execution-input-prepare.js';
 export type {
   ExecutionInputGroupBodyRef, ExecutionInputGroupDigests, ExecutionInputApprovalIdentity,
-  PreparedExecutionInputGroup,
+  PreparedExecutionInputGroup, ExecutionConfigurationSnapshot,
 } from './ports/execution-input-prepare.js';
 // P03-5 / F-012 工作区状态只读查询与人工丢弃预览/确认公共面：公开投影形状、
 // 状态/kind/阶段冻结词汇、分页常量与预览形状（服务端负责授权与业务语义；

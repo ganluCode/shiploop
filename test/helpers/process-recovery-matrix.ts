@@ -78,7 +78,7 @@ export function classifyHostRecoveryEvidence(id: HostRecoveryScenario,
 }
 
 /** Real Git/SQLite/input authorization. Only the crash/fault facts below are deliberately seeded. */
-export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'flush-failed' = 'stopped',
+export async function openProcessRecoveryFixture(launch = true, sessionMode: 'stopped' | 'started' | 'ended' | 'flush-failed' = 'stopped',
   optionsOrBeforeClaim: RecoveryProcessOptions | ((binding: Awaited<ReturnType<typeof openBindingFixture>>) => Promise<void>) = {}) {
   const options = typeof optionsOrBeforeClaim === 'function' ? {} : optionsOrBeforeClaim;
   const beforeClaim = typeof optionsOrBeforeClaim === 'function' ? optionsOrBeforeClaim : undefined;
@@ -105,9 +105,9 @@ export async function openProcessRecoveryFixture(launch = true, sessionMode: 'st
     recording_watermark, recording_gaps)
     VALUES (?, ?, ?, 1, ?, ?, NULL, 'work', NULL, 'work', 'fake', '1', 'matrix-native-session', ?,
       'runtime', ?, NULL, ?, ?, ?, ?, NULL, ?, ?)`)
-    .run(`session-${a.id}`, NOW, NOW, f.projectId, a.id, sessionMode === 'started' ? 'started' : 'stopped',
-      a.inputRef, NOW, NOW, sessionMode === 'started' ? null : NOW, sessionMode === 'started' ? null : NOW,
-      sessionMode === 'flush-failed' ? null : 5, sessionMode === 'flush-failed' ? JSON.stringify(['recording_flush_failed']) : null);
+    .run(`session-${a.id}`, NOW, NOW, f.projectId, a.id, sessionMode === 'started' ? 'started' : sessionMode === 'ended' ? 'ended' : 'stopped',
+      a.inputRef, NOW, NOW, sessionMode === 'started' ? null : NOW, sessionMode === 'started' || sessionMode === 'ended' ? null : NOW,
+      sessionMode === 'flush-failed' || sessionMode === 'ended' ? null : 5, sessionMode === 'flush-failed' ? JSON.stringify(['recording_flush_failed']) : null);
   async function publish(value: unknown) {
     const content = Buffer.from(JSON.stringify(value));
     return (await f.publisher.publishArtifact({ projectId: f.projectId, kind: 'workspace_evidence', mediaType: 'application/json',

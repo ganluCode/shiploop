@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../../../helpers/rebind-runtime-entry.ts';
 /**
  * P04-9 / F-010 生产组合根派发纵向场景（真实临时 SQLite/Git + FakeRuntime）。
  *
@@ -92,7 +93,7 @@ async function openVertical(options: {
     const second = make(fileFor('t-2'));
     return {
       ...first,
-      entries: first.entries.map(entry => ({
+      entries: first.entries.map(entry => (rebindTestRuntimeEntry({
         ...entry,
         adapter: {
           async start(request: RuntimeExecutionRequest) {
@@ -103,7 +104,7 @@ async function openVertical(options: {
             return selected.entries[0]!.adapter.start(request);
           },
         },
-      })),
+      }))),
     };
   };
   const core = await openCoreApplication({

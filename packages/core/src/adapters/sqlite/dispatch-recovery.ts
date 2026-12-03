@@ -119,7 +119,7 @@ export function createSqliteDispatchRecovery(session: SqliteStorageSession, opti
       JOIN managed_workspaces w ON w.project_id=a.project_id AND w.feature_id=a.feature_id
       WHERE a.project_id=? AND a.id=? AND a.status='failed' AND a.ended_at IS NOT NULL
         AND a.error_kind='code_failure' AND a.execution_stage='verification'
-        AND r.status='paused' AND r.reason='code_attempts_exhausted' AND r.pause_requested_at IS NULL
+        AND r.status='paused' AND r.reason IN ('code_attempts_exhausted','rework_no_progress','work_blocked','work_reported_failed') AND r.pause_requested_at IS NULL
         AND t.status='failed' AND t.execution_version=a.execution_version
         AND s.status='stopped' AND s.stopped_at IS NOT NULL AND s.result_ref=a.diagnostic_ref
         AND s.recording_watermark IS NOT NULL AND (s.recording_gaps IS NULL OR s.recording_gaps='[]')

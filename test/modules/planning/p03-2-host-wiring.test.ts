@@ -1,3 +1,4 @@
+import { computeExecutionConfigurationDigest } from '../../../packages/core/src/ports/execution-input-prepare.ts';
 /**
  * P03-2 / F-007：计划决策、Task 策略编辑与执行输入准备/查询接入 Host 传输与
  * HostClient（薄接线）。
@@ -1102,4 +1103,15 @@ describe('F-007 新增线校验器（畸形响应/未知键拒绝）', () => {
       validateAppQueryResponse('features.approvals', { ...valid, surprise: true }),
     );
   });
+});
+
+
+it('accepts frozen Harness configuration in prepared input and rejects a changed snapshot digest', () => {
+  const input = { payload: { schemaVersion: 2 as const, harness: { runtime: 'pi', model: 'provider/model' } },
+    sources: { model: { scopeType: 'project', scopeId: 'project', sourceKey: 'harness.model', scopeRevision: 3 } } };
+  const configuration = { ...input, digest: computeExecutionConfigurationDigest(input) };
+  expect(validateExecutionInputPrepareResultWire({ ...PREPARE_RESULT_WIRE, configuration }).configuration).toEqual(configuration);
+  expect(() => validateExecutionInputPrepareResultWire({ ...PREPARE_RESULT_WIRE,
+    configuration: { ...configuration, payload: { ...configuration.payload, harness: { ...configuration.payload.harness, model: 'provider/changed' } } } }))
+    .toThrowError(expect.objectContaining({ code: 'response_malformed' }));
 });

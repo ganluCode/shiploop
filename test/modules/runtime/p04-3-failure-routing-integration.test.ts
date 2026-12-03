@@ -35,7 +35,7 @@ async function fixture(options: { reason?: string; unconfirmed?: boolean; denied
           usage: { inputTokens: 2, outputTokens: 1, costUsdMicros: null } } } })(context);
     const bad = make(true), good = make(false);
     return { eventIdentityPrefix: bad.eventIdentityPrefix,
-      entries: [{ descriptor: bad.entries[0]!.descriptor, adapter: { async start(request) {
+      entries: [{ descriptor: bad.entries[0]!.descriptor, adapter: { async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
         starts.push(request.strategy.model);
         const handle = await (request.strategy.model === preferred.model || options.allFail ? bad : good).entries[0]!.adapter.start(request);
         return handle;

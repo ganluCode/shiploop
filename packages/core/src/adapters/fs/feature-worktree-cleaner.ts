@@ -132,12 +132,13 @@ export function createFeatureWorktreeCleaner(options: {
     }
     async function verifyContentsMatch() {
       const inspection = await options.inspector.inspect(baseline);
-      if (inspection.excludedGeneratedPaths?.some(path=>!isRegenerableWorkspacePath(path))) throw new Error('generated_content_protected');
+      const trackedPaths = new Set(inspection.contents.tracked.map(entry => entry.path));
+      if (inspection.excludedGeneratedPaths?.some(path=>!isRegenerableWorkspacePath(path, trackedPaths))) throw new Error('generated_content_protected');
       if (inspection.repository.headCommit !== expected.headCommit) throw new Error('head_or_digest_changed');
       if (inspection.codeDigest !== expected.codeDigest || inspection.ignoredDigest !== expected.ignoredDigest) {
         throw new Error('workspace_contents_changed');
       }
-      if (inspection.contents.untracked.length || inspection.contents.ignored.some(entry=>!isRegenerableWorkspacePath(entry.path))) {
+      if (inspection.contents.untracked.length || inspection.contents.ignored.some(entry=>!isRegenerableWorkspacePath(entry.path, trackedPaths))) {
         throw new Error('workspace_contents_protected');
       }
     }

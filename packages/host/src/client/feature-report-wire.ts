@@ -63,7 +63,7 @@ export function validateFeatureReportWire(value: unknown, validate: {
   if (isPlainObject(value) && typeof value.schemaVersion === 'number' && value.schemaVersion !== 1) {
     throw new HostProtocolError('unsupported_schema_version', 'features.report.get', '不支持的查询响应版本');
   }
-  if (!object({ schemaVersion: v => v === 1, scope: v => v === 'feature-execution-report',
+  const shape: Record<string, Check> = { schemaVersion: v => v === 1, scope: v => v === 'feature-execution-report',
     consistency: object({ mode: v => v === 'single-read-transaction', eventWatermark: natural }),
     feature: isPlainObject, axes: isPlainObject, outcome: isPlainObject, dag: isPlainObject,
     tasks: array(object({ current: isPlainObject, latestAttempt: nullable(attempt),
@@ -73,7 +73,15 @@ export function validateFeatureReportWire(value: unknown, validate: {
     timing: object({ cumulativeSessionMs: nullable(natural), wallClockMs: nullable(natural), measuredSessions: natural,
       totalSessions: natural, completeness }),
     counts: object({ tasks: natural, runs: natural, attempts: natural, sessions: natural, operations: natural }), completeness, issues,
-  })(value)) malformed();
+  };
+  if (!object(shape)(value)) {
+    if (isPlainObject(value)) {
+      for (const [section, check] of Object.entries(shape)) {
+        if (!check(value[section])) malformed(`feature_report_${section}_malformed`);
+      }
+    }
+    malformed();
+  }
   const report = value as FeatureExecutionReport;
   const delivery = (run: unknown) => validate.delivery({ schemaVersion: WIRE_MESSAGE_SCHEMA_VERSION, scope: 'feature-delivery',
     feature: report.feature, axes: report.axes, outcome: report.outcome, dag: report.dag, run });

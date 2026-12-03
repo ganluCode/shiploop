@@ -42,7 +42,7 @@ describe('F-007 deterministic memory Harness', () => {
   it('rejects unsupported permissions, recovery and unbound preparation handles', async () => {
     const f = fixture();
     await expect(f.adapter.prepare({ ...f.input, permissions: { grants: ['network'], isolation: 'trusted_project' } })).rejects.toThrow();
-    await expect(f.adapter.prepare({ ...f.input, recovery: { mode: 'required', kind: 'checkpoint', source: {} } })).rejects.toThrow();
+    await expect(f.adapter.prepare({ ...f.input, recovery: { mode: 'required', kind: 'checkpoint', source: {} as never } })).rejects.toThrow();
     const other = fixture(); await expect(other.adapter.start(await f.adapter.prepare(f.input))).rejects.toThrow();
   });
   it.each([{ duplicate: [1] }, { drop: [1] }, { reorderAt: 1 }])('preserves deliberate raw event faults %j', async fault => {

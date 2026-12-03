@@ -42,7 +42,7 @@ function commandFixture() {
   const objectRead = (id: string) => {
     expect(inTransaction).toBe(true);
     reads.push(id);
-    if (objectFailure) throw new StorageError(objectFailure, 'test.object', 'safe', { entity: { type: 'task' } });
+    if (objectFailure) throw new StorageError(objectFailure, 'test.object', 'safe', { entity: { type: 'task' as const } });
   };
   const methods: Partial<CommandTransaction> = {
     findReceipt: (_principal, id) => receipts.get(id),
@@ -89,7 +89,7 @@ function commandFixture() {
   };
 }
 
-const context = { operation: 'p09.f11.t003', entity: { type: 'project_settings', projectId: 'project-1' } };
+const context = { operation: 'p09.f11.t003', entity: { type: 'project_settings' as const, projectId: 'project-1' } };
 const strategy = (model: string) => ({ runtime: 'pi', provider: 'p', model });
 
 const projectPayload = {
@@ -197,7 +197,7 @@ describe('P09-11 F-003 controlled settings object overrides', () => {
     const resourceProjectId = randomUUID();
     const previous = validateSettingsPayload({ ...projectPayload, projectResources: {
       schemaVersion: 1, projectId: resourceProjectId, resources: [],
-    } }, { ...context, entity: { type: 'project_settings', projectId: resourceProjectId } });
+    } }, { ...context, entity: { type: 'project_settings' as const, projectId: resourceProjectId } });
     const legacy = retainProjectSettingsSections(previous, { schemaVersion: 2 });
     expect(legacy.projectResources).toEqual(previous.projectResources);
     expect(legacy.objectOverrides).toEqual(previous.objectOverrides);
@@ -223,7 +223,7 @@ describe('P09-11 F-003 controlled settings object overrides', () => {
   });
 
   it('rejects global object overrides, contradictory operations and unbounded edits', () => {
-    expect(() => validateSettingsPayload(projectPayload, { operation: 'test.global', entity: { type: 'global_settings' } })).toThrow();
+    expect(() => validateSettingsPayload(projectPayload, { operation: 'test.global', entity: { type: 'global_settings' as const } })).toThrow();
     expect(() => validateSettingsPayload({ schemaVersion: 2, objectOverrides: { task: { 'task-1': {} }, remove: { task: ['task-1'] } } }, context)).toThrow();
     expect(() => validateSettingsPayload({ schemaVersion: 2, objectOverrides: { task: Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`t-${i}`, {}])) } }, context)).toThrow();
   });

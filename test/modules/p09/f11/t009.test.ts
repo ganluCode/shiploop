@@ -13,7 +13,7 @@ describe('P09 F-009 effective settings query', () => {
       getProject: async () => ({ id: projectId }),
       getGlobalSettings: async () => ({ id: 'global', revision: 1, payload: { schemaVersion: 2 } }),
       getProjectSettings: async () => ({ projectId, revision: 3, payload }),
-    } as StateStore;
+    } as unknown as StateStore;
     const service = createConfigurationService({ stateStore: store, capabilityCatalog: createStaticRuntimeCapabilityCatalog([]) });
     const effective = await service.getEffectiveSettings(projectId);
     expect(effective.strategies.defaultStrategy?.source).toMatchObject({

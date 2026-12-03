@@ -72,7 +72,7 @@ it('[case:registry-invalid-entries] refuses unknown, duplicate, incompatible and
   for (const [entries, catalog, reason] of [
     [[entry], createStaticRuntimeCapabilityCatalog([]), 'unknown_runtime'],
     [[entry, entry], context().capabilityCatalog, 'duplicate_runtime_id'],
-    [[{ ...entry, descriptor: { ...entry.descriptor, contractVersion: 2 } }], context().capabilityCatalog, 'contract_version_incompatible'],
+    [[{ ...entry, descriptor: { ...entry.descriptor, contractVersion: 3 } }], context().capabilityCatalog, 'contract_version_incompatible'],
     [[{ ...entry, adapter: '/untrusted/module.js' }], context().capabilityCatalog, 'adapter_must_be_injected'],
   ] as const) expect(() => createStaticRuntimeRegistry(entries, catalog))
     .toThrowError(expect.objectContaining({ details: expect.objectContaining({ reason }) }));

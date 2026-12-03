@@ -42,7 +42,7 @@ export function canRecoverFailedVerification(session: SqliteStorageSession, atte
       JOIN runs r ON r.project_id=t.project_id AND r.id=?
       JOIN sessions s ON s.project_id=t.project_id AND s.attempt_id=?
       WHERE t.project_id=? AND t.id=? AND t.feature_id=? AND t.execution_version=?
-        AND ((r.status='paused' AND ((t.status='failed' AND r.reason IN ('code_attempts_exhausted','task_verification_failed'))
+        AND ((r.status='paused' AND ((t.status='failed' AND r.reason IN ('code_attempts_exhausted','rework_no_progress','work_blocked','work_reported_failed','task_verification_failed'))
           OR (t.status='pending' AND r.reason IN ('infrastructure_error','user_pause'))))
           OR (r.status='interrupted' AND r.reason='restart_recovery' AND t.status='pending'
             AND r.pause_requested_at IS NULL))

@@ -80,7 +80,7 @@ describe('P09-10 F-002 Claude startup input binding', () => {
     expect(() => preparation.context(prepared, changed)).toThrow('preparation_identity_drift');
 
     const bad = fixture();
-    bad.resolve.mockImplementation((async value => ({ ...await f.resolve(value), prompt: 'replaced body' })) as any);
+    bad.resolve.mockImplementation((async (value: RuntimeExecutionRequest) => ({ ...await f.resolve(value), prompt: 'replaced body' })) as any);
     await expect(createHarnessPreparation({ capabilities, environmentNames: ['LANG', 'CLAUDE_SETTINGS'], resolve: bad.resolve }).prepare(bad.request))
       .rejects.toThrow('preparation_input_corrupt');
   });
@@ -103,7 +103,7 @@ describe('P09-10 F-002 Claude startup input binding', () => {
     const launcher = createHarnessProcessLauncher({ process: processPort as any, argv: ['/opt/claude code/claude', '--print', '--input-format', 'stream-json'],
       executableIdentity: 'sha256:claude', inspectExecutable: async path => ({ path, identity: 'sha256:claude' }), confirm: async identity => ({ launchId: identity.launchId }) });
     const stdin = Buffer.from(JSON.stringify({ prompt: context.prompt, projectRules: context.inputManifest }));
-    const handle = await launcher.start({ context, deadline: Date.now() + 10_000, commandTimeoutMs: 5_000, maxOutputBytes: 1_000, stdin });
+    const handle = await launcher.start({ context, deadline: Date.now() + 10_000, commandTimeoutMs: 5_000, maxOutputBytes: 1_000, onOutput: async () => {}, stdin });
 
     const launched = seen.request as { argv: readonly string[]; cwd: string; environment: Readonly<Record<string, string>>;
       stdin?: Uint8Array; maxInputBytes: number; maxOutputBytes: number };
@@ -122,7 +122,7 @@ describe('P09-10 F-002 Claude startup input binding', () => {
   it('does not expose undeclared environment values and rejects sensitive names', async () => {
     const f = fixture();
     f.resolve.mockImplementation(async value => ({ request: value, prompt: f.prompt, inputManifest: f.inputManifest,
-      cwd: '/approved/worktree/attempt with spaces/[safe]', environment: { LANG: 'C.UTF-8', SECRET_TOKEN: 'private-secret' } }));
+      cwd: '/approved/worktree/attempt with spaces/[safe]', environment: { LANG: 'C.UTF-8', CLAUDE_SETTINGS: 'settings', SECRET_TOKEN: 'private-secret' } }));
     const preparation = createHarnessPreparation({ capabilities, environmentNames: ['LANG', 'CLAUDE_SETTINGS'], resolve: f.resolve });
     await expect(preparation.prepare(f.request)).rejects.toThrow('preparation_environment_invalid');
     expect(() => createHarnessPreparation({ capabilities, environmentNames: ['DATABASE_URL'], resolve: f.resolve })).toThrow();

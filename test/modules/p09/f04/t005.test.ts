@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { decideRunTransition } from '../../../../packages/core/src/ports/run-verification-poc/run-machine.ts';
 import type { RunGateSnapshot } from '../../../../packages/core/src/ports/run-verification-poc/run-machine.ts';
 function snapshot(): RunGateSnapshot {
-  const confirmed = { result: 'confirmed' as const, validUntilUtcMs: 200, evidenceRef: 'trusted-fact' };
+  const confirmed = { result: 'confirmed' as const, reason: null, checkedRevision: 1, validUntilUtcMs: 200, evidenceRef: 'trusted-fact' };
   return { nowUtcMs: 100, runId: 'run-1', gates: { authorization: confirmed, budget: confirmed, occupancy: confirmed, lease: confirmed } };
 }
 describe('F-005 resume queues before dispatch', () => {

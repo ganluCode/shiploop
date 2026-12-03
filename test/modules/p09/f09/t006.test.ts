@@ -32,7 +32,7 @@ const completed = (): RuntimeExecutionResult => ({ schemaVersion: 1, terminal: '
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function handle(result: Promise<RuntimeExecutionResult>, stopped: Promise<RuntimeStopEvidence>, control?: {
-  cancel?: () => Promise<{ accepted: boolean; reason?: string | null }>;
+  cancel?: () => Promise<{ accepted: boolean; reason: string | null }>;
   stop?: () => Promise<RuntimeStopEvidence>;
 }): HarnessHandle {
   const cancel = control?.cancel ?? (async () => ({ accepted: true, reason: null }));
@@ -46,8 +46,8 @@ describe('P09-F006 Codex supervision and independent stop evidence', () => {
     const prepared = vi.fn(async (value: RuntimeExecutionRequest) => ({ request: value, capabilities }));
     const started = vi.fn(async () => { throw new Error('CLI must not start'); });
     const scope = createHarnessExecutionScope({ runtimeId: 'codex', adapter: { prepare: prepared, start: started }, capabilities, maxExecutions: 2 },
-      () => ({ runtimeId: 'codex', contractVersion: 2, providers: [{ providerId: 'provider', models: ['model'] }], isolationModes: ['trusted_project'], permissionGrants: [] }),
-      (_request, h) => ({ result: h.result as Promise<RuntimeExecutionResult>, stopped: h.stopped as Promise<RuntimeStopEvidence>, cancel: h.cancel, events: h.events }));
+      () => ({ schemaVersion: 1, adapterVersion: 'test', runtimeId: 'codex', contractVersion: 2, providers: [{ providerId: 'provider', models: ['model'] }], isolationModes: ['trusted_project'], permissionGrants: [] }),
+      (_request, h) => ({ invocationId: _request.invocationId, query: () => ({ invocationId: _request.invocationId, eventsEnded: false, resultSettled: false, cancelAccepted: false, stopConfirmed: null }), diagnostics: () => [], result: h.result as Promise<RuntimeExecutionResult>, stopped: h.stopped as Promise<RuntimeStopEvidence>, cancel: h.cancel as import('../../../../packages/core/src/application/runtime-execution.ts').RuntimeSession['cancel'], events: h.events as AsyncIterable<import('../../../../packages/core/src/ports/runtime-execution.ts').RuntimeEvent> }));
     const pending = scope.start(request());
     const receipt = await scope.cancel(request());
     expect(receipt).toEqual({ accepted: true, reason: null });
@@ -61,9 +61,9 @@ describe('P09-F006 Codex supervision and independent stop evidence', () => {
     const raw = handle(result.promise, stopped.promise, { cancel: async () => { cancelCount++; return { accepted: true, reason: null }; } });
     const scope = createHarnessExecutionScope({ runtimeId: 'codex', adapter: {
       prepare: async value => ({ request: value, capabilities }), start: async () => raw,
-    }, capabilities, maxExecutions: 2 }, () => ({ runtimeId: 'codex', contractVersion: 2,
+    }, capabilities, maxExecutions: 2 }, () => ({ schemaVersion: 1, adapterVersion: 'test', runtimeId: 'codex', contractVersion: 2,
       providers: [{ providerId: 'provider', models: ['model'] }], isolationModes: ['trusted_project'], permissionGrants: [] }),
-      (_request, h) => ({ result: h.result as Promise<RuntimeExecutionResult>, stopped: h.stopped as Promise<RuntimeStopEvidence>, cancel: h.cancel, events: h.events }));
+      (_request, h) => ({ invocationId: _request.invocationId, query: () => ({ invocationId: _request.invocationId, eventsEnded: false, resultSettled: false, cancelAccepted: false, stopConfirmed: null }), diagnostics: () => [], result: h.result as Promise<RuntimeExecutionResult>, stopped: h.stopped as Promise<RuntimeStopEvidence>, cancel: h.cancel as import('../../../../packages/core/src/application/runtime-execution.ts').RuntimeSession['cancel'], events: h.events as AsyncIterable<import('../../../../packages/core/src/ports/runtime-execution.ts').RuntimeEvent> }));
     const session = await scope.start(request());
     const [one, two] = await Promise.all([session.cancel(), session.cancel()]);
     expect(one).toEqual({ accepted: true, reason: null }); expect(two).toEqual(one); expect(cancelCount).toBe(1);

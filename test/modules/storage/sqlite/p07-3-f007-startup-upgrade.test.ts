@@ -54,6 +54,32 @@ it('uses the verified SQLite rollback snapshot for an additive index without cop
   }
 });
 
+it('uses a verified database rollback snapshot for notification progress without copying artifacts', async () => {
+  const migration = SQLITE_MIGRATIONS[86]!;
+  expect(requiresUpgradeArtifactBackup([migration])).toBe(false);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, sql: migration.sql + ' DELETE FROM artifacts;' }])).toBe(true);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, foreignKeysOff: true }])).toBe(true);
+  await fixture(async root => {
+    const path = join(root, 'core.sqlite');
+    const old = openSqliteStorageSession({ path });
+    try { await migrateSqliteStorage(old, { migrations: SQLITE_MIGRATIONS.slice(0, 86) }); }
+    finally { old.close(); }
+    const upgraded = await openUpgradedSqliteStorage({ path, dataRoot: root, stopProbe: absent });
+    try {
+      expect(existsSync(join(root, 'backups'))).toBe(false);
+      const backup = readdirSync(root).find(name => name.startsWith('state-backup-v86-to-v87-'));
+      expect(backup).toBeDefined();
+      expect(upgraded.database.prepare('PRAGMA table_info(notification_deliveries)').all())
+        .toContainEqual(expect.objectContaining({ name: 'destination_progress' }));
+      const saved = new Database(join(root, backup!), { readonly: true });
+      try {
+        expect(saved.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+        expect(saved.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 86 });
+      } finally { saved.close(); }
+    } finally { upgraded.close(); }
+  });
+});
+
 it('upgrades with a faithful rollback snapshot of historical recording gaps while ordinary backup remains strict', async () => {
   await fixture(async root => {
     const body = Buffer.from('input');

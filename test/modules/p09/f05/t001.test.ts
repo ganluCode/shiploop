@@ -202,4 +202,3 @@ it('keeps launchId as the final OS identity argument', () => {
   expect(matchesSupervisorIdentity(row, identity)).toBe(true);
   expect(matchesSupervisorIdentity({ ...row, command: `${row.command} native` }, identity)).toBe(false);
 });
-

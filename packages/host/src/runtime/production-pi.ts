@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createStaticRuntimeCapabilityCatalog, RuntimeError } from 'shiploop-core';
-import type { CommandProcessHandle, RuntimeExecutionRequest, WorkResourceSnapshot } from 'shiploop-core';
+import type { CommandProcessHandle, RuntimeAdapter, RuntimeExecutionRequest, WorkResourceSnapshot } from 'shiploop-core';
 import { createCommandProcessAdapter } from 'shiploop-core/assembly';
 import type { CommandProcessBackend, WorkRuntimeFactory } from 'shiploop-core/assembly';
 import { createPiWorkRuntimeFactory } from './pi-work-runtime.js';
@@ -39,7 +39,7 @@ export interface ProductionPiBootstrap {
 }
 
 /** Returns an empty catalog until the operator explicitly installs private pi/runtime.json. */
-export async function productionPiOptions(dataRoot: string, commandProcessBackend: CommandProcessBackend = 'native'): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'workRuntimeFactory' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'>> {
+export async function productionPiOptions(dataRoot: string, commandProcessBackend: CommandProcessBackend = 'native'): Promise<Pick<HostStartOptions, 'capabilityCatalog' | 'gitAgentRuntimeFactory' | 'notificationChannels' | 'executionReadiness'> & { readonly workRuntimeFactory?: WorkRuntimeFactory<RuntimeAdapter> }> {
   if (commandProcessBackend !== 'native' && commandProcessBackend !== 'execa') throw new TypeError('Unknown command execution backend');
   dataRoot = existsSync(dataRoot) ? realpathSync(dataRoot) : dataRoot;
   const config = readProductionPiConfig(dataRoot);
@@ -56,7 +56,7 @@ export async function productionPiOptions(dataRoot: string, commandProcessBacken
     runtimeId: 'pi', providers, contractVersion: 1, permissionGrants: [], isolationModes: ['trusted_project'],
   }]);
   let effectiveSettings: Parameters<WorkRuntimeFactory>[0]['effectiveSettings'];
-  const workRuntimeFactory: WorkRuntimeFactory = context => {
+  const workRuntimeFactory: WorkRuntimeFactory<RuntimeAdapter> = context => {
     if (context.effectiveSettings) effectiveSettings = context.effectiveSettings;
     const processPort = createCommandProcessAdapter({ backend: commandProcessBackend });
     const handles = new Map<string, CommandProcessHandle>();

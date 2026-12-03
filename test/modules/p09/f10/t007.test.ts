@@ -19,7 +19,8 @@ const terminal = (sessionId = 'native-1') => Buffer.from(JSON.stringify({ type: 
 function launcher(start: HarnessProcessLauncher['start']): HarnessProcessLauncher { return { start }; }
 function processHandle(overrides: { readonly stopped?: Promise<{ readonly confirmed: boolean }>; readonly result?: Promise<{ readonly exitCode: number | null; readonly signal: string | null; readonly reason: null }>; readonly cancel?: () => Promise<{ readonly accepted: boolean }>; readonly stop?: () => Promise<{ readonly confirmed: boolean }> } = {}) {
   return {
-    result: overrides.result ?? Promise.resolve({ exitCode: 0, signal: null, reason: null as null }),
+    identity: { launchId: 'launch-1', pid: 42, processGroupId: 42, startTime: 'start-1' }, close: () => {},
+    result: (overrides.result ?? Promise.resolve({ exitCode: 0, signal: null, reason: null as null })).then(result => ({ ...result, outputBytes: 0, droppedOutputBytes: 0, stop: { confirmed: true } })),
     outputDone: Promise.resolve({ reason: null }), stopped: overrides.stopped ?? Promise.resolve({ confirmed: true }),
     cancel: overrides.cancel ?? vi.fn(async () => ({ accepted: true })), stop: overrides.stop ?? vi.fn(async () => ({ confirmed: true })),
   };
@@ -80,4 +81,38 @@ describe('P09-10 F-007 Claude cancellation, deadlines and independent stop evide
     await expect(handle.stopped).resolves.toMatchObject({ confirmed: false });
     expect(stop).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('Claude observed usage survives missing native terminal', () => {
+  it.each([false, true])('deduplicates message usage and uses final totals when present=%s', async final => {
+    const record = (value: object) => Buffer.from(JSON.stringify(value) + '\n');
+    const assistant = (id: string, input: number, output: number) => record({ type: 'assistant', session_id: 'native-1',
+      message: { id, content: [{ type: 'text', text: 'partial' }], usage: { input_tokens: input, output_tokens: output } } });
+    const start = vi.fn(async (input: Parameters<HarnessProcessLauncher['start']>[0]) => {
+      await input.onOutput({ stream: 'stdout', bytes: Buffer.concat([init(), assistant('one', 5, 2), assistant('one', 5, 2), assistant('two', 7, 3),
+        ...(final ? [record({ type: 'result', subtype: 'success', session_id: 'native-1', result: 'ok', usage: { input_tokens: 13, output_tokens: 7 } })] : [])]) });
+      return processHandle({ result: Promise.resolve({ exitCode: final ? 0 : 7, signal: null, reason: null }) });
+    });
+    const handle = await createClaudeHarnessConnection({ request: request(), context, deadline: Date.now() + 10_000,
+      launch: launcher(start), eventIdentityPrefix: 'claude.observed-usage' });
+    await handle.send();
+    await expect(handle.result).resolves.toMatchObject({ terminal: final ? 'completed' : 'failed',
+      usage: { basis: 'reported', inputTokens: final ? 13 : 12, outputTokens: final ? 7 : 5, costUsdMicros: null } });
+    await expect(handle.usage()).resolves.toMatchObject({ inputTokens: final ? 13 : 12, outputTokens: final ? 7 : 5 });
+  });
+});
+
+it('finalizes stream framing and preserves a truncated-record failure with observed usage', async () => {
+  const stop = vi.fn(async () => ({ confirmed: true }));
+  const start = vi.fn(async (input: Parameters<HarnessProcessLauncher['start']>[0]) => {
+    const observed = Buffer.from(JSON.stringify({ type: 'assistant', session_id: 'native-1',
+      message: { id: 'partial', content: [{ type: 'text', text: 'partial' }], usage: { input_tokens: 5, output_tokens: 2 } } }) + '\n');
+    await input.onOutput({ stream: 'stdout', bytes: Buffer.concat([init(), observed, Buffer.from('{"type":"result","subtype":')]) });
+    return processHandle({ stop });
+  });
+  const handle = await createClaudeHarnessConnection({ request: request(), context, deadline: Date.now() + 10_000,
+    launch: launcher(start), eventIdentityPrefix: 'claude.truncated' });
+  await handle.send();
+  await expect(handle.result).resolves.toMatchObject({ terminal: 'failed', reason: 'claude_truncated_record', usage: { inputTokens: 5, outputTokens: 2 } });
+  expect(stop).toHaveBeenCalledOnce();
 });

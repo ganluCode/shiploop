@@ -39,7 +39,7 @@ it('[case:fields] validates every context field, ignores unknown keys and invali
     commandId: 'command', featureCode: 'P09-1', taskCode: 'F-001', provider: 'zai-coding-cn', model: 'provider/model-v1',
     stage: 'execution', status: 'completed', errorCode: 'ECONNRESET', durationMs: 0.5, phase: 'decision',
     hostInstanceId: 'host', sourceRevision: 'revision', spanId: 'span', parentSpanId: 'parent',
-    invocationId: 'invocation', requestId: 'request', eventId: 'event', verificationBatchId: 'verification', gitOperationId: 'git-operation' };
+    traceId: 'a'.repeat(32), otelSpanId: 'b'.repeat(16), invocationId: 'invocation', requestId: 'request', eventId: 'event', verificationBatchId: 'verification', gitOperationId: 'git-operation' };
   const child = logger.child(context);
   child.log('info', 'runtime.result', { prompt: 'PRIVATE_PROMPT', sequence: 7 } as LogFields);
   expect(records[0]).toMatchObject({ ...context, sequence: 7 });

@@ -69,6 +69,24 @@ async function openCase() {
 }
 
 describe('F-007 HostClient 记录索引与正文', () => {
+  it('倒序读取最新事件并向前翻页，游标绑定方向且不接受非法方向', async () => {
+    const { f, identity } = await openCase();
+    const input = { attemptId: identity.attemptId, recordType: 'messages' as const, limit: 1, direction: 'desc' as const };
+    const first = await client!.listWorkRecordings(f.projectId, input);
+    expect(first.records[0]).toMatchObject({ id: 'message-2', sequence: 2 });
+    expect(first.nextCursor).toBeTruthy();
+    const second = await client!.listWorkRecordings(f.projectId, { ...input, cursor: first.nextCursor! });
+    expect(second.records[0]).toMatchObject({ id: 'message-1', sequence: 1 });
+    expect(second.nextCursor).toBeNull();
+    await expect(client!.listWorkRecordings(f.projectId, { ...input, direction: 'asc', cursor: first.nextCursor! }))
+      .rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(client!.listWorkRecordings(f.projectId, { ...input, direction: 'sideways' as 'desc' }))
+      .rejects.toMatchObject({ code: 'invalid_input' });
+    const ascending = await client!.listWorkRecordings(f.projectId, { ...input, direction: 'asc' });
+    expect(ascending.records[0]).toMatchObject({ sequence: 1 });
+    await expect(client!.listWorkRecordings(f.projectId, { ...input, cursor: ascending.nextCursor! }))
+      .rejects.toMatchObject({ code: 'invalid_input' });
+  });
   it('[case:host-recording-list] 按 Run/Attempt/Session 返回结构化公开行（工具身份为公开哈希）', async () => {
     const { f, identity } = await openCase();
     for (const parent of [{ runId: f.runId }, { attemptId: identity.attemptId }, { sessionId: identity.sessionId }]) {

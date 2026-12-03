@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../rebind-runtime-entry.ts';
 /** F-012 test assembly: real resources; no production Runtime/default changes.
  * Task check evidence uses the existing P03-7 seed; Feature checks run real Node.
  * Final resource reservation is explicit fixture setup: restore the stopped last
@@ -130,7 +131,7 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
         ...(options.repairReadme === undefined ? [] : [{ op: 'write_file' as const, path: 'README.md', content: options.repairReadme }]),
         { op: 'tool_command', name: 'probe' }, { op: 'message', role: 'assistant', text: 'repair complete' },
       ] } })(context);
-    return { ...first, entries: first.entries.map(entry => ({ ...entry, adapter: {
+    return { ...first, entries: first.entries.map(entry => (rebindTestRuntimeEntry({ ...entry, adapter: {
       async start(request: RuntimeExecutionRequest) {
         runtimeCalls += 1;
         if (options.parallelLeafFiles && request.identity.purpose==='work' && request.identity.taskId.startsWith('leaf-')) {
@@ -145,7 +146,7 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
           : request.identity.purpose === 'work' && request.identity.taskId === 't-2' ? second : first;
         return selected.entries[0]!.adapter.start(request);
       },
-    } })) };
+    } }))) };
   };
   const core = await openCoreApplication({
     // This fixture explicitly seeds Task verification; only Feature closeout is automatic.

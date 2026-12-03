@@ -29,6 +29,30 @@ async function host(f: BudgetFixture, options?: Parameters<typeof openReportHost
   return h;
 }
 
+test('[case:cached-usage-history] cached token summaries survive Attempt and report queries without weakening validation', async () => {
+  const f = await fixture();
+  const a = reportAttempt(f, { id: 'a-cached-usage', runId: (await f.start()).runId! });
+  const usage = { schemaVersion: 1, inputTokens: 100, outputTokens: 20, costMicros: null, currency: null,
+    cacheReadTokens: 80, cacheWriteTokens: 10, cacheReadIncludedInInput: true, cacheWriteIncludedInInput: false };
+  f.session.database.prepare('UPDATE attempts SET usage_summary = ? WHERE id = ?').run(JSON.stringify(usage), a.id);
+  const h = await host(f);
+  const page = await h.client.listExecutionAttempts(f.projectId, a.taskId, { limit: 20 });
+  expect(page.records[0].usageSummary).toEqual(usage);
+  const report = await h.client.getFeatureReport(f.projectId, f.featureId);
+  expect(report.tasks[0].attempts[0].usageSummary).toEqual(usage);
+  for (const change of [{ cacheReadTokens: -1 }, { cacheWriteTokens: '10' },
+    { cacheReadIncludedInInput: 'true' }, { cacheWriteIncludedInInput: 1 }, { unknown: 1 }]) {
+    const invalid = structuredClone(page);
+    Object.assign(invalid.records[0].usageSummary!, change);
+    expect(() => validateAppQueryResponse('execution.attempts.list', invalid))
+      .toThrowError(expect.objectContaining({ code: 'response_malformed' }));
+  }
+  const future = structuredClone(page);
+  Object.assign(future.records[0].usageSummary!, { schemaVersion: 2 });
+  expect(() => validateAppQueryResponse('execution.attempts.list', future))
+    .toThrowError(expect.objectContaining({ code: 'unsupported_schema_version' }));
+});
+
 test('[case:complete-history-wire] HostClient returns every page, failure/cancel/approval history and verified evidence without writes', async () => {
   const f = await fixture();
   const runId = (await f.start()).runId!;

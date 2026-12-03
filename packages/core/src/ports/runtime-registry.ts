@@ -47,9 +47,9 @@ export interface RuntimeAdapterDescriptor {
   readonly inputAliases?: readonly string[];
 }
 
-export interface RuntimeRegistryEntry {
+export interface RuntimeRegistryEntry<TAdapter extends RuntimeAdapter | HarnessAdapter = RuntimeAdapter | HarnessAdapter> {
   readonly descriptor: RuntimeAdapterDescriptor;
-  readonly adapter: RuntimeAdapter | HarnessAdapter;
+  readonly adapter: TAdapter;
   readonly capabilities?: HarnessCapabilities;
   readonly bridge?: HarnessV1Bridge;
   readonly harness?: HarnessAdapter;

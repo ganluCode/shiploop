@@ -189,21 +189,21 @@ Task 局部只运行 `t012`。t001～t011 的既有结果不在本 Task 重跑�
 | `test/modules/p09/f07/t003.test.ts` | F-003 prepare/start/send 单次投递、并发重入、失败冲突与取消竞争 | `3c4d1ba2b18f49ec8f14f5f283dd82da43e6c2277f64b43cda1ef9b62eacad0b` |
 | `test/modules/p09/f07/t004.test.ts` | F-004 cancel/stop 幂等、超时、usage/watermark 与独立停止证据 | `1b491918fe76b44511735fb9e579cc9678cc1355b915cbf860268af1b41c92d5` |
 | `test/modules/p09/f07/t005.test.ts` | F-005 Runtime 事件边界与未知 payload 诊断拒绝 | `f1b9c72f09edf87c84484389aa9a395d9704f89ba53159c174dc054c95735210` |
-| `test/modules/p09/f07/t006.test.ts` | F-006 usage 只读快照与最终结果口径一致 | `f0859e669755abaf386dc276e84fb337048c63bcbce8ea4473453d20bcea0ae7` |
-| `test/modules/p09/f07/t007.test.ts` | F-007 纯内存 Fake Harness 与可注入 Adapter 契约检查 | `172b3047d500832b1dcb359f52bb21958ec1a3d09f2c5db6a939d5256458971f` |
+| `test/modules/p09/f07/t006.test.ts` | F-006 usage 只读快照与最终结果口径一致 | `16a5e1ff22bc6c99ee3bb6d109463cfe851b139d24d30cdd7a665f148bc6e945` |
+| `test/modules/p09/f07/t007.test.ts` | F-007 纯内存 Fake Harness 与可注入 Adapter 契约检查 | `c844707c04ce5d1c45755feb309ccdee735e57b549e3b384bd0f1d9bfd5841d0` |
 | `test/modules/p09/f07/t008.test.ts` | F-008 Pi v1 显式桥接与首次 send 单次投递 | `14ca98802d7d5f01b94a20935e2d2f9915356d8d0aa4ef910b9fdb4ab3a673db` |
 | `test/modules/p09/f07/t009.test.ts` | F-009 可信注册、Work/Host 装配、无 SDK 加载与 Codex/Claude 注入边界 | `03d06cab003da52338db216a99ee55798bd03ff84e214d5df60e8a1ff566d6aa` |
-| `test/modules/p09/f07/t010.test.ts` | F-010 正常执行/观测场景的纯装配检查 | `b9c32c75fd01885a70d8ee32aac99843b9ff65364e76b4d08a546c6eb2163126` |
+| `test/modules/p09/f07/t010.test.ts` | F-010 正常执行/观测场景的纯装配检查 | `e3406eb8f86f4323b4bf39c80489548e0583b1870f317fd74a6113eabad9dd55` |
 | `test/modules/p09/f07/t011.test.ts` | F-011 故障场景、命名屏障、fencing/隔离/清理辅助器 | `7231fc5f629f63abf64f2e8f505c995617e72cee10791b80fafedf4370053858` |
 | `test/modules/p09/f07/t012.test.ts` | F-012 文档、版本矩阵、去重场景、SHA 与真实索引守护 | `b83b181b6cea111d738d401367ef38669b6b21f7fb306bbd9c2f25f3a3305bcb` |
 | `test/phase/p09/harness-faults.test.ts` | F-011 Phase 必需入口；本 Task 不执行 | `7a7d3f156e858a0b9cadaa5ae28b156928340331bd4512d9285b01db07008462` |
 | `test/helpers/harness-f010/scenarios.ts` | F-010 Phase 场景/证据纯数据夹具 | `cad59604d9a2d997170a4c0b768740597589f58691b62a444b28b52385c2ec96` |
 | `test/helpers/harness-faults/scenarios.ts` | F-011 故障场景/屏障纯数据夹具 | `b68159e0e13bb9a6f36f713b7b2b0e03047de6c49a277fb50306a905a53a26cb` |
-| `test/helpers/harness-faults/phase-fixture.ts` | F-011 Phase 真实资源装配入口 | `e017ea8a789289148fa23c2c3d2d71efd8723a3c26f96fffee1e3867dda51b8f` |
+| `test/helpers/harness-faults/phase-fixture.ts` | F-011 Phase 真实资源装配入口 | `a1f8d13f99e8ec4e01a5da368296ace1d51fcb50bd015ea476f54eb5c9eb3484` |
 | `test/helpers/harness-faults/writer.mjs` | F-011 离线受监督父子 Runner | `80d9a78a15bea670a63c5164dbbc5db103f5e94f5e26b07b4f4242c7d99c928f` |
-| `test/helpers/p03-6/stopping-fixture.ts` | 既有停止/恢复真实资源夹具 | `c35acc8c7021715b3ad72ab1756e53e82002b845944067c1de363de821268eb9` |
+| `test/helpers/p03-6/stopping-fixture.ts` | 既有停止/恢复真实资源夹具 | `866e277119bf295fd58aca6f15bf4d8ebcbed24970d55547d184381a161bc6c0` |
 | `test/helpers/p03-6/input-binding-fixture.ts` | 既有输入绑定/授权真实资源夹具 | `192881b6a61af0dda829988d95b54cc86e4b410c59fdae5cebe38f12e087ac71` |
-| `test/helpers/process-matrix.ts` | OS 进程清点与有界条件等待辅助器 | `e317d3818f5f91f378eb5c3d3b0d01a6ad81078918f1881c0ed7b2e6267a1f23` |
+| `test/helpers/process-matrix.ts` | OS 进程清点与有界条件等待辅助器 | `028a0facd79357c80a480f961d687799a4ab4b2074fe7b27e3c0c1de4c6ef08c` |
 <!-- F012-TEST-SHA:END -->
 
 ### 6.1 未交付资产
@@ -261,3 +261,7 @@ F-011 的 Phase 入口 `test/phase/p09/harness-faults.test.ts` 实际存在，�
 - CI 全仓、release-ci、node-compatibility、真实模型、在线 CLI、Codex/Claude 生产接入、负责人确认：全部 not_run 或 pending。
 
 本文件、evidence JSON 和 t012 通过只说明文档引用、矩阵与索引一致；不等于真实模型、真实进程、Phase 集成、Feature 门禁、CI 全仓或 Task/Feature 验收通过。
+
+### P09 集成后的源码索引更新
+
+本次仅更新受测文件的源码摘要；原 Task 局部执行记录保持历史含义，不代表当前合并结果已通过 Feature、Phase、CI 或真实模型验收。旧摘要保存在索引的 sourceInventoryHistory 中。

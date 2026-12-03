@@ -380,7 +380,7 @@ export async function startFinalizationHost(
           descriptor: fake.descriptor,
           adapter: {
             ...fake.adapter,
-            async start(request) {
+            async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
               starts.push({
                 attemptId: request.identity.purpose === 'work' ? request.identity.attemptId : null,
                 invocationId: request.invocationId,

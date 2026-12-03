@@ -198,7 +198,7 @@ const host: RunningHost = await startHost({
         descriptor: fake.descriptor,
         adapter: {
           ...fake.adapter,
-          async start(request) {
+          async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
             appendFileSync(runtimeStartsPath, `${JSON.stringify({
               attemptId: request.identity.purpose === 'work' ? request.identity.attemptId : null,
               invocationId: request.invocationId,

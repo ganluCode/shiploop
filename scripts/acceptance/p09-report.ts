@@ -46,7 +46,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const RELATIVE = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 const CREDENTIAL = /(?:authorization|auth|token|password|passwd|secret|credential|cookie|api[_-]?key)/i;
 const SECRET = /Bearer\s+\S+|(?:^|[^A-Za-z0-9])sk-[A-Za-z0-9._-]{8,}|-----BEGIN\s+[A-Z ]*PRIVATE KEY-----/i;
-const fail = (code: string): never => { throw new Error(code); };
+function fail(code: string): never { throw new Error(code); }
 const hash = (value: string | Uint8Array): string => createHash('sha256').update(value).digest('hex');
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;

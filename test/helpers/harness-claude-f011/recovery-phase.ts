@@ -15,7 +15,8 @@ const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).d
 export async function runRecoveryBoundary(scenario: ClaudeFaultScenario): Promise<string> {
   const f = await openBindingFixture();
   const root = join(f.box.root, 'claude-recovery-boundary'); mkdirSync(root, { mode: 0o700 });
-  const source = new SyntheticRecoveryDriver(root), next = new SyntheticRecoveryDriver(root);
+  const source = new SyntheticRecoveryDriver(root);
+  let next: SyntheticRecoveryDriver | undefined;
   const save = (name: string, value: unknown) => { const body = JSON.stringify(value, null, 2); const ref = join(root, name); writeFileSync(ref, body, { mode: 0o600 }); return { ref, sha256: sha(body) }; };
   const report: Record<string, unknown> = { scenario: scenario.id, status: 'not_run', cleanup: 'not_run',
     nativeClaude: 'not_run', scope: 'synthetic archive adapter boundary only; Core source authorization Phase coverage remains not_run' };
@@ -42,26 +43,28 @@ export async function runRecoveryBoundary(scenario: ClaudeFaultScenario): Promis
     if (scenario.id === 'new') resumed = { ...resumed, recovery: { mode: 'new' } };
     if (scenario.id === 'authorized-new-fallback') resumed = { ...resumed, recovery: { mode: 'auto', kind: 'conversation', source: archive } };
     if (scenario.id === 'bad-archive') writeFileSync(join(root, 'artifacts', archive.nativeArchiveRef + '.json'), 'corrupt');
+    const nextDriver = new SyntheticRecoveryDriver(root, caps);
+    next = nextDriver;
     const coreCapabilityDecision = decideRuntimeRecovery(resumed, caps);
     if (['old-writer', 'bad-archive', 'unknown-stop'].includes(scenario.id)) {
-      expect(() => next.begin(resumed, scenario.id === 'unknown-stop' ? 'unknown' : 'confirmed')).toThrow(
+      expect(() => nextDriver.begin(resumed, scenario.id === 'unknown-stop' ? 'unknown' : 'confirmed')).toThrow(
         scenario.id === 'old-writer' ? 'native_writer_busy' : scenario.id === 'bad-archive' ? 'source_digest_mismatch' : 'stop_unconfirmed');
     } else {
-      const result = next.begin(resumed, 'confirmed'); expect(result).toEqual(coreCapabilityDecision);
+      const result = nextDriver.begin(resumed, 'confirmed'); expect(result).toEqual(coreCapabilityDecision);
       if (result.mode !== 'rejected') { starts++; decision = result.mode === 'resume' ? 'resumed' : 'new'; }
     }
     const ledger = new SyntheticUsageLedger();
     if (starts) {
       if (decision === 'resumed') {
-        for (const event of next.events()) expect(recorder.append(event)).toBe('duplicate');
+        for (const event of nextDriver.events()) expect(recorder.append(event)).toBe('duplicate');
         expect(recorder.watermark).toBe(historicalWatermark);
-        for (const usage of next.usage()) expect(ledger.add(usage)).toBe('historical');
+        for (const usage of nextDriver.usage()) expect(ledger.add(usage)).toBe('historical');
       }
-      next.execute({ requestId: 'new-request', toolCallId: 'new-tool', text: 'new-effect', identifiable: true });
-      for (const event of next.events()) recorder.append(event);
-      for (const usage of next.usage()) ledger.add(usage);
+      nextDriver.execute({ requestId: 'new-request', toolCallId: 'new-tool', text: 'new-effect', identifiable: true });
+      for (const event of nextDriver.events()) recorder.append(event);
+      for (const usage of nextDriver.usage()) ledger.add(usage);
       expect(ledger.summary().tokens).toBe(7);
-      for (const usage of next.usage()) ledger.add(usage);
+      for (const usage of nextDriver.usage()) ledger.add(usage);
       expect(ledger.summary().tokens).toBe(7);
     }
     const bytes = f.session.database.serialize(), ref = join(root, 'state.sqlite'); writeFileSync(ref, bytes, { mode: 0o600 });
@@ -76,7 +79,7 @@ export async function runRecoveryBoundary(scenario: ClaudeFaultScenario): Promis
     report.blockers = ['Core-authorized recovery source and real Claude continuation are not covered by the synthetic driver'];
   } catch (error) { failure = error; report.status = 'failed'; report.error = error instanceof Error ? error.message : String(error); }
   finally {
-    source.close(); next.close();
+    source.close(); next?.close();
     f.session.close(); report.cleanup = 'confirmed';
     report.retainedRoot = f.box.root; save('report.json', report);
   }

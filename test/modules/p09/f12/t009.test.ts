@@ -210,7 +210,7 @@ it.each(['pi', 'codex', 'claude-cli'])('keeps a late %s owner result on the orig
   const settlement = createRuntimeSettlementService({
     lifecycle: { apply, submitVerification: () => { throw new Error('no verification for late owner'); } },
     publisher: { publishArtifact }, attempts: { getAttempt: () => current },
-    dag: { readTaskDagView: () => ({ facts: [{ taskId: 'a-task', executionVersion: 2 }] } as TaskDagView) },
+    dag: { readTaskDagView: () => ({ facts: [{ taskId: 'a-task', executionVersion: 2 }] } as unknown as TaskDagView) },
   });
   expect(await settlement.settle({ request: input, recording: null,
     result: { status: 'fulfilled', value: { schemaVersion: 1, terminal: 'completed', reason: null,
@@ -239,8 +239,7 @@ it('preserves fixed merge order and SHA binding and requires combined evidence',
   expect(plan.status).toBe('dependency_passed');
   expect(plan.predecessors.map(p => p.delivery!.commitSha)).toEqual([sha('a'), sha('b')]);
   expect(createIntegrationExecutionPlan({ ...input, predecessors: [...input.predecessors].reverse() })).toEqual(plan);
-  const changed = structuredClone(input);
-  changed.predecessors = changed.predecessors.map(p => p.featureId === 'a' ? { ...p, delivery: { ...p.delivery!, commitSha: sha('c') } } : p);
+  const changed = { ...structuredClone(input), predecessors: input.predecessors.map(p => p.featureId === 'a' ? { ...p, delivery: { ...p.delivery!, commitSha: sha('c') } } : p) };
   expect(createIntegrationExecutionPlan(changed).inputDigest).not.toBe(plan.inputDigest);
   const result = { commitSha: sha('c'), treeSha: sha('d'), inputDigest: plan.inputDigest,
     verificationEvidence: { evidenceId: 'combined-result', evidenceDigest: digest('e') } };

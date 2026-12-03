@@ -717,7 +717,7 @@ export const PLAN_LIST_CURSOR_VERSION = 1 as const;
  *  规划上下文分页）与 'feature-planning-contexts'（Feature 过滤的规划
  *  上下文分页；游标绑定数据根 + 项目 + Feature，跨项目/跨过滤重放拒绝）。 */
 export type PlanListScope =
-  | { readonly kind: 'work-recording'; readonly projectId: string; readonly parentKind: 'run' | 'attempt' | 'session'; readonly parentId: string; readonly recordType: 'messages' | 'manifests' }
+  | { readonly kind: 'work-recording'; readonly projectId: string; readonly parentKind: 'run' | 'attempt' | 'session'; readonly parentId: string; readonly recordType: 'messages' | 'manifests'; readonly direction?: 'desc' }
   | { readonly kind: 'phases'; readonly projectId: string }
   | { readonly kind: 'runs'; readonly projectId: string; readonly featureId?: string; readonly batchId?: string }
   | { readonly kind: 'phase-graph'; readonly projectId: string; readonly phaseId: string }
@@ -793,15 +793,17 @@ export function createPlanListCursorBinding(
     planInvalidInput(operation, 'scope', '必须是对象', scope);
   }
   if (scope.kind === 'work-recording') {
-    rejectUnknownKeys(scope, ['kind', 'projectId', 'parentKind', 'parentId', 'recordType'], { operation }, 'scope');
+    rejectUnknownKeys(scope, ['kind', 'projectId', 'parentKind', 'parentId', 'recordType', 'direction'], { operation }, 'scope');
     if (!['run', 'attempt', 'session'].includes(String(scope.parentKind))
-      || !['messages', 'manifests'].includes(String(scope.recordType))) {
+      || !['messages', 'manifests'].includes(String(scope.recordType))
+      || (scope.direction !== undefined && scope.direction !== 'desc')) {
       planInvalidInput(operation, 'scope', 'Invalid recording scope');
     }
     return { rootIdentity: input.rootIdentity, scope: { kind: 'work-recording',
       projectId: validateStableId(scope.projectId, { operation }, 'scope.projectId'),
       parentId: validateStableId(scope.parentId, { operation }, 'scope.parentId'),
-      parentKind: scope.parentKind as 'run' | 'attempt' | 'session', recordType: scope.recordType as 'messages' | 'manifests' } };
+      parentKind: scope.parentKind as 'run' | 'attempt' | 'session', recordType: scope.recordType as 'messages' | 'manifests',
+      ...(scope.direction === 'desc' ? { direction: 'desc' as const } : {}) } };
   }
   if (scope.kind === 'runs') {
     rejectUnknownKeys(scope, ['kind', 'projectId', 'featureId', 'batchId'], { operation }, 'scope');
@@ -1127,7 +1129,7 @@ function planScopeFingerprint(scope: PlanListScope): string {
       parent = JSON.stringify([scope.featureId ?? null, scope.batchId ?? null]);
       break;
     case 'work-recording':
-      parent = `${scope.parentKind}:${scope.parentId}:${scope.recordType}`;
+      parent = `${scope.parentKind}:${scope.parentId}:${scope.recordType}${scope.direction === 'desc' ? ':desc' : ''}`;
       break;
     case 'dispatch-queue-batch':
       parent = `batch:${scope.batchId}`;

@@ -31,7 +31,7 @@ const sha = (value: string | Uint8Array) => createHash('sha256').update(value).d
 const size = (path: string) => existsSync(path) ? statSync(path).size : 0;
 const providers = [{ providerId: 'test-provider', models: ['fake-model'] }];
 const catalog = createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers }]);
-const descriptor = { schemaVersion: 1 as const, runtimeId: 'fake', adapterVersion: 'claude-phase-f011', providers };
+const descriptor = { schemaVersion: 1 as const, runtimeId: 'fake', contractVersion: 1 as const, adapterVersion: 'claude-phase-f011', providers, permissionGrants: [], isolationModes: ['trusted_project'] };
 const unknownModes = ['result-tool-alive', 'identity-probe-failed', 'resource-verification-failed'];
 const faultReasons: Record<string, string> = {
   timeout: 'claude_timeout', 'duplicate-cancel': 'claude_cancelled', 'nonzero-exit': 'claude_process_unknown_exit',
@@ -62,7 +62,9 @@ export async function runClaudeFaultPhase(scenario: ClaudeFaultScenario): Promis
     cwd = binding.workspace.canonicalPath;
     root = join(cwd, '.claude-fault'); mkdirSync(root, { mode: 0o700 });
     evidenceRoot = join(binding.box.root, 'claude-f011-evidence'); mkdirSync(evidenceRoot, { mode: 0o700 });
-    manifestPath = join(root, 'manifest.json');
+    // Hook command serialization supports only exact unquoted argv. Keep the
+    // trusted manifest argument free of the workspace's deliberate Unicode/spaces.
+    manifestPath = join(binding.box.root, 'claude-manifest.json');
     writeFileSync(join(root, 'AGENTS.md'), 'approved phase project rules\n');
     const executable = realpathSync(globalThis.process.execPath), executableIdentity = sha(readFileSync(executable));
     const prefix = (request: RuntimeExecutionRequest) => `claude.${request.invocationId}`;
@@ -258,7 +260,7 @@ export async function runClaudeFaultPhase(scenario: ClaudeFaultScenario): Promis
             const completion = await started.context.completion;
             const session = f.query('SELECT result_ref FROM sessions') as { result_ref: string };
             const settlement = await f.readArtifact(session.result_ref);
-            const result = settlement.result;
+            const result = settlement.execution.result;
             observations.push({ completion, settlement, audit });
             assertFault({ ...await persistent(), expectedReason: faultReasons[id], reason: result.reason, usage: result.usage,
               watermark: result.lastEventSequence, terminal: result.terminal, stopConfirmed: completion?.stopConfirmed,

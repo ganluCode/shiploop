@@ -917,6 +917,7 @@ export interface HostClientApplication {
     readonly recordType: 'messages' | 'manifests';
     readonly limit?: number;
     readonly cursor?: string;
+    readonly direction?: 'asc' | 'desc';
   }): Promise<WorkRecordingPage>;
   /** P04-5 / F-007 execution.recording.body.get：成员身份核验后的有界记录正文（hash/size 复核）。 */
   readWorkRecordingBody(projectId: string, input: {
@@ -4591,7 +4592,10 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       const op = 'execution.recording.list';
       context.assertOpen(op);
       const project = requireProjectId(op, projectId);
-      const object = rejectUnknownInputKeys(op, input, ['runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor']);
+      const object = rejectUnknownInputKeys(op, input, ['runId', 'attemptId', 'sessionId', 'recordType', 'limit', 'cursor', 'direction']);
+      if (object.direction !== undefined && object.direction !== 'asc' && object.direction !== 'desc') {
+        throw invalidInput(op, 'invalid_direction', 'direction');
+      }
       const parentKeys = (['runId', 'attemptId', 'sessionId'] as const).filter(key => object[key] !== undefined);
       if (parentKeys.length !== 1) throw invalidInput(op, 'parent_required');
       const key = parentKeys[0]!;
@@ -4601,7 +4605,8 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       }
       const paging = buildPlanListQuery({ limit: input.limit, cursor: input.cursor }, op);
       const query = `projectId=${encodeURIComponent(project)}&${key}=${encodeURIComponent(parent)}`
-        + `&recordType=${object.recordType}${paging.length === 0 ? '' : `&${paging}`}`;
+        + `&recordType=${object.recordType}${paging.length === 0 ? '' : `&${paging}`}`
+        + (object.direction === undefined ? '' : `&direction=${object.direction}`);
       const result = validateAppQueryResponse(op, await getJson(op, `/v1/work-recordings?${query}`));
       if (result.recordType !== object.recordType
         || result.records.some(row => row.projectId !== project || row[key] !== parent)) {

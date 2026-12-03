@@ -39,7 +39,7 @@ export async function runP09NodeMatrix(options:MatrixOptions,deps:MatrixDependen
    if(fatal){rec.reason='prior_failure';continue;}
    if(original.mode==='live'){rec.reason='live_authorization_required';continue;}
    if(!options.nodeExecutables[major]){rec.reason='missing_node';continue;}
-   
+
    if(deps.now()-started>=options.totalTimeoutMs){rec.status='failed';rec.reason='total_budget_exhausted';fatal=true;continue;}
    const missing=await deps.available(cell);if(missing){rec.reason=missing;continue;}
    let probe;try{probe=await deps.probe(cell);}catch{rec.status='failed';rec.reason='probe_failed';fatal=true;continue;}
@@ -49,5 +49,5 @@ export async function runP09NodeMatrix(options:MatrixOptions,deps:MatrixDependen
    for(const step of MATRIX_STEPS){if(deps.now()-started>=options.totalTimeoutMs){rec.status='failed';rec.reason='total_budget_exhausted';fatal=true;break;}try{await deps.prepare(rec.cell,step);const remaining=options.totalTimeoutMs-(deps.now()-started);if(remaining<=0){rec.status='failed';rec.reason='total_budget_exhausted';fatal=true;break;}const result=await deps.execute(rec.cell,step,Math.min(options.stepTimeoutMs,remaining));rec.steps.push({step,result});if(result.exitCode!==0||result.timedOut||!result.stoppedVerified||result.signal){rec.status='failed';rec.reason=result.timedOut?'timeout':result.stoppedVerified?'step_failed':'stop_unconfirmed';fatal=true;break;}}catch{rec.steps.push({step,result:null});rec.status='failed';rec.reason='step_failed';fatal=true;break;}}
    if(rec.status==='not_run' && rec.reason===null)rec.status='passed';
  }
- const status=fatal?'failed':records.some(r=>r.status==='not_run')?'not_run':records.some(r=>r.status==='passed')?'passed':'not_run';const report={status,cells:records,identity:options.identity,runId:options.runId,startedAt:started,endedAt:deps.now()};deps.save(report);return report;
+ const status:MatrixReport['status']=fatal?'failed':records.some(r=>r.status==='not_run')?'not_run':records.some(r=>r.status==='passed')?'passed':'not_run';const report:MatrixReport={status,cells:records,identity:options.identity,runId:options.runId,startedAt:started,endedAt:deps.now()};deps.save(report);return report;
 }

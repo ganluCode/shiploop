@@ -136,11 +136,26 @@ it('cleans delivered work against its frozen approval after current verification
   }finally{f.box.close();}
 },60_000);
 
-it('automatically cleans a delivered and pushed Feature through the production coordinator, preserving its branch', async () => {
+it.each(['empty', 'package-dist', 'unknown-package-dist', 'package-untracked'])('production coordinator preserves the branch and handles %s contents safely', async mode => {
   const f=await fixture();
   try {
     const a=f.assemble();await f.succeed();
     mkdirSync(join(f.token.canonicalPath,'docs/revisions/empty/options'),{recursive:true});
+    if(mode!=='empty') {
+      const base=f.token.canonicalPath;
+      mkdirSync(join(base,'packages/core/dist'),{recursive:true});
+      writeFileSync(join(base,'packages/core/package.json'),'{}');
+      git(['add','packages/core/package.json'],base);
+      git(['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','tracked package manifest'],base);
+      writeFileSync(join(f.baseline.gitCommonDir,'info','exclude'),'packages/*/dist/\npackages/unknown/\n');
+      const output=mode==='unknown-package-dist'?'packages/unknown/dist/output.js':'packages/core/dist/output.js';
+      mkdirSync(join(base,output,'..'),{recursive:true});
+      writeFileSync(join(base,output),'generated');
+      if(mode==='package-untracked') {
+        writeFileSync(join(base,'packages/core/local-only.txt'),'preserve');
+      }
+    }
+
     const exp=await f.expected(a), db=f.box.session.database;
     db.prepare("UPDATE attempts SET status='succeeded' WHERE id=?").run(f.identity.attemptId);
     db.prepare("UPDATE tasks SET status='passed' WHERE id=?").run(f.ids.taskId);
@@ -158,6 +173,13 @@ it('automatically cleans a delivered and pushed Feature through the production c
     expect((await service.cleanFeature(f.ids.projectId,f.box.featureId,{...target,expectedWorkspaceRevision:target.expectedWorkspaceRevision+1})).reason).toBe('stale_workspace_revision');
     const outcome=await service.cleanFeature(f.ids.projectId,f.box.featureId,target);
     expect(errors).toEqual([]);
+    if(mode==='unknown-package-dist'||mode==='package-untracked') {
+      expect(outcome).toEqual({status:'retained',reason:mode==='package-untracked'?'untracked_changes':'ignored_or_directory_protected'});
+      expect(existsSync(f.token.canonicalPath)).toBe(true);
+      expect(readFileSync(join(f.token.canonicalPath,mode==='package-untracked'?'packages/core/local-only.txt':'packages/unknown/dist/output.js'),'utf8'))
+        .toBe(mode==='package-untracked'?'preserve':'generated');
+      return;
+    }
     expect(outcome).toEqual({status:'cleaned',reason:'cleanup_succeeded'});
     expect(existsSync(f.token.canonicalPath)).toBe(false);
     expect(git(['rev-parse',`refs/heads/${f.baseline.branch}`],f.box.box.repoDirA).trim()).toBe(exp.headCommit);

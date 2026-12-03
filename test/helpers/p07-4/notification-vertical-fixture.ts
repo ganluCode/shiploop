@@ -270,7 +270,7 @@ export async function openNotificationVerticalFixture(
               descriptor: fake.descriptor,
               adapter: {
                 ...fake.adapter,
-                async start(request) {
+                async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
                   requests.set(request.invocationId, request);
                   try {
                     const handle = await fake.adapter.start(request);

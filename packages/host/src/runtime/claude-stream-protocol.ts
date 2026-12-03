@@ -1,5 +1,7 @@
 import { RuntimeError } from 'shiploop-core';
-import type { RuntimeEvent, RuntimeExecutionResult } from 'shiploop-core';
+import type { RuntimeEvent, RuntimeExecutionResult, RuntimeUsageReport } from 'shiploop-core';
+
+import { normalizeClaudeUsage } from './claude-result-normalization.js';
 
 /** Claude Code stream-json is newline-delimited UTF-8. Limits are deliberately
  * independent from the Core evidence recorder so a producer cannot grow its
@@ -86,6 +88,8 @@ export class ClaudeStreamMapper {
   private terminal: RuntimeExecutionResult | null = null;
   private firstError: RuntimeError | null = null;
   private readonly seenTools = new Set<string>();
+  private readonly messageUsage = new Map<string, RuntimeUsageReport>();
+  private finalUsage: RuntimeUsageReport | null = null;
   constructor(options: ClaudeStreamMapperOptions) {
     this.request = options.request; this.prefix = token(options.eventIdentityPrefix, 'identity_prefix');
     this.maxEvents = options.maxEvents ?? CLAUDE_STREAM_MAX_EVENTS; this.maxOutputBytes = options.maxOutputBytes ?? CLAUDE_STREAM_MAX_OUTPUT_BYTES;
@@ -94,6 +98,25 @@ export class ClaudeStreamMapper {
   }
   get watermark(): number { return this.sequence; }
   get failure(): RuntimeError | null { return this.firstError; }
+  get usage(): RuntimeUsageReport | null {
+    return normalizeClaudeUsage({ sessionId: this.nativeSessionId ?? this.request.sessionId,
+      observations: [...this.messageUsage].map(([key, usage]) => ({ key, kind: 'message' as const, usage })),
+      final: this.finalUsage ? { key: 'native-final', usage: this.finalUsage } : null }).usage;
+  }
+  private readUsage(value: unknown, final: boolean): RuntimeUsageReport | null {
+    if (!object(value)) return null;
+    const count = (key: string): number | null => {
+      const valueAtKey = value[key];
+      if (valueAtKey === undefined || valueAtKey === null) return null;
+      if (!Number.isSafeInteger(valueAtKey) || Number(valueAtKey) < 0) throw protocol('claude_usage_invalid');
+      return Number(valueAtKey);
+    };
+    const inputTokens = count('input_tokens'), outputTokens = count('output_tokens');
+    const cacheReadTokens = count('cache_read_input_tokens'), cacheWriteTokens = count('cache_creation_input_tokens');
+    if ([inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens].every(value => value === null)) return null;
+    return { basis: 'reported', inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsdMicros: null,
+      accounting: final ? 'cumulative' : 'incremental', coverage: final ? 'reported' : 'partial' };
+  }
   accept(value: unknown): ClaudeMappedRecord {
     try { return this.acceptChecked(value); } catch (error) {
       const failure = error instanceof RuntimeError ? error : protocol('claude_protocol_failed');
@@ -128,6 +151,11 @@ export class ClaudeStreamMapper {
   private assistantRecord(value: Record<string, unknown>): ClaudeMappedRecord {
     const message = object(value.message) ? value.message : value;
     const id = token(message.id ?? value.message_id ?? `message-${this.sequence + 1}`, 'message_id');
+    const observedUsage = this.readUsage(message.usage, false);
+    if (observedUsage) {
+      if (!this.messageUsage.has(id) && this.messageUsage.size >= this.maxEvents) throw protocol('claude_event_limit');
+      this.messageUsage.set(id, observedUsage);
+    }
     const role = message.role === 'user' ? 'user' : 'assistant';
     const content = Array.isArray(message.content) ? message.content : [{ type: 'text', text: message.text }];
     const events: RuntimeEvent[] = [];
@@ -158,8 +186,9 @@ export class ClaudeStreamMapper {
     if (this.terminal !== null) throw protocol('claude_duplicate_terminal');
     if (value.subtype !== 'success' && value.subtype !== 'error' && value.subtype !== 'cancelled') throw protocol('claude_unknown_terminal');
     if (typeof value.result !== 'string') throw protocol('claude_terminal_requires_result');
+    this.finalUsage = this.readUsage(value.usage, true);
     const terminal = value.subtype === 'success' ? 'completed' : value.subtype === 'cancelled' ? 'cancelled' : 'failed';
-    this.terminal = { schemaVersion: 1, terminal, reason: terminal === 'completed' ? null : 'claude_native_result_error', exitCode: typeof value.exit_code === 'number' ? value.exit_code : null, signal: null, durationMs: typeof value.duration_ms === 'number' ? value.duration_ms : null, usage: null, lastEventSequence: this.sequence, providerSessionId: this.nativeSessionId };
+    this.terminal = { schemaVersion: 1, terminal, reason: terminal === 'completed' ? null : 'claude_native_result_error', exitCode: typeof value.exit_code === 'number' ? value.exit_code : null, signal: null, durationMs: typeof value.duration_ms === 'number' ? value.duration_ms : null, usage: this.usage, lastEventSequence: this.sequence, providerSessionId: this.nativeSessionId };
     return { events: [this.event('diagnostic', { kind: 'diagnostic', code: `claude.lifecycle.${terminal}`, message: 'native terminal observed' })], result: this.terminal };
   }
   private account(events: RuntimeEvent[]): RuntimeEvent[] { for (const event of events) { this.bytes += Buffer.byteLength(JSON.stringify(event), 'utf8'); if (this.bytes > this.maxOutputBytes) throw protocol('claude_output_overflow'); } return events; }

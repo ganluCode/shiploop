@@ -1,3 +1,4 @@
+import { validateWorkOutcome } from './work-outcome.js';
 /**
  * P03-6 / F-001 异步 Runtime 执行契约（ports 契约层：类型、常量、纯校验函数与
  * 适配器端口形态，无任何 I/O）。
@@ -775,6 +776,7 @@ export type RuntimeTerminalState = (typeof RUNTIME_TERMINAL_STATES)[number];
  * 不映射成 failed。结果不携带 Task passed——验收是 Core 职责。
  */
 export interface RuntimeExecutionResult {
+  readonly workOutcome?: import('./work-outcome.js').WorkOutcome;
   readonly schemaVersion: typeof RUNTIME_RESULT_SCHEMA_VERSION;
   readonly terminal: RuntimeTerminalState;
   readonly reason: string | null;
@@ -793,7 +795,7 @@ export function validateRuntimeExecutionResult(value: unknown): RuntimeExecution
   const field = 'result';
   const raw = adapterObject(value, [
     'schemaVersion', 'terminal', 'reason', 'exitCode', 'signal', 'durationMs', 'usage', 'lastEventSequence',
-    'providerSessionId', 'diagnosticRefs',
+    'providerSessionId', 'diagnosticRefs', 'workOutcome',
   ], field);
   if (raw.schemaVersion !== RUNTIME_RESULT_SCHEMA_VERSION) {
     throw protocolError('unsupported_schema_version', `${field}.schemaVersion`);
@@ -825,6 +827,7 @@ export function validateRuntimeExecutionResult(value: unknown): RuntimeExecution
       : adapterNonNegativeInteger(raw.lastEventSequence, `${field}.lastEventSequence`),
     ...(raw.providerSessionId === undefined ? {} : { providerSessionId }),
     ...(diagnosticRefs === undefined ? {} : { diagnosticRefs }),
+    ...(raw.workOutcome === undefined ? {} : { workOutcome: validateWorkOutcome(raw.workOutcome) }),
   };
 }
 

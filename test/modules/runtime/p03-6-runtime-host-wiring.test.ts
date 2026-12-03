@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../../helpers/rebind-runtime-entry.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -69,11 +70,11 @@ async function openHostCase(stopGate = false) {
   host = await startHost({ dataRoot: fixture.box.dataRoot, capabilityCatalog: catalog(), env: {},
     ...(stopGate ? { quiesceBudgetMs: 50 } : {}), workRuntimeFactory: context => {
       const assembly = factory(context);
-      return { ...assembly, entries: assembly.entries.map(entry => ({ ...entry, adapter: { async start(input) {
+      return { ...assembly, entries: assembly.entries.map(entry => (rebindTestRuntimeEntry({ ...entry, adapter: { async start(input: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
         starts++;
         const handle = await entry.adapter.start(input);
         return { ...handle, cancel() { cancels++; return handle.cancel(); } };
-      } } })) };
+      } } }))) };
     } });
   client = await connectToHost({ canonicalRoot: fixture.box.dataRoot });
   await host.core.workExecution.scan();

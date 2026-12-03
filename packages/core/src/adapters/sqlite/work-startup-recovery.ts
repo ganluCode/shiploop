@@ -155,8 +155,8 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
         const filter = targetKind === 'run' ? 'a.run_id=?' : targetKind === 'feature' ? 'a.feature_id=?' : 'r.batch_id=?';
         // Occupancy recovery preserves the pause and does not authorize execution.
         const codeFailureReasons = targetKind === 'run'
-          ? "'code_attempts_exhausted','task_verification_failed','infrastructure_error','user_pause'"
-          : "'code_attempts_exhausted','task_verification_failed','infrastructure_error'";
+          ? "'code_attempts_exhausted','rework_no_progress','work_blocked','work_reported_failed','task_verification_failed','infrastructure_error','user_pause'"
+          : "'code_attempts_exhausted','rework_no_progress','work_blocked','work_reported_failed','task_verification_failed','infrastructure_error'";
         const restartTarget = targetKind === 'run'
           ? "OR (r.status='interrupted' AND r.reason='restart_recovery' AND r.pause_requested_at IS NULL)" : '';
         const rows = db.prepare<string[], AttemptRow>(`SELECT a.* FROM attempts a

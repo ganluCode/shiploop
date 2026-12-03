@@ -1,3 +1,4 @@
+import { rebindTestRuntimeEntry } from '../../helpers/rebind-runtime-entry.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -153,8 +154,8 @@ describe.skipIf(process.platform !== 'darwin')('P03-9 / F-005 startup recovery',
         capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] }]), env: {},
         workRuntimeFactory(context) {
           const assembly = fake(context);
-          return { ...assembly, entries: assembly.entries.map(entry => ({ ...entry,
-            adapter: { ...entry.adapter, async start(input) { starts++; return entry.adapter.start(input); } } })) };
+          return { ...assembly, entries: assembly.entries.map(entry => (rebindTestRuntimeEntry({ ...entry,
+            adapter: { ...entry.adapter, async start(input: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) { starts++; return entry.adapter.start(input); } } }))) };
         } });
       expect(running.pids.every(pid => !alive(pid))).toBe(true);
       const size = statSync(join(f.workspace.canonicalPath, 'heartbeat')).size;

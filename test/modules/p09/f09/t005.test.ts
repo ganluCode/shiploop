@@ -41,7 +41,7 @@ function fixture() {
       authorize: async () => ({ state: 'ready', environmentRefs: [refId], authentication: { kind: 'local_login', sourceRef: refId, pluginId: null, environmentRefs: [] } }),
       resolve: async () => '/private/temp' }, resolve,
     native: { capabilities: { versionVerified: true, sandbox: true, commandInterception: true, trustedHook: true, allowedCommands: false },
-      allowedCommands: [], controller: { execute: async () => { throw Error('unused'); }, executeProcess: async () => { throw Error('unused'); } } },
+      allowedCommands: [], controller: { authorize: async () => { throw Error('unused'); }, execute: async () => { throw Error('unused'); }, executeProcess: async () => { throw Error('unused'); } } },
     verifyNative: verify,
   };
   return { request, token, observed, currentRequest, resolve, verify, options, prompt, verifyWorkspace, build: () => createCodexPreparation(options) };

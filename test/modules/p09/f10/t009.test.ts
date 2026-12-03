@@ -48,7 +48,8 @@ function launcher(start: HarnessProcessLauncher['start']): HarnessProcessLaunche
 function processHandle() {
   return {
     identity: { launchId: 'launch-1', pid: 42, processGroupId: 42, startTime: 'start-1' },
-    result: Promise.resolve({ exitCode: 0, signal: null, reason: null }),
+    close: () => {},
+    result: Promise.resolve({ exitCode: 0, signal: null, reason: null, outputBytes: 0, droppedOutputBytes: 0, stop: { confirmed: true } }),
     outputDone: Promise.resolve({ reason: null }), stopped: Promise.resolve({ confirmed: true }),
     cancel: vi.fn(async () => ({ accepted: true })), stop: vi.fn(async () => ({ confirmed: true })),
   };
@@ -130,7 +131,7 @@ describe('P09-10 F-009 Claude trusted assembly offline smoke', () => {
   it('does not treat a nonzero process exit and missing terminal as success', async () => {
     const start = vi.fn(async (input: Parameters<HarnessProcessLauncher['start']>[0]) => {
       await input.onOutput({ stream: 'stdout', bytes: Buffer.from(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'native-1' }) + '\n') });
-      return { ...processHandle(), result: Promise.resolve({ exitCode: 7, signal: null, reason: null }) };
+      return { ...processHandle(), result: Promise.resolve({ exitCode: 7, signal: null, reason: null, outputBytes: 0, droppedOutputBytes: 0, stop: { confirmed: true } }) };
     });
     const handle = await createClaudeHarnessConnection({ request: request(), context, deadline: Date.now() + 10_000,
       launch: launcher(start), eventIdentityPrefix: 'claude.failure' });

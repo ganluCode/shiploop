@@ -676,7 +676,7 @@ async function runCoreScenario(config: CoreScenarioConfig): Promise<CoreFaultObs
         entries: [{
           descriptor: bad.entries[0]!.descriptor,
           adapter: {
-            async start(request) {
+            async start(request: import('../../../packages/core/src/ports/runtime-execution.ts').RuntimeExecutionRequest) {
               starts.push(request.strategy.model);
               const delegate = request.strategy.model === CORE_PREFERRED.model || config.failureReason === undefined
                 ? bad

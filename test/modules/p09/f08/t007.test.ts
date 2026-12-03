@@ -24,7 +24,7 @@ function fixture(chunks: { stream: 'stdout' | 'stderr'; bytes: Uint8Array }[] = 
       permissions: { grants: [], isolation: 'trusted_project' }, grantId: '11111111-1111-4111-8111-111111111111', policyDigest: 'a'.repeat(64),
       authentication: { status: 'ready', digest: 'a'.repeat(64), sourceRef: '11111111-1111-4111-8111-111111111111', kind: 'local_login' }, resources: { digest: 'a'.repeat(64), entries: [] } } } as RuntimeExecutionRequest;
   const measured = chunks.reduce((n, c) => n + c.bytes.length, 0);
-  const handle: CommandProcessHandle = { identity: { launchId: 'launch', pid: 42, processGroupId: 42, startTime: 'os' },
+  const handle: { -readonly [K in keyof CommandProcessHandle]: CommandProcessHandle[K] } = { identity: { launchId: 'launch', pid: 42, processGroupId: 42, startTime: 'os' },
     output: { async *[Symbol.asyncIterator]() { for (const c of chunks) { clock += 5; yield c; } } },
     result: Promise.resolve({ exitCode: 0, signal: null, reason: null, outputBytes: measured, droppedOutputBytes: 0,
       stop: { confirmed: true }, ...result }), stopped: Promise.resolve({ confirmed: true }),
@@ -76,7 +76,8 @@ it('does not count artifact publication latency as process duration', async () =
 
 it('publishes redacted output through the real Work Recording publisher', async () => {
   const stored: string[] = [];
-  const artifacts: ArtifactPublisher = { async publishArtifact(input) {
+  const artifacts: ArtifactPublisher = { async publishArtifact(raw) {
+    const input = raw as import('../../../../packages/core/src/application/artifact-publish.ts').PublishArtifactInput;
     const chunks: Uint8Array[] = []; for await (const part of input.content) chunks.push(part);
     const data = Buffer.concat(chunks); stored.push(data.toString('utf8'));
     return { artifact: { id: 'artifact-1', projectId: input.projectId, kind: input.kind, mediaType: input.mediaType,
@@ -120,10 +121,10 @@ it('bounds emitted chunks and counts stream bytes once, including dropped proces
   expect(output(f.bodies).every(x=>Buffer.byteLength(x.text)<=4096)).toBe(true);
 });
 it('records denied permissions without launching or exposing command arguments',async()=>{
-  const f=fixture();f.options.policy.rules=[];const c=f.controller();
+  const f=fixture();Object.assign(f.options.policy, {rules: []});const c=f.controller();
   await expect(c.executeProcess(command,f.start)).rejects.toMatchObject({kind:'permission'});
   expect(f.starts()).toBe(0);expect(JSON.stringify(f.events)).not.toContain(SECRET);
-  const finished=f.events.find(e=>e.kind==='tool_finished');expect(JSON.parse(finished.output)).toMatchObject({permission:'denied',exitCode:null,stopConfirmed:null});
+  const finished=f.events.find(e=>e.kind==='tool_finished');expect(JSON.parse(finished!.output!)).toMatchObject({permission:'denied',exitCode:null,stopConfirmed:null});
 });
 it.each(['false','throw'] as const)('stops before side effects on required publication failure: %s',async mode=>{
   const f=fixture();f.audit.publish=()=>{if(mode==='throw')throw new Error(SECRET);return false;};const c=f.controller();

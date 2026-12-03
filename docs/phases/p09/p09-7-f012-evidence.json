@@ -123,12 +123,12 @@
     {
       "path": "test/modules/p09/f07/t006.test.ts",
       "role": "F-006 usage 只读快照与最终结果口径一致",
-      "sha256": "f0859e669755abaf386dc276e84fb337048c63bcbce8ea4473453d20bcea0ae7"
+      "sha256": "16a5e1ff22bc6c99ee3bb6d109463cfe851b139d24d30cdd7a665f148bc6e945"
     },
     {
       "path": "test/modules/p09/f07/t007.test.ts",
       "role": "F-007 纯内存 Fake Harness 与可注入 Adapter 契约检查",
-      "sha256": "172b3047d500832b1dcb359f52bb21958ec1a3d09f2c5db6a939d5256458971f"
+      "sha256": "c844707c04ce5d1c45755feb309ccdee735e57b549e3b384bd0f1d9bfd5841d0"
     },
     {
       "path": "test/modules/p09/f07/t008.test.ts",
@@ -143,7 +143,7 @@
     {
       "path": "test/modules/p09/f07/t010.test.ts",
       "role": "F-010 正常执行/观测场景的纯装配检查",
-      "sha256": "b9c32c75fd01885a70d8ee32aac99843b9ff65364e76b4d08a546c6eb2163126"
+      "sha256": "e3406eb8f86f4323b4bf39c80489548e0583b1870f317fd74a6113eabad9dd55"
     },
     {
       "path": "test/modules/p09/f07/t011.test.ts",
@@ -173,7 +173,7 @@
     {
       "path": "test/helpers/harness-faults/phase-fixture.ts",
       "role": "F-011 Phase 真实资源装配入口",
-      "sha256": "e017ea8a789289148fa23c2c3d2d71efd8723a3c26f96fffee1e3867dda51b8f"
+      "sha256": "a1f8d13f99e8ec4e01a5da368296ace1d51fcb50bd015ea476f54eb5c9eb3484"
     },
     {
       "path": "test/helpers/harness-faults/writer.mjs",
@@ -183,7 +183,7 @@
     {
       "path": "test/helpers/p03-6/stopping-fixture.ts",
       "role": "既有停止/恢复真实资源夹具",
-      "sha256": "c35acc8c7021715b3ad72ab1756e53e82002b845944067c1de363de821268eb9"
+      "sha256": "866e277119bf295fd58aca6f15bf4d8ebcbed24970d55547d184381a161bc6c0"
     },
     {
       "path": "test/helpers/p03-6/input-binding-fixture.ts",
@@ -193,7 +193,7 @@
     {
       "path": "test/helpers/process-matrix.ts",
       "role": "OS 进程清点与有界条件等待辅助器",
-      "sha256": "e317d3818f5f91f378eb5c3d3b0d01a6ad81078918f1881c0ed7b2e6267a1f23"
+      "sha256": "028a0facd79357c80a480f961d687799a4ab4b2074fe7b27e3c0c1de4c6ef08c"
     },
     {
       "path": "packages/core/src/ports/harness-runtime.ts",
@@ -213,7 +213,7 @@
     {
       "path": "packages/core/src/ports/runtime-registry.ts",
       "role": "可信静态注册与 v1/v2 版本归一化",
-      "sha256": "0e6611ae7912fb353a6c758e5eaa76d5670b60b010a1e371cbdd59a1b3754b1e"
+      "sha256": "c0c65a58c627e9219b9f70b8c7b61f15fb67c94e40cdaa4c12a58a63a65d2495"
     },
     {
       "path": "packages/core/src/application/harness-execution.ts",
@@ -228,12 +228,12 @@
     {
       "path": "packages/core/src/application/legacy-harness-bridge.ts",
       "role": "显式 v1 桥接与 legacy_start_on_first_send",
-      "sha256": "2a43bd42193f3e77ce8ebc12b471a12b7447b4422e57b71268d9b05360d7a9a3"
+      "sha256": "48f4385a09b55056b77d86f9f8d621e571ffb9517837f71d2516c7a32e895d7c"
     },
     {
       "path": "packages/core/src/application/harness-preparation.ts",
       "role": "通用准备/冻结/私有上下文入口",
-      "sha256": "58c1203812af298b8171ad7852d21e88c97d03ce117833b69cf514eed23c84d7"
+      "sha256": "d64fa563301f44e55cb470706c85365dc8c289f0a375896c4c2f32a3c16841c8"
     },
     {
       "path": "packages/core/src/adapters/fake-harness.ts",
@@ -248,17 +248,17 @@
     {
       "path": "packages/core/src/adapters/testing.ts",
       "role": "Fake/FakeHarness/契约检查的测试装配入口",
-      "sha256": "326c1dd71b2980864c30db2c9ced3a28ef0d3b860f90a9ea642cb4c41ea976ff"
+      "sha256": "709083afac1c744308a1a3312b12c0ffdbbcef8b0df3eb29c7f763a71f55ddda"
     },
     {
       "path": "packages/host/src/runtime/pi-work-runtime.ts",
       "role": "Pi Work 工厂与 createPiHarnessBridge 生产装配",
-      "sha256": "fdd86818a06dcc403ec0110962a28eb39db06fc918aefc159bbc29c6f981fe99"
+      "sha256": "726ab426fe2550615a91c4168e339aee275c56dbfd2bc202e46a456ae6368688"
     },
     {
       "path": "packages/host/src/runtime/pi-adapter.ts",
       "role": "PI_ADAPTER_VERSION=0.1.0 与 Pi v1 描述符",
-      "sha256": "cf13d230883b1eff47c3a38b9cf6f13f47197e2546b617351f1f108a3674a2e5"
+      "sha256": "e80f6f963605f3efb02b4272632ea9523042bbe95c9a50f22677951b2f402c0d"
     },
     {
       "path": "packages/host/src/runtime/pi-sdk-contract.ts",
@@ -268,12 +268,12 @@
     {
       "path": "packages/core/src/index.ts",
       "role": "Core 公共导出（含 harness-runtime 与通用桥接）",
-      "sha256": "f45907fd038065277d44c423be15c8141b5aaf10b1556d18ccb64f191850e048"
+      "sha256": "87b1c4c42e4367129b7a3b5ab4b92113b65a2c41c4fbbad3a7d90181315a5325"
     },
     {
       "path": "packages/host/src/runtime/index.ts",
       "role": "Host Runtime 公共导出（Pi 工厂/桥接）",
-      "sha256": "4ece17027039a7735f6c5e89fc6dbe704fe019de6bdae7116bcd373580c5ad7b"
+      "sha256": "6be99c3ad8226bd4cb1a70a1b89e3eace894b72d581b547016ee8af9ee3da78f"
     },
     {
       "path": "docs/acceptance/p09-7-f010-normal-observation-scenarios.md",
@@ -288,7 +288,7 @@
     {
       "path": "docs/acceptance/phase-test-scope.md",
       "role": "既有分层验收与全仓回归说明",
-      "sha256": "4eb672cc3a904a0f575a8d74c9c408f40af21d39ec4810db20806eb49ba83928"
+      "sha256": "c550a0e335490e0b22580defac8b3f1fef6845502a2f67da0d382e94f97aee47"
     },
     {
       "path": "package.json",
@@ -308,7 +308,7 @@
     {
       "path": ".github/workflows/node-compatibility.yml",
       "role": "Node 22/24/26 与 macos-15 配置；仅配置，未执行",
-      "sha256": "41bfa0c5eec48de9a72e986a20cccf1aa0b774a998f6a58f62f563c95b51f802"
+      "sha256": "eea3eb99a5696a24c885ab8ab52c70106b1f23d8d6ceaec117ce83a8275a9840"
     },
     {
       "path": "distribution-compatibility.json",
@@ -425,5 +425,114 @@
     "status": "passed",
     "exitCode": 0,
     "note": "仅新增 F-012 文件及其导入依赖；临时配置检查后删除；不是 Feature 门禁"
-  }
+  },
+  "sourceInventoryHistory": [
+    {
+      "reason": "P09 integration type and fixture compatibility changes",
+      "executionStatus": "not_run",
+      "changes": [
+        {
+          "path": "test/modules/p09/f07/t006.test.ts",
+          "previousSha256": "f0859e669755abaf386dc276e84fb337048c63bcbce8ea4473453d20bcea0ae7",
+          "sha256": "16a5e1ff22bc6c99ee3bb6d109463cfe851b139d24d30cdd7a665f148bc6e945"
+        },
+        {
+          "path": "test/modules/p09/f07/t007.test.ts",
+          "previousSha256": "172b3047d500832b1dcb359f52bb21958ec1a3d09f2c5db6a939d5256458971f",
+          "sha256": "c844707c04ce5d1c45755feb309ccdee735e57b549e3b384bd0f1d9bfd5841d0"
+        },
+        {
+          "path": "test/modules/p09/f07/t010.test.ts",
+          "previousSha256": "b9c32c75fd01885a70d8ee32aac99843b9ff65364e76b4d08a546c6eb2163126",
+          "sha256": "e3406eb8f86f4323b4bf39c80489548e0583b1870f317fd74a6113eabad9dd55"
+        },
+        {
+          "path": "test/helpers/harness-faults/phase-fixture.ts",
+          "previousSha256": "e017ea8a789289148fa23c2c3d2d71efd8723a3c26f96fffee1e3867dda51b8f",
+          "sha256": "cb9467d7e934c43e4ad027cefef3939fae9304b27ec8a2adf3753f346c0ee5b3"
+        },
+        {
+          "path": "test/helpers/p03-6/stopping-fixture.ts",
+          "previousSha256": "c35acc8c7021715b3ad72ab1756e53e82002b845944067c1de363de821268eb9",
+          "sha256": "866e277119bf295fd58aca6f15bf4d8ebcbed24970d55547d184381a161bc6c0"
+        },
+        {
+          "path": "test/helpers/process-matrix.ts",
+          "previousSha256": "e317d3818f5f91f378eb5c3d3b0d01a6ad81078918f1881c0ed7b2e6267a1f23",
+          "sha256": "028a0facd79357c80a480f961d687799a4ab4b2074fe7b27e3c0c1de4c6ef08c"
+        },
+        {
+          "path": "packages/core/src/ports/runtime-registry.ts",
+          "previousSha256": "0e6611ae7912fb353a6c758e5eaa76d5670b60b010a1e371cbdd59a1b3754b1e",
+          "sha256": "c0c65a58c627e9219b9f70b8c7b61f15fb67c94e40cdaa4c12a58a63a65d2495"
+        },
+        {
+          "path": "packages/core/src/application/legacy-harness-bridge.ts",
+          "previousSha256": "2a43bd42193f3e77ce8ebc12b471a12b7447b4422e57b71268d9b05360d7a9a3",
+          "sha256": "48f4385a09b55056b77d86f9f8d621e571ffb9517837f71d2516c7a32e895d7c"
+        },
+        {
+          "path": "packages/core/src/application/harness-preparation.ts",
+          "previousSha256": "58c1203812af298b8171ad7852d21e88c97d03ce117833b69cf514eed23c84d7",
+          "sha256": "d64fa563301f44e55cb470706c85365dc8c289f0a375896c4c2f32a3c16841c8"
+        },
+        {
+          "path": "packages/core/src/adapters/testing.ts",
+          "previousSha256": "326c1dd71b2980864c30db2c9ced3a28ef0d3b860f90a9ea642cb4c41ea976ff",
+          "sha256": "6f447e3d5b76798e58cfc60d0f959bd8c25fbd6ddb724e8653b785a11c6c65cb"
+        },
+        {
+          "path": "packages/host/src/runtime/pi-work-runtime.ts",
+          "previousSha256": "fdd86818a06dcc403ec0110962a28eb39db06fc918aefc159bbc29c6f981fe99",
+          "sha256": "d65419b3cc64cec6592eb1e45e644e00cd5504ec71676ad8a8b2aa43d9a2bab4"
+        },
+        {
+          "path": "packages/host/src/runtime/pi-adapter.ts",
+          "previousSha256": "cf13d230883b1eff47c3a38b9cf6f13f47197e2546b617351f1f108a3674a2e5",
+          "sha256": "e80f6f963605f3efb02b4272632ea9523042bbe95c9a50f22677951b2f402c0d"
+        },
+        {
+          "path": "packages/core/src/index.ts",
+          "previousSha256": "f45907fd038065277d44c423be15c8141b5aaf10b1556d18ccb64f191850e048",
+          "sha256": "87b1c4c42e4367129b7a3b5ab4b92113b65a2c41c4fbbad3a7d90181315a5325"
+        },
+        {
+          "path": "packages/host/src/runtime/index.ts",
+          "previousSha256": "4ece17027039a7735f6c5e89fc6dbe704fe019de6bdae7116bcd373580c5ad7b",
+          "sha256": "6be99c3ad8226bd4cb1a70a1b89e3eace894b72d581b547016ee8af9ee3da78f"
+        },
+        {
+          "path": "docs/acceptance/phase-test-scope.md",
+          "previousSha256": "4eb672cc3a904a0f575a8d74c9c408f40af21d39ec4810db20806eb49ba83928",
+          "sha256": "c550a0e335490e0b22580defac8b3f1fef6845502a2f67da0d382e94f97aee47"
+        },
+        {
+          "path": ".github/workflows/node-compatibility.yml",
+          "previousSha256": "41bfa0c5eec48de9a72e986a20cccf1aa0b774a998f6a58f62f563c95b51f802",
+          "sha256": "eea3eb99a5696a24c885ab8ab52c70106b1f23d8d6ceaec117ce83a8275a9840"
+        }
+      ]
+    },
+    {
+      "reason": "P09 integration type and fixture compatibility changes",
+      "executionStatus": "not_run",
+      "changes": [
+        {
+          "path": "test/helpers/harness-faults/phase-fixture.ts",
+          "previousSha256": "cb9467d7e934c43e4ad027cefef3939fae9304b27ec8a2adf3753f346c0ee5b3",
+          "sha256": "a1f8d13f99e8ec4e01a5da368296ace1d51fcb50bd015ea476f54eb5c9eb3484"
+        },
+        {
+          "path": "packages/core/src/adapters/testing.ts",
+          "previousSha256": "6f447e3d5b76798e58cfc60d0f959bd8c25fbd6ddb724e8653b785a11c6c65cb",
+          "sha256": "709083afac1c744308a1a3312b12c0ffdbbcef8b0df3eb29c7f763a71f55ddda"
+        },
+        {
+          "path": "packages/host/src/runtime/pi-work-runtime.ts",
+          "previousSha256": "d65419b3cc64cec6592eb1e45e644e00cd5504ec71676ad8a8b2aa43d9a2bab4",
+          "sha256": "726ab426fe2550615a91c4168e339aee275c56dbfd2bc202e46a456ae6368688"
+        }
+      ]
+    }
+  ]
 }

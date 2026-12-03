@@ -54,6 +54,7 @@ export function createSqliteWorkRecordingReads(session: SqliteStorageSession): W
   return {
     listWorkRecordingRows(projectId, target, recordType, request) {
       if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 200
+        || (request.direction !== undefined && request.direction !== 'asc' && request.direction !== 'desc')
         || (request.after !== null && (!Number.isSafeInteger(request.after.sort) || request.after.sort < 0))) {
         throw new TypeError('Invalid bounded recording page');
       }
@@ -62,9 +63,13 @@ export function createSqliteWorkRecordingReads(session: SqliteStorageSession): W
         const manifests = recordType === 'manifests';
         const selection = select(projectId, target, manifests ? 'recording_manifests' : 'session_messages');
         const sort = manifests ? 'version' : 'sequence';
+        const descending = request.direction === 'desc';
+        const comparison = descending ? '<' : '>';
+        const order = descending ? 'DESC' : 'ASC';
+        const boundary = request.after === null ? '' : `AND (r.${sort} ${comparison} ? OR (r.${sort} = ? AND r.id ${comparison} ?))`;
         const rows = db.prepare<unknown[], Row>(`${selection.sql}
-          AND (r.${sort} > ? OR (r.${sort} = ? AND r.id > ?)) ORDER BY r.${sort}, r.id LIMIT ?`)
-          .all(...selection.params, request.after?.sort ?? -1, request.after?.sort ?? -1, request.after?.id ?? '', request.limit + 1);
+          ${boundary} ORDER BY r.${sort} ${order}, r.id ${order} LIMIT ?`)
+          .all(...selection.params, ...(request.after === null ? [] : [request.after.sort, request.after.sort, request.after.id]), request.limit + 1);
         const records: WorkRecordingQueryRow[] = rows.slice(0, request.limit).map(row => {
           const record = decode(row, manifests);
           const latest = manifests ? null : db.prepare<[string, string], Row>(`SELECT * FROM recording_manifests

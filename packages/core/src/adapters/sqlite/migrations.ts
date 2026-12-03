@@ -4590,7 +4590,7 @@ BEGIN
 END;
 `;
 
-const NOTIFICATION_DESTINATION_PROGRESS_SQL = `
+export const NOTIFICATION_DESTINATION_PROGRESS_SQL = `
 ALTER TABLE notification_deliveries ADD COLUMN destination_progress TEXT
   CHECK (destination_progress IS NULL OR
     (json_valid(destination_progress) AND json_type(destination_progress)='object' AND length(destination_progress)<=8192));

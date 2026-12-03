@@ -36,11 +36,12 @@ function fixture(options:{archive?:boolean}={}) {
   const workspace={id:'w',projectId:'p',featureId:'f',revision:1,status:'ready',repositoryBindingId:'b',repositoryBindingRevision:1,
     repoIdentity:'repo',canonicalPath:'/tmp/worktree',gitCommonDir:'/tmp/source/.git',branch:'feat/p01/f01',baseCommit:'a'.repeat(40),headCommit:'a'.repeat(40)};
   let dirty=false, generated=false, remoteConfirmed=true, dependencies=false, ignoredPath:string|undefined;
+  let trackedPaths:string[]=[];
   let remoteHook:undefined|(()=>void);
   const service=createSqliteFeatureWorkspaceCleanup({session:{database:db,busyRetryAttempts:1,isOpen:()=>true,transactWrite:(_op:string,fn:()=>unknown)=>db.transaction(fn)()} as any,
     policy:async()=>({enabled}), workspace:()=>workspace as any,
     inspector:async()=>({inspect:async()=>{inspected++;return {complete:true,repository:{headCommit:'a'.repeat(40)},codeDigest:'b'.repeat(64),ignoredDigest:'c'.repeat(64),
-      contents:{tracked:[],untracked:dirty?[{path:'local.txt'}]:[],ignored:ignoredPath?[{path:ignoredPath}]:[],directories:[]},
+      contents:{tracked:trackedPaths.map(path=>({path})),untracked:dirty?[{path:'local.txt'}]:[],ignored:ignoredPath?[{path:ignoredPath}]:[],directories:[]},
       ...(dependencies?{excludedDependencyPaths:['node_modules']}:{}),
       ...(generated?{excludedGeneratedPaths:['release']}:{}),statusPorcelainBase64:''} as any;}}),
     confirmPush:async()=>{remoteHook?.();return remoteConfirmed;},
@@ -50,7 +51,7 @@ function fixture(options:{archive?:boolean}={}) {
     nowUtcMs:()=>2000});
   return {db,service,setEnabled:(v:boolean)=>enabled=v,setDirty:()=>dirty=true,setGenerated:()=>generated=true,
     setRemote:(v:boolean)=>remoteConfirmed=v,setDependencies:()=>dependencies=true,setIgnored:(p:string)=>ignoredPath=p,
-    setRemoteHook:(fn:()=>void)=>remoteHook=fn,counts:()=>({inspected,cleaned})};
+    setTracked:(paths:string[])=>trackedPaths=paths,setRemoteHook:(fn:()=>void)=>remoteHook=fn,counts:()=>({inspected,cleaned})};
 }
 
 it('checks business tasks without treating an internal planner row as unfinished coding',async()=>{
@@ -196,4 +197,15 @@ it('drains explicit cleanup requests before closing and rejects new requests whi
   await expect(runtime.cleanOne('p','f',{workspaceId:'w',expectedWorkspaceRevision:1})).rejects.toThrow();
   expect(()=>runtime.close()).toThrow();release();await pending;
   expect((await runtime.awaitQuiesce(1000)).confirmed).toBe(true);runtime.close();
+});
+
+it('cleans ignored package build output with a tracked manifest and protects the same path without one',async()=>{
+  const f=fixture();try{
+    f.setDependencies();f.setIgnored('packages/core/dist/index.js');
+    expect((await f.service.cleanFeature('p','f')).reason).toBe('ignored_or_directory_protected');
+    expect(f.counts().cleaned).toBe(0);
+    f.setTracked(['packages/core/package.json']);
+    expect((await f.service.cleanFeature('p','f')).status).toBe('cleaned');
+    expect(f.counts().cleaned).toBe(1);
+  }finally{f.db.close();}
 });

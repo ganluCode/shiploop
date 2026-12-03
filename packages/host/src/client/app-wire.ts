@@ -1,3 +1,5 @@
+import { validateExecutionConfigurationSnapshot, validateAttemptUsageSummary } from 'shiploop-core/protocol';
+import type { ExecutionConfigurationSnapshot } from 'shiploop-core/protocol';
 /**
  * F-013 HostClient 应用面线上响应校验器（client/ 纯函数模块；P02-2 契约 §11.2：
  * 对响应也做运行时校验，畸形回执/事件与未知版本一律协议错误）。
@@ -2375,6 +2377,7 @@ function validateExecutionInputRefWire(
 
 /** execution.input.prepare completed 结果（可绑定制品组身份；正文永不内联）。 */
 export interface ExecutionInputPrepareResult {
+  readonly configuration?: ExecutionConfigurationSnapshot;
   readonly strategyBinding?: 'task_start';
   readonly selectedStrategy?: { readonly runtime: string; readonly provider: string; readonly model: string; readonly credentialRef?: string; readonly endpointRef?: string };
   readonly schemaVersion: number;
@@ -2420,8 +2423,13 @@ export function validateExecutionInputPrepareResultWire(
     'taskRevision',
     'promptBytes',
     'tokenEstimate',
-    'strategyBinding', 'selectedStrategy',
+    'strategyBinding', 'selectedStrategy', 'configuration',
   ]);
+  let configuration: ExecutionConfigurationSnapshot | undefined;
+  if (object.configuration !== undefined) {
+    try { configuration = validateExecutionConfigurationSnapshot(object.configuration); }
+    catch { malformed(operation, 'input_configuration_invalid'); }
+  }
   let selectedStrategy: ExecutionInputPrepareResult['selectedStrategy'];
   if (object.strategyBinding !== undefined || object.selectedStrategy !== undefined) {
     if (object.strategyBinding !== 'task_start') malformed(operation, 'input_strategy_binding_invalid');
@@ -2486,6 +2494,7 @@ export function validateExecutionInputPrepareResultWire(
     schemaVersion: requirePositiveInteger(operation, object.schemaVersion),
     bindable: true,
     preparedAt: object.preparedAt,
+    ...(configuration === undefined ? {} : { configuration }),
     ...(selectedStrategy === undefined ? {} : { strategyBinding: 'task_start' as const, selectedStrategy }),
     group: {
       snapshot: validateExecutionInputGroupBodyRefWire(operation, group.snapshot, 'snapshot'),
@@ -4015,23 +4024,15 @@ function requireUsageMeasureOrNull(operation: HostOperation, value: unknown): nu
 
 function validateAttemptUsageSummaryWire(operation: HostOperation, value: unknown): void {
   const summary = requirePlain(operation, value);
-  exactKeys(operation, summary, [
-    'schemaVersion',
-    'inputTokens',
-    'outputTokens',
-    'costMicros',
-    'currency',
-  ]);
   if (summary.schemaVersion !== 1) {
     if (typeof summary.schemaVersion === 'number') {
       unsupportedVersion(operation, 'usageSummary.schemaVersion');
     }
     malformed(operation, 'execution_attempt_usage_invalid');
   }
-  requireUsageMeasureOrNull(operation, summary.inputTokens);
-  requireUsageMeasureOrNull(operation, summary.outputTokens);
-  requireUsageMeasureOrNull(operation, summary.costMicros);
-  if (summary.currency !== null && typeof summary.currency !== 'string') {
+  try {
+    validateAttemptUsageSummary(summary);
+  } catch {
     malformed(operation, 'execution_attempt_usage_invalid');
   }
 }

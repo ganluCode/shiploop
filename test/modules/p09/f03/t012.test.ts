@@ -46,7 +46,7 @@ it('[case:evidence-gate] refuses absent, timed out, dirty, incomplete and unboun
   expect(assessResilience({ outcome: 'not_run' })).toBe('not_run');
   expect(assessResilience({ outcome: 'timeout' })).toBe('fail');
   expect(assessResilience({ outcome: 'passed' })).toBe('inconclusive');
-  expect(assessResilience({ outcome: 'passed', sourceDirty: true, commit: 'a'.repeat(40), scenario: 'concurrency-feature-runs' })).toBe('inconclusive');
+  expect(assessResilience({ outcome: 'passed', sourceDirty: true as unknown as false, commit: 'a'.repeat(40), scenario: 'concurrency-feature-runs' })).toBe('inconclusive');
 });
 
 it('[case:index-separation] registers this file locally while leaving real Phase scenes outside the Task check', () => {

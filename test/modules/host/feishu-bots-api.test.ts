@@ -24,7 +24,8 @@ it('edits private bots over authenticated HTTP/HostClient and CLI without leakin
     await expect(client.setFeishuBot({ id: 'ops', name: 'stale', expectedRevision: 0 })).rejects.toMatchObject({ code: 'conflict' });
     const token = readFileSync(join(fixture.dataRoot, 'host/auth.token'), 'utf8').trim();
     const base = `http://127.0.0.1:${host.port}/v1/host/feishu/bots`;
-    for (const headers of [{}, { Authorization: `Bearer ${token}`, Origin: 'https://example.com' }]) {
+    const rejectedHeaders: Record<string, string>[] = [{}, { Authorization: `Bearer ${token}`, Origin: 'https://example.com' }];
+    for (const headers of rejectedHeaders) {
       expect((await fetch(base, { headers })).status).toBe(401);
     }
     const response = await fetch(base + '/set', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
