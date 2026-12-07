@@ -48,7 +48,7 @@ function candidateWithHistory(f: PlanningSubmitFixture): string {
   });
 }
 
-async function decide(f: PlanningSubmitFixture, candidateDigest: string, decision: 'approve' | 'reject'): Promise<CommandReceipt> {
+async function decide(f: PlanningSubmitFixture, candidateDigest: string, decision: 'approve' | 'reject', commandId = randomUUID()): Promise<CommandReceipt> {
   const atomicStore = createSqliteAtomicCommandStore(f.session, { nowUtcMs: () => SUBMIT_NOW });
   const verifier = createArtifactVerifier({ artifacts: f.artifacts, files: f.files, limits: { maxReadBytes: 16_000_000 } });
   const commands = createCommandService({
@@ -58,7 +58,7 @@ async function decide(f: PlanningSubmitFixture, candidateDigest: string, decisio
   });
   return commands.submit(f.binding.principal, {
     schemaVersion: 5,
-    commandId: randomUUID(),
+    commandId,
     issuedAt: new Date(SUBMIT_NOW).toISOString(),
     operation: 'planning.candidate.decide',
     scope: { kind: 'project', projectId: f.projectId },
@@ -73,8 +73,19 @@ async function decide(f: PlanningSubmitFixture, candidateDigest: string, decisio
 }
 
 describe('P05-1 / F-008 候选批准与拒绝', () => {
-  it('requires explicit registration for approved new tests before execution', async () => {
+  it('registers new tests and reused checks atomically with approval before execution', async () => {
     const f = fixture = await openPlanningSubmitFixture();
+    const atomic = createSqliteAtomicCommandStore(f.session);
+    atomic.transact('test.confirmRunner', tx => {
+      const settings = tx.getProjectSettingsOrNull(f.projectId)!;
+      const verification = settings.payload.policies!.verification!;
+      tx.updateProjectSettings(f.projectId, { expectedRevision: settings.revision, payload: { ...settings.payload,
+        policies: { ...settings.payload.policies, verification: { ...verification,
+          checkDefinitions: verification.checkDefinitions!.map(check => ({ ...check,
+            argv: ['/trusted/node', '/trusted/scoped-check.js', check.checkKey, 'test/existing.test.ts'] })),
+        } },
+      } });
+    });
     const candidate = JSON.stringify({ ...JSON.parse(candidateWithHistory(f)), taskVerification: [
       { taskId: 't-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
       { taskId: 'p-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
@@ -82,33 +93,34 @@ describe('P05-1 / F-008 候选批准与拒绝', () => {
     ] });
     const published = completed(await f.bridge.invoke(f.request({ candidate })) as CommandReceipt);
     terminalizePlanningRun(f);
-    const approval = completed(await decide(f, published.result.candidateDigest as string, 'approve'));
+    const commandId = randomUUID();
+    const approval = completed(await decide(f, published.result.candidateDigest as string, 'approve', commandId));
     const mapping = approval.result.taskIdMapping as Record<string, string>;
     const verifier = createArtifactVerifier({ artifacts: f.artifacts, files: f.files, limits: { maxReadBytes: 16_000_000 } });
     const preflight = createExecutionPreflight({ session: f.session, profileStore: createSqliteProjectProfileStore(f.session),
       inspect: async () => [], readInput: async (projectId, id) => (await verifier.readVerifiedContent(projectId, id)).content });
     const checks = async () => (await preflight(f.projectId, [f.featureId])).filter(issue => issue.stage === 'verification');
-    expect(await checks()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ taskId: mapping['p-1'], reason: 'task_check_binding_required' }),
-      expect.objectContaining({ taskId: mapping['p-2'], reason: 'task_test_registration_required' }),
-    ]));
-    const atomic = createSqliteAtomicCommandStore(f.session);
-    atomic.transact('test.registerVerification', tx => {
-      const settings = tx.getProjectSettingsOrNull(f.projectId)!;
-      const verification = settings.payload.policies!.verification!;
-      const prior = verification.checkDefinitions![0]!;
-      tx.updateProjectSettings(f.projectId, { expectedRevision: settings.revision, payload: { ...settings.payload,
-        policies: { ...settings.payload.policies, verification: { ...verification,
-          checkDefinitions: [...verification.checkDefinitions!, { ...prior, checkKey: 'future-unit', argv: ['node', 'runner.js', 'test/future.test.ts'] }],
-          fullFallback: { checkRefs: ['unit-core', 'future-unit'] },
-          taskChecksByFeature: { [f.featureId]: {
-            [mapping['t-1']!]: ['unit-core'], [mapping['p-1']!]: ['unit-core'], [mapping['p-2']!]: ['future-unit'],
-          } },
-        } },
-      } });
-    });
     expect(await checks()).toEqual([]);
-    expect(await preflight(f.projectId, [f.featureId])).toContainEqual(expect.objectContaining({ stage: 'approval', reason: 'check_policy_changed' }));
+    expect(await preflight(f.projectId, [f.featureId])).not.toContainEqual(expect.objectContaining({ stage: 'approval', reason: 'check_policy_changed' }));
+    const policy = atomic.transact('test.readPolicy', tx => tx.getProjectSettingsOrNull(f.projectId)!.payload.policies!.verification!);
+    expect(policy.taskChecksByFeature![f.featureId]![mapping['p-2']!]).toHaveLength(1);
+    expect(await decide(f, published.result.candidateDigest as string, 'approve', commandId)).toEqual({ ...approval, replayed: true });
+    expect(atomic.transact('test.readPolicyAgain', tx => tx.getProjectSettingsOrNull(f.projectId)!.payload.policies!.verification!)).toEqual(policy);
+  });
+  it('rejects unregistrable tests before changing the Feature or project configuration', async () => {
+    const f = fixture = await openPlanningSubmitFixture();
+    const candidate = JSON.stringify({ ...JSON.parse(candidateWithHistory(f)), taskVerification: [
+      { taskId: 't-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
+      { taskId: 'p-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
+      { taskId: 'p-2', intent: { kind: 'new_test', targets: ['test/future.test.ts'], criteria: ['works'] } },
+    ] });
+    const published = completed(await f.bridge.invoke(f.request({ candidate })) as CommandReceipt);
+    terminalizePlanningRun(f);
+    const before = f.session.database.prepare('SELECT revision,payload FROM project_settings WHERE project_id=?').get(f.projectId);
+    expect(await decide(f, published.result.candidateDigest as string, 'approve')).toMatchObject({ status: 'rejected',
+      error: { details: { reason: 'planning_test_runner_not_configured' } } });
+    expect(f.session.database.prepare('SELECT revision,payload FROM project_settings WHERE project_id=?').get(f.projectId)).toEqual(before);
+    expect(f.session.database.prepare('SELECT revision FROM features WHERE id=?').get(f.featureId)).toEqual({ revision: 1 });
   });
   it('scopes colliding candidate Task IDs without changing the reviewed candidate or foreign Tasks', async () => {
     const f = fixture = await openPlanningSubmitFixture();

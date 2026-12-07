@@ -28,6 +28,7 @@ import { selectTaskStrategy } from './task-strategy-selection.js';
 import { createResultRef } from '../ports/command-receipts.js';
 import { randomBytes } from 'node:crypto';
 import { bindPlanningTaskIdentities } from './planning-task-identities.js';
+import { PlanningTestRegistrationError, registerPlanningTests } from './planning-test-registration.js';
 
 export const PLANNING_CANDIDATE_DECIDE_OPERATION = 'planning.candidate.decide' as const;
 
@@ -290,7 +291,18 @@ export function submitPlanningCandidateDecision(
   }
 
   const globalSettings = transaction.getGlobalSettingsOrNull();
-  const projectSettings = transaction.getProjectSettingsOrNull(projectId);
+  let projectSettings = transaction.getProjectSettingsOrNull(projectId);
+  let registeredPolicy;
+  try {
+    const policy = projectSettings?.payload.policies?.verification;
+    registeredPolicy = registerPlanningTests(policy ?? {}, snapshot.feature.id, candidate.taskVerification, applied.mapping);
+    if (JSON.stringify(registeredPolicy) !== JSON.stringify(policy ?? {})) {
+      if (!projectSettings) return rejected(identity, transaction, { reason: 'planning_test_runner_not_configured' });
+    } else registeredPolicy = undefined;
+  } catch (error) {
+    if (error instanceof PlanningTestRegistrationError) return rejected(identity, transaction, { reason: error.reason, field: `taskVerification.${error.taskId}` });
+    throw error;
+  }
   const selections = new Map<string, ReturnType<typeof selectTaskStrategy>>();
   const existingIds = new Set(snapshot.tasks.map(task => task.id));
   for (const task of plan.tasks) {
@@ -345,6 +357,11 @@ export function submitPlanningCandidateDecision(
     dependencies: plan.tasks.flatMap(task => task.dependsOn.map(dependsOnId => ({ taskId: task.id, dependsOnId }))),
   });
 
+  // Ownership validation requires the mapped Tasks to exist; this remains in the same transaction.
+  if (registeredPolicy && projectSettings) {
+    projectSettings = transaction.updateProjectSettings(projectId, { expectedRevision: projectSettings.revision,
+      payload: { ...projectSettings.payload, policies: { ...projectSettings.payload.policies, verification: registeredPolicy } } });
+  }
   const checkPolicyDigest = resolveCurrentCheckPolicyDigest(
     globalSettings === null ? null : { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
     projectSettings === null ? null : { scopeRevision: projectSettings.revision, payload: projectSettings.payload },

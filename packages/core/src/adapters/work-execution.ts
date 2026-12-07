@@ -380,9 +380,10 @@ export function assembleWorkExecution(options: {
       if (request.identity.purpose !== 'work' || !('taskId' in request.identity)) return undefined;
       const attempt = attempts.getAttempt(request.projectId, request.identity.attemptId);
       if (attempt.taskId !== request.identity.taskId || attempt.executionVersion !== request.executionVersion
-        || attempt.invocationId !== request.invocationId || isPlanningAttemptSnapshot(attempt.inputSnapshot)) {
+        || attempt.invocationId !== request.invocationId) {
         throw new StorageError('conflict', 'WorkRuntime.configuration', 'Frozen execution identity mismatch');
       }
+      if (isPlanningAttemptSnapshot(attempt.inputSnapshot)) return undefined;
       return attempt.inputSnapshot.configuration === undefined ? undefined : structuredClone(attempt.inputSnapshot.configuration);
     },
     effectiveSettings(projectId) {
@@ -1215,7 +1216,37 @@ export function assembleWorkExecution(options: {
         runtimeCompletions.delete(attempt.id);
         cancelRequested.delete(attempt.id);
         dispatches.delete(attempt.id);
-        const settled = attempts.getAttempt(attempt.projectId, attempt.id);
+        let settled = attempts.getAttempt(attempt.projectId, attempt.id);
+        // A completed preparation with no launch cannot leave a phantom writer
+        // blocking both resume and Host shutdown. Uncertain filesystem writers
+        // and committed launch identities still require independent recovery.
+        const preparationPending = session.database.prepare(`SELECT id FROM workspace_operations
+          WHERE project_id=? AND attempt_id=? AND status<>'succeeded' LIMIT 1`)
+          .get(attempt.projectId, attempt.id);
+        if (settled.status === 'preparing' && settled.executionStage === 'preflight'
+          && settled.invocationId === null && settled.sessionId === null && settled.startedAtUtcMs === null
+          && preparationPending === undefined && resources.read(identity).leases.every(lease => lease.processIdentity === null)) {
+          const rawReason = error instanceof StorageError ? error.details?.reason : undefined;
+          const reason = typeof rawReason === 'string' && /^[a-z][a-z0-9_]{0,95}$/.test(rawReason)
+            ? rawReason : 'work_preparation_failed';
+          const body = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'work-preparation-failed',
+            projectId: attempt.projectId, runId: attempt.runId, taskId: attempt.taskId,
+            attemptId: attempt.id, executionVersion: attempt.executionVersion, reason }));
+          const evidence = await publisher.publishArtifact({ projectId: attempt.projectId,
+            kind: 'execution_preparation_failed', mediaType: 'application/json',
+            expectedHash: createHash('sha256').update(body).digest('hex'),
+            locator: `attempts/${attempt.id}/preparation-failed.json`, content: [body] });
+          createSqliteAtomicCommandStore(session).transact('WorkRuntime.failPreparation', tx => {
+            if (session.database.prepare(`SELECT id FROM workspace_operations
+              WHERE project_id=? AND attempt_id=? AND status<>'succeeded' LIMIT 1`).get(attempt.projectId, attempt.id)) {
+              throw new StorageError('conflict', 'WorkRuntime.failPreparation', 'Preparation writer is unresolved');
+            }
+            planningLifecycle.applyPreparationFailureInTransaction(tx, { ...identity,
+              taskId: attempt.taskId, runId: attempt.runId, notificationId: `preparation-failed-${attempt.id}`,
+              kind: 'preparation_failed', errorKind: 'configuration', evidenceRef: evidence.artifact.id }, 'unstarted');
+          });
+          settled = attempts.getAttempt(attempt.projectId, attempt.id);
+        }
         if (settled.status === 'failed' && settled.executionStage === 'preflight'
           && settled.invocationId === null && resources.read(identity).leases.length === 0) {
           active.delete(attempt.id);

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { StorageError } from '../ports/errors.js';
+import { PublicError } from '../ports/commands.js';
 import type { SqliteStorageSession } from './sqlite/session.js';
 import { createSqliteDispatchRecovery, workRecoveryFingerprint } from './sqlite/dispatch-recovery.js';
 import type { WorkRecoveryReconciler } from '../application/work-recovery-reconciliation.js';
@@ -12,6 +13,7 @@ import type { RepositoryInspector } from '../ports/repository-inspector.js';
 import type { RepositoryBindingRecord } from '../ports/state-store.js';
 import type { PlanningCodeBaseline } from '../ports/planning-input-prepare.js';
 import type { WorkResourceAccess, WorkResourceStopVerifier } from '../ports/work-resources.js';
+import { assertNoPiWriters } from './planning-pre-release-recovery.js';
 
 /** Failed Planner snapshots are detached worktrees, never managed coding workspaces. */
 export function createPlanningStoppedRecovery(options: {
@@ -31,6 +33,18 @@ export function createPlanningStoppedRecovery(options: {
   const db = options.session.database;
   const now = options.nowUtcMs ?? Date.now;
   const fail = (reason: string): never => { throw new StorageError('conflict', 'PlanningRecovery.stopped', reason, { details: { reason } }); };
+  async function confirmNoWriters() {
+    // Read-only repository probes may be finishing their supervisor exit.
+    // Wait briefly for confirmed absence; a persistent writer still blocks recovery.
+    for (let retry = 0; ; retry++) {
+      try { await assertNoPiWriters(); return; }
+      catch (error) {
+        if (!(error instanceof PublicError) || error.details?.reason !== 'planning_retirement_process_unconfirmed') throw error;
+        if (retry === 20) fail('planning_unreleased_process_unconfirmed');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+  }
   async function inspectSnapshot(projectId: string, featureId: string, baseline: PlanningCodeBaseline) {
     const binding = await options.binding(projectId);
     if (binding.id !== baseline.repositoryBindingId || binding.bindingRevision !== baseline.repositoryBindingRevision
@@ -72,6 +86,74 @@ export function createPlanningStoppedRecovery(options: {
     }
     try {
       const session = snapshot.session;
+      const unreleased = session?.runtime === 'pi' && attempt.status === 'interrupted'
+        && attempt.executionStage === 'runtime'
+        && snapshot.resources.processIdentity === null
+        && snapshot.resources.leases.every(lease => lease.processIdentity === null);
+      if (unreleased && session?.resultRef && attempt.invocationId
+        && ['paused', 'interrupted'].includes(snapshot.runStatus)) {
+        const dispatch = createSqliteDispatchRecovery(options.session, { nowUtcMs: now });
+        const link = dispatch.link({ id: attempt.id, project_id: attempt.projectId, feature_id: attempt.featureId,
+          run_id: attempt.runId, owner_id: attempt.owner, host_instance_id: attempt.hostInstanceId, execution_version: attempt.executionVersion });
+        const expected = { projectId: attempt.projectId, attemptId: attempt.id, taskId: attempt.taskId, runId: attempt.runId,
+          owner: attempt.owner, hostInstanceId: attempt.hostInstanceId, executionVersion: attempt.executionVersion,
+          sessionId: session.id, invocationId: attempt.invocationId };
+        const alreadyReleased = session.status === 'stopped' && snapshot.resources.leases.length === 0 && link.claim?.state === 'released';
+        const context = db.prepare('SELECT status,planning_task_id,candidate_artifact_id FROM planning_contexts WHERE project_id=? AND run_id=?')
+          .get(source.projectId, source.runId) as { status: string; planning_task_id: string; candidate_artifact_id: string | null } | undefined;
+        if ((!alreadyReleased && (session.status !== 'ended' || snapshot.resources.leases.length !== 3))
+          || snapshot.resources.leases.some(lease => lease.state !== 'quarantined') || link.gaps.length
+          || !context || context.status !== 'open' || context.planning_task_id !== attempt.taskId || context.candidate_artifact_id !== null
+          || source.verificationProcesses?.length || snapshot.resources.verificationProcesses?.length || snapshot.resources.managedProcesses?.length
+          || snapshot.pendingGitOperations.length || snapshot.pendingWorkspaceOperations.length
+          || db.prepare("SELECT id FROM attempts WHERE run_id=? AND status IN ('preparing','executing','verifying') LIMIT 1").get(source.runId)) fail('planning_unreleased_identity_unconfirmed');
+        const fingerprint = seal(attempt.id, attempt.runId, session.id);
+        const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(
+          (await options.artifacts.readVerifiedContent(source.projectId, session.resultRef)).content));
+        if (body.kind !== 'runtime-settlement' || body.execution?.result !== null
+          || body.execution?.failure?.reason !== 'runner_start_failed'
+          || body.recording?.cleanupStatus !== 'confirmed' || !body.recording?.gaps?.includes('recovery:adapter_handoff_failed')
+          || Object.entries(expected).some(([key, value]) => body.identity?.[key] !== value)) fail('planning_unreleased_settlement_unconfirmed');
+        // The supervisor cannot receive workload argv until its identity is committed.
+        // Missing identity alone is insufficient: also require a completed failed handoff,
+        // a fresh writer census, an unchanged detached snapshot and a sealed transaction.
+        await confirmNoWriters();
+        const workspace = await inspectSnapshot(source.projectId, attempt.featureId, input.codeBaseline);
+        await confirmNoWriters();
+        if (fingerprint !== seal(attempt.id, attempt.runId, session.id)) fail('planning_recovery_facts_changed');
+        if (alreadyReleased) return { status: 'reconciled' as const, gaps: [], evidenceRef: attempt.diagnosticRef, alreadyReconciled: true };
+        const evidenceRef = await options.publish(source.projectId, { schemaVersion: 1, kind: 'planning-unreleased-recovery',
+          ...expected, status: 'reconciled', basis: 'uncommitted_supervisor_identity_and_writer_census',
+          originalSettlementRef: session.resultRef, workspace, taskPassed: false, newAttemptCreated: false, observedAtUtcMs: now() });
+        await inspectSnapshot(source.projectId, attempt.featureId, input.codeBaseline);
+        await confirmNoWriters();
+        options.session.transactWrite('PlanningRecovery.unreleased', () => {
+          if (fingerprint !== seal(attempt.id, attempt.runId, session.id)) fail('planning_recovery_facts_changed');
+          const timestamp = now();
+          const task = db.prepare('SELECT status,execution_version FROM tasks WHERE id=?').get(attempt.taskId) as { status: string; execution_version: number };
+          if (!['running', 'pending', 'failed'].includes(task.status)
+            || ![attempt.executionVersion, attempt.executionVersion + 1].includes(task.execution_version)) fail('planning_task_changed');
+          db.prepare('DELETE FROM workspace_leases WHERE project_id=? AND owner_id=? AND host_instance_id=? AND execution_version=? AND process_identity IS NULL')
+            .run(attempt.projectId, attempt.id, attempt.hostInstanceId, attempt.executionVersion);
+          db.prepare("UPDATE sessions SET status='stopped',stopped_at=?,revision=revision+1,updated_at=? WHERE id=? AND status='ended'")
+            .run(timestamp, timestamp, session.id);
+          dispatch.releaseForAttempt({ id: attempt.id, project_id: attempt.projectId, feature_id: attempt.featureId,
+            run_id: attempt.runId, owner_id: attempt.owner, host_instance_id: attempt.hostInstanceId, execution_version: attempt.executionVersion }, timestamp);
+          db.prepare("UPDATE tasks SET status='pending',revision=revision+1,updated_at=? WHERE id=? AND status<>'pending'").run(timestamp, attempt.taskId);
+          db.prepare("UPDATE runs SET status='paused',revision=revision+1,updated_at=? WHERE id=? AND status='interrupted'").run(timestamp, attempt.runId);
+          db.prepare('UPDATE attempts SET diagnostic_ref=?,revision=revision+1,updated_at=? WHERE id=?').run(evidenceRef, timestamp, attempt.id);
+          const observation = { ...source, gaps: [], stopConfirmed: true, stopEvidenceRef: session.resultRef,
+            observedAtUtcMs: timestamp, observationRevision: (source.observationRevision ?? 1) + 1,
+            observationKind: 'reprobe', previousObservationAtUtcMs: source.observedAtUtcMs, phase: 'reprobed', evidenceRef };
+          db.prepare(`INSERT INTO state_events (id,created_at,updated_at,revision,project_id,sequence,event_type,aggregate_type,
+            aggregate_id,aggregate_revision,payload,occurred_at,run_id,attempt_id,execution_stage)
+            VALUES (?,?,?,1,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM state_events),'work.recovery.updated','run',?,
+            (SELECT revision FROM runs WHERE id=?),?,?,?,?,?)`)
+            .run(randomUUID(), timestamp, timestamp, source.projectId, attempt.runId, attempt.runId,
+              JSON.stringify(observation), timestamp, attempt.runId, attempt.id, attempt.executionStage);
+        });
+        return { status: 'reconciled' as const, gaps: [], evidenceRef, alreadyReconciled: false };
+      }
       if (!session || session.status !== 'stopped' || !session.resultRef || !attempt.invocationId
         || !['interrupted', 'failed'].includes(attempt.status) || !['paused', 'interrupted'].includes(snapshot.runStatus)) fail('planning_stop_unconfirmed');
       const workSession = session!;
@@ -141,7 +223,7 @@ export function createPlanningStoppedRecovery(options: {
       });
       return { status: 'reconciled' as const, gaps: [], evidenceRef, alreadyReconciled: false };
     } catch (error) {
-      const reason = error instanceof StorageError ? error.details?.reason : undefined;
+      const reason = error instanceof StorageError || error instanceof PublicError ? error.details?.reason : undefined;
       const gaps = [typeof reason === 'string' ? reason : 'planning_evidence_unconfirmed'];
       const evidenceRef = await options.publish(source.projectId, { schemaVersion: 1, kind: 'planning-stopped-recovery',
         projectId: source.projectId, runId: source.runId, attemptId: source.attemptId,

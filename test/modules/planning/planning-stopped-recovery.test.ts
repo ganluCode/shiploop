@@ -4,8 +4,44 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openF007Fixture, F007_NOW_BASE, type F007Fixture } from '../../helpers/planning/p05-1-f007-fixture.ts';
 import { createSqliteWorkStartupRecoveryStore } from '../../../packages/core/src/adapters/sqlite/work-startup-recovery.ts';
+import { createPiWorkRuntimeFactory } from '../../../packages/host/src/runtime/pi-work-runtime.ts';
 
 const fixtures: F007Fixture[] = [];
+
+it.each(['clean', 'changed_snapshot', 'corrupt_settlement'] as const)('checks unreleased Planner recovery without erasing failed recording: %s', async mode => {
+  const f = await openF007Fixture({ prefix: 'planning-unreleased-', skipSeedWorkspace: true, attemptBudget: 3,
+    workRuntimeFactory: createPiWorkRuntimeFactory({
+      providers: [{ providerId: 'provider', models: ['model'] }], permissionGrants: [], isolationModes: ['trusted_project'],
+      argv: [process.execPath, 'unreleased-planner.js'], cwd: process.cwd(), environment: {},
+      process: { async start() { throw new Error('configuration failed before process start'); } },
+    }),
+  });
+  fixtures.push(f);
+  await f.core.workExecution.scan();
+  await expect.poll(() => f.query('SELECT status FROM runs WHERE id=?', f.planningRunId).status).toBe('paused');
+  const before = f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches');
+  const recording = f.query('SELECT result_ref,recording_gaps FROM sessions');
+  expect(f.query('SELECT count(*) AS n FROM workspace_leases')).toEqual({ n: 3 });
+  if (mode === 'changed_snapshot') writeFileSync(join(f.planningWorkspacePath, 'unexpected.txt'), 'preserve');
+  if (mode === 'corrupt_settlement') appendFileSync(join(f.box.dataRoot, 'projects', f.projectId, 'artifacts', recording.result_ref as string, 'content'), 'corrupt');
+  const recovered = await f.core.workExecution.recover();
+  if (mode !== 'clean') {
+    expect(recovered.status).toBe('blocked');
+    expect(f.query('SELECT count(*) AS n FROM workspace_leases')).toEqual({ n: 3 });
+    expect(f.query('SELECT result_ref,recording_gaps FROM sessions')).toEqual(recording);
+    return;
+  }
+  const diagnostic = f.query('SELECT diagnostic_ref FROM attempts WHERE task_id=?', f.planningTaskId).diagnostic_ref as string;
+  expect(recovered, diagnostic ? readFileSync(join(f.box.dataRoot, 'projects', f.projectId, 'artifacts', diagnostic, 'content'), 'utf8') : 'missing diagnostic')
+    .toEqual({ status: 'complete', reason: null });
+  expect(f.query('SELECT count(*) AS n FROM workspace_leases')).toEqual({ n: 0 });
+  expect(f.query('SELECT result_ref,recording_gaps FROM sessions')).toEqual(recording);
+  expect(f.query('SELECT status FROM tasks WHERE id=?', f.planningTaskId)).toEqual({ status: 'pending' });
+  expect(f.query('SELECT runs_created,attempts_created,runtime_starts FROM execution_batches')).toEqual(before);
+  const restarted = await f.box.openApplication({ workStartupRecoveryRequired: true });
+  try { expect(await restarted.workExecution.recover()).toEqual({ status: 'complete', reason: null }); }
+  finally { await restarted.workExecution.close(); restarted.close(); }
+}, 30000);
 
 it('does not let a verified stopped old Planner Attempt block a newer successful Run on restart', async () => {
   const f = await failedPlanner();
