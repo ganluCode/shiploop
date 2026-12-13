@@ -44,7 +44,8 @@ export interface WorkspacePreparationAuthorization {
   readonly baseCommit: string;
 }
 export interface WorkspacePreparationOutcome {
-  readonly diagnostic?: { readonly step: string; readonly exitCode: number | null; readonly signal: string | null; readonly stderr: string };
+  readonly diagnostic?: { readonly step: string; readonly exitCode: number | null; readonly signal: string | null; readonly stderr: string; readonly reason?: string;
+    readonly phase?: string; readonly inspection?: { readonly phase: string; readonly path?: string } };
   readonly inspection: WorkspaceInspection | null;
   readonly result: Omit<WorkspaceOperationResult, 'evidenceRefs' | 'errorRef'>;
   readonly reason: string | null;

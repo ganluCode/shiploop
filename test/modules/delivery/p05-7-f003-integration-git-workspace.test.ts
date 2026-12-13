@@ -63,6 +63,62 @@ function fixture(conflict = false) {
 afterEach(() => { while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true }); });
 
 describe('P05-7 F-003 deterministic integration Git workspace', () => {
+  it('retains a later conflict and the recovered merge step for formal resolution', async () => {
+    const f = fixture(true);
+    const input = { plan: f.plan, integrationPath: f.integrationPath,
+      owner: { ownerId: 'owner-1', ownerVersion: 1 }, gitIdentity: { name: 'ShipLoop', email: 'shiploop@example.test', confirmed: true as const } };
+    const prepared = await f.workspace.prepare(input);
+    git(f.integrationPath, ['merge', '--no-ff', '--no-commit', f.a]);
+    const workspace = createIntegrationGitWorkspace({ targetMode: 'frozen_commit',
+      confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+    const result = await workspace.recoverMerge!(input, prepared.workspace!);
+    expect(result.status).toBe('blocked');
+    expect(result.reason).toBe('merge_conflict');
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0]?.inputSha).toBe(f.a);
+    expect(result.workspace?.facts.unresolvedPaths).toEqual(['shared.txt']);
+    expect(git(f.integrationPath, ['rev-parse', 'MERGE_HEAD'])).toBe(f.b);
+  });
+  it.each([false, true])('recovers only the exact frozen uncommitted merge (tampered=%s)', async tampered => {
+    const f = fixture();
+    const input = { plan: f.plan, integrationPath: f.integrationPath,
+      owner: { ownerId: 'owner-1', ownerVersion: 1 }, gitIdentity: { name: 'ShipLoop', email: 'shiploop@example.test', confirmed: true as const } };
+    const prepared = await f.workspace.prepare(input);
+    git(f.integrationPath, ['merge', '--no-ff', '--no-commit', f.a]);
+    if (tampered) { writeFileSync(join(f.integrationPath, 'a.txt'), 'foreign edit\n'); git(f.integrationPath, ['add', 'a.txt']); }
+    const workspace = createIntegrationGitWorkspace({ targetMode: 'frozen_commit',
+      confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+    const result = await workspace.recoverMerge!(input, prepared.workspace!);
+    expect(result.status).toBe(tampered ? 'blocked' : 'succeeded');
+    if (tampered) {
+      expect(git(f.integrationPath, ['rev-parse', 'HEAD'])).toBe(f.base);
+      expect(readFileSync(join(f.integrationPath, 'a.txt'), 'utf8')).toBe('foreign edit\n');
+    } else {
+      expect(result.steps.map(step => step.inputSha)).toEqual([f.a, f.b]);
+      expect(git(f.integrationPath, ['rev-parse', 'HEAD^1'])).toBe(result.steps[0]?.commitSha);
+    }
+  });
+
+  it('integrates frozen DAG inputs while the source checkout is edited and committed', async () => {
+    const f = fixture();
+    const workspace = createIntegrationGitWorkspace({ targetMode: 'frozen_commit',
+      confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+    writeFileSync(join(f.repo, 'base.txt'), 'local edit\n');
+    writeFileSync(join(f.repo, 'untracked.txt'), 'local untracked\n');
+    const prepared = await workspace.prepare({ plan: f.plan, integrationPath: f.integrationPath,
+      owner: { ownerId: 'owner-1', ownerVersion: 1 }, gitIdentity: { name: 'ShipLoop', email: 'shiploop@example.test', confirmed: true } });
+    expect(prepared.status).toBe('ready');
+    const advanced = commit(f.repo, 'later.txt', 'later\n', 'parallel source commit');
+    const merged = await workspace.merge(prepared.workspace!);
+    expect(merged.status).toBe('succeeded');
+    expect(readFileSync(join(f.integrationPath, 'base.txt'), 'utf8')).toBe('base\n');
+    expect(readFileSync(join(f.integrationPath, 'a.txt'), 'utf8')).toBe('a\n');
+    expect(existsSync(join(f.integrationPath, 'later.txt'))).toBe(false);
+    expect(git(f.repo, ['rev-parse', 'HEAD'])).toBe(advanced);
+    expect(readFileSync(join(f.repo, 'base.txt'), 'utf8')).toBe('local edit\n');
+    expect(readFileSync(join(f.repo, 'untracked.txt'), 'utf8')).toBe('local untracked\n');
+  });
+
   it('[case:integration-clean-merge-preserves-source] creates an owned detached workspace and merges frozen inputs in order', async () => {
     const f = fixture();
     const beforeRefs = git(f.repo, ['for-each-ref', '--format=%(refname) %(objectname)']);

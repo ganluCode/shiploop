@@ -94,7 +94,7 @@ Host/Core，通过生产 `runHostStartEntry`/安全收尾接线，仅注入 pi/a
 - accepted：baseline 仍为 v5，Work accepted 为 v6（operationId=batchId，且有 batchId/runId）；
   completed/rejected 保持 v5。同父 Batch 重试派发是 completed v5，不能理解为业务完成。
   不虚造 baseline operation 承载 Work，不去掉归属外键；严格线校验器显式接受对应形态。
-- `maxCodeAttempts` 缺省含首次共三次，即最多两次代码修复；旧 `maxAttemptsPerTask`
+- `maxCodeAttempts` 缺省含首次共五次，即最多四次代码修复；旧 `maxAttemptsPerTask`
   仍是所有 Attempt 总上限，两者共同约束，不能映射成 rework_count。配置段整体覆盖，
   默认变化不追溯 Task 副本；Task 上限显式改动走 `task.strategy.update` CAS。
 - baseline 的 in-flight 与隔离/停止未确认占用在启动事务中权威读取；paused/interrupted

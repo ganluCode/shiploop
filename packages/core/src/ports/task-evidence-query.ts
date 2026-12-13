@@ -393,7 +393,7 @@ export interface PublicReworkAttemptRecord {
   readonly codeAccounting: PublicReworkCodeAccounting;
 }
 
-/** 代码资格（含首次；上限来自 Task 策略副本，缺省含首次共三次）。 */
+/** 代码资格（含首次；上限来自 Task 策略副本，缺省含首次共五次）。 */
 export interface PublicReworkCodeEligibility {
   readonly used: number;
   readonly limit: number;

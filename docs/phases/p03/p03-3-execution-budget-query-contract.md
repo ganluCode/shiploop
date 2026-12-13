@@ -52,7 +52,7 @@ Task 计数/策略副本 + 全局/项目当前配置（总 Attempt 上限解析�
   （恰一成员且等于 `batch.featureId`，漂移即 `corrupt` fail-closed）。
 - **各层上限**：Batch 层当前预算快照（`budget`，schemaVersion=1 完整快照）+
   Run 层派发时冻结上限（`runs[].limits`）+ Task 层 `caps`
-  （`resolveTaskAttemptCaps`：策略副本 `maxCodeAttempts` 缺省含首次共三次；
+  （`resolveTaskAttemptCaps`：策略副本 `maxCodeAttempts` 缺省含首次共五次；
   总 Attempt 上限来自同一读视图的有效配置段合并，未配置 = null）。
 - **已用/剩余额度**：计数维度（`maxRuns`/`maxTotalAttempts`/
   `maxRuntimeStarts`/`maxNoProgressRuns`）恒已知；`deadlineUtcMs` 维度

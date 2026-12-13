@@ -33,6 +33,8 @@ export interface RuntimeSettlementService {
     readonly error: unknown }): Promise<{ readonly receipt: AttemptApplicationResult; readonly evidenceRef: string }>;
 }
 export interface RuntimeSettlementDeps {
+  readonly validatePlanningResult?: (identity: { projectId: string; runId: string; taskId: string; attemptId: string;
+    executionVersion: number }) => Promise<import('./planning-result-validation.js').PlanningResultValidation>;
   readonly lifecycle: AttemptLifecycleStore;
   readonly publisher: ArtifactPublisher;
   readonly attempts: Pick<AttemptStore, 'getAttempt'>;
@@ -158,9 +160,14 @@ export function createRuntimeSettlementService(deps: RuntimeSettlementDeps): Run
     if (!current || !['preparing', 'executing'].includes(attempt.status)) {
       return deps.lifecycle.apply(notification(attempt.diagnosticRef ?? request.inputManifest.artifactId));
     }
+    const planningValidation = isPlanningAttemptSnapshot(attempt.inputSnapshot) && deps.validatePlanningResult
+      && executionFailure === null && result?.terminal === 'completed' && stopped?.confirmed === true
+      && (runtime.recording.mode === 'best_effort' || runtime.recording.complete) && !input.control
+      ? await deps.validatePlanningResult(identity) : undefined;
     const body = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'runtime-settlement',
       identity: { ...identity, sessionId: request.sessionId, invocationId: request.invocationId },
       execution: { result, failure: executionFailure, classification },
+      ...(planningValidation ? { planningValidation } : {}),
       ...(recovery === undefined ? {} : { recovery }),
       routing: { category: classification?.category ?? null,
         previousFailures: (attempt.inputSnapshot.runtimeFallback?.previousFailures ?? []).slice(0, 32)

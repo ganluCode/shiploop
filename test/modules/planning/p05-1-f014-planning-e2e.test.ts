@@ -197,7 +197,8 @@ function candidateBody(projectId: string, featureId: string, runId: string, cand
         { id: 'p-2', title: '覆盖规划重放', acceptance: { criteria: ['重放不重复应用'] }, dependsOn: ['p-1'] },
       ],
     },
-    taskVerification: [{ taskId: 'p-1', checkRefs: ['unit-core'], moduleRefs: ['planning'], impactScope: ['packages/core'] }],
+    taskVerification: ['t-1', 'p-1', 'p-2'].map(taskId => ({ taskId,
+      checkRefs: ['unit-core'], moduleRefs: ['planning'], impactScope: ['packages/core'] })),
     summary: '一次候选、一次人工决策。',
   });
 }

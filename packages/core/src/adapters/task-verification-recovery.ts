@@ -51,7 +51,10 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
     const stop = resources.leases.length === 3 && await deps.stopVerifier.verify(resources, 'observe');
     if (!stop) fail('verification_stop_unconfirmed');
     const batch = verification.getVerificationBatch(projectId, saved.batchId);
-    assertVerificationReuseIdentity(batch, batch.codeDigest);
+    if (!settled) assertVerificationReuseIdentity(batch, batch.codeDigest);
+    // Settled recovery executes the frozen checks again in the current trusted
+    // Host environment; the old batch environment is historical evidence and
+    // must not block an explicitly authorized repair.
     const read = async (ref: string) => JSON.parse(Buffer.from((await artifacts.readVerifiedContent(projectId, ref)).content).toString('utf8'));
     const snapshot = await read(attempt.inputSnapshot.group.snapshot.artifactId);
     const runtime = await read(attempt.diagnosticRef!);
@@ -76,13 +79,12 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       branch: String(workspace!.branch), baseCommit: String(workspace!.base_commit) };
     const inspector = await deps.inspectorFor(projectId);
     const before = verificationCodeIdentity(await inspector.inspect(baseline), { executionDigest: batch.policyDigest });
-    if (before.codeDigest !== batch.codeDigest) {
-      // A settled non-code failure cannot reuse checks for changed source.
-      // Ordinary explicit resume must still reach independent stopped-writer
-      // reconciliation, retain old evidence and leave the Task pending.
-      if (settled) return false;
+    if (before.codeDigest !== batch.codeDigest && !settled) {
       fail('verification_source_changed');
     }
+    // An explicitly recovered, stopped verification Attempt may have a new
+    // workspace digest after an authorized source repair. Re-run the frozen
+    // checks against the current digest; never reuse the old pass evidence.
     if ((await inspectInputPrerequisites(baseline.canonicalPath,
       snapshot.checkPolicy.copy?.inputPrerequisitesByTask?.[attempt.taskId] ?? [])).length) fail('verification_input_unavailable');
     let admitted = false;

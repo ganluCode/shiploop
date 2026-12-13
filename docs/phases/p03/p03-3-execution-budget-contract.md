@@ -70,8 +70,8 @@ Run 的时间上限按活动运行段累计。暂停、排队或重启恢复期�
 
 ## 5. maxCodeAttempts 兼容规则（acceptance 3）
 
-- 默认 `DEFAULT_TASK_MAX_CODE_ATTEMPTS = 3`：**含首次共三次**（首次代码执行 + 最多
-  两次代码修复）；是新策略定义，不套用旧 rework_count。
+- 默认 `DEFAULT_TASK_MAX_CODE_ATTEMPTS = 5`：**含首次共五次**（首次代码执行 + 最多
+  四次代码修复）；是新策略定义，不套用旧 rework_count。
 - 现有 `maxAttemptsPerTask` 保持**总 Attempt 上限**语义（约束全部 Attempt，含基础设施
   类尝试），不被重解释为代码尝试上限。
 - 两者同时生效按 `min` 解析（`resolveTaskAttemptCaps`）：代码尝试是总 Attempt 的子集；
@@ -87,9 +87,9 @@ Run 的时间上限按活动运行段累计。暂停、排队或重启恢复期�
   键 fail-closed 拒绝；未知/未来 schemaVersion（1、3+）仍一律拒绝（校验面
   `payload.schemaVersion`，持久读取面 `corrupt`）。
 - 合并：沿用 `mergeEffectiveSettings` 段级整体覆盖（项目段含新字段即整段替换全局段；
-  项目段不含时**不得**从全局段内继承该字段；均未配置时无该字段）。
+  项目段不含时**不得**从全局段内继承该字段；均未配置时按当前默认五次解析）。
 - Task 策略快照：`selectTaskStrategy` 在创建时从当前有效配置捕获
-  `executionConfig.maxCodeAttempts`（配置了才捕获；未配置不注入字段，使用时按缺省 3
+  `executionConfig.maxCodeAttempts`（配置了才捕获；未配置不注入字段，使用时按缺省 5
   解析）。快照不可变：读取或修改默认配置（含全局/项目 settings.update）不追溯改写
   既有 Task 的 `execution_config`（真实 SQLite 验证：更新全局配置后既有 Task 副本逐字节
   不变，新导入 Task 捕获新值）。旧快照（无该字段）继续通过

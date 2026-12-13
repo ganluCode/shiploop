@@ -49,6 +49,12 @@ const GIT_PREFIX = ['/usr/bin/git', '--no-optional-locks', '-c', 'core.fsmonitor
 const sha = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
 const isDependencyPath = (path: string): boolean => path.split('/').includes('node_modules');
 function fail(reason: WorkspaceInspectionReason): never { throw new WorkspaceInspectionError(reason); }
+function stopUnconfirmed(phase: string): never {
+  throw new WorkspaceInspectionError('stop_unconfirmed', null, null, { phase });
+}
+function changed(phase: string, path?: string): never {
+  throw new WorkspaceInspectionError('content_changed', null, null, { phase, ...(path === undefined ? {} : { path }) });
+}
 const oid = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 function inside(root: string, path: string): boolean {
   const suffix = relative(root, path);
@@ -148,7 +154,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
     try { for await (const event of handle.output) if (event.stream === 'stdout') chunks.push(Buffer.from(event.bytes)); }
     catch { outputFailed = true; await handle.cancel(); }
     const result = await handle.result;
-    if (!result.stop.confirmed || !(await handle.stopped).confirmed) fail('stop_unconfirmed');
+    if (!result.stop.confirmed || !(await handle.stopped).confirmed) stopUnconfirmed('assert_uncreated.stop');
     if (outputFailed || result.exitCode !== 0 || result.reason !== null || result.droppedOutputBytes !== 0) fail('git_failed');
     if (nulRecords(Buffer.concat(chunks)).includes(`worktree ${baseline.canonicalPath}`)) fail('registration_damaged');
     try { await lstat(baseline.canonicalPath); fail('registration_damaged'); }
@@ -199,11 +205,11 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
           }
         } catch {
           await handle.cancel();
-          if (!(await handle.stopped).confirmed) fail('stop_unconfirmed');
+          if (!(await handle.stopped).confirmed) stopUnconfirmed(`git.${args[0]}.stop`);
           fail('git_failed');
         }
         const result = await handle.result;
-        if (!result.stop.confirmed || !(await handle.stopped).confirmed) fail('stop_unconfirmed');
+        if (!result.stop.confirmed || !(await handle.stopped).confirmed) stopUnconfirmed(`git.${args[0]}.stop`);
         if (overflow || result.reason === 'output_overflow' || result.droppedOutputBytes !== 0) fail('output_limit');
         if (result.reason === 'timed_out') fail('git_timeout');
         if (result.reason === 'permission_denied') fail('permission_denied');
@@ -224,7 +230,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
         for (const outcome of outcomes) {
           if (outcome.status === 'rejected' && (outcome.reason instanceof WorkspaceInspectionError
               || outcome.reason instanceof CommandProcessError) && outcome.reason.reason === 'stop_unconfirmed') {
-            fail('stop_unconfirmed');
+            stopUnconfirmed('git.parallel.stop');
           }
         }
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
@@ -244,7 +250,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
             if (!bytesRead) break;
             size += bytesRead;
           }
-          if (BigInt(size) !== stat.size || fingerprint(await fd.stat({ bigint: true })) !== fingerprint(stat)) fail('content_changed');
+          if (BigInt(size) !== stat.size || fingerprint(await fd.stat({ bigint: true })) !== fingerprint(stat)) changed('git_marker', relative(baseline.canonicalPath, path).startsWith('..') ? '.git' : relative(baseline.canonicalPath, path));
           const value = text(bytes.subarray(0, size));
           return value.endsWith('\n') ? value.slice(0, -1) : value;
         } finally { await fd.close(); }
@@ -368,7 +374,7 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
           if (depth > 64) fail('file_limit');
           const before = await lstat(directory, { bigint: true });
           if (before.isSymbolicLink()) fail('symlink_rejected');
-          if (!before.isDirectory() || await realpath(directory) !== directory) fail('content_changed');
+          if (!before.isDirectory() || await realpath(directory) !== directory) changed('directory_identity', prefix || '.');
           stamps.set(prefix, fingerprint(before));
           const dir = await opendir(directory);
           try {
@@ -395,14 +401,14 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
               if (!before.isFile()) fail('special_file');
               const index = snapshot.tracked.get(path);
               const protection = snapshot.untracked.has(path) || snapshot.ignored.has(path) ? 'preserve' : 'tracked';
-              if (!index && !snapshot.untracked.has(path) && !snapshot.ignored.has(path)) fail('content_changed');
+              if (!index && !snapshot.untracked.has(path) && !snapshot.ignored.has(path)) changed('file_classification', path);
               if (before.size > BigInt(limits.maxBytes - bytes)) fail('byte_limit');
               const fd = await open(absolute, READ_FLAGS);
               const hash = createHash('sha256');
               let size = 0;
               let markerTail = '';
               try {
-                if (fingerprint(await fd.stat({ bigint: true })) !== fingerprint(before)) fail('content_changed');
+                if (fingerprint(await fd.stat({ bigint: true })) !== fingerprint(before)) changed('file_open', path);
                 const buffer = Buffer.alloc(65_536);
                 for (;;) {
                   budget();
@@ -418,14 +424,14 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
                   }
                 }
                 if (BigInt(size) !== before.size || fingerprint(await fd.stat({ bigint: true })) !== fingerprint(before)
-                  || fingerprint(await lstat(absolute, { bigint: true })) !== fingerprint(before)) fail('content_changed');
+                  || fingerprint(await lstat(absolute, { bigint: true })) !== fingerprint(before)) changed('file_read', path);
               } finally { await fd.close(); }
               stamps.set(path, fingerprint(before));
               entries.set(path, { path, state: 'present', sizeBytes: size, digest: hash.digest('hex'),
                 mode: Number(before.mode & 0o777n), indexObject: index?.indexObject ?? null, indexMode: index?.indexMode ?? null, protection });
             }
           } finally { await dir.close(); }
-          if (fingerprint(await lstat(directory, { bigint: true })) !== fingerprint(before)) fail('content_changed');
+          if (fingerprint(await lstat(directory, { bigint: true })) !== fingerprint(before)) changed('directory_scan', prefix || '.');
         }
         await walk(baseline.canonicalPath, '', 0);
         for (const path of snapshot.tracked.keys()) {
@@ -438,13 +444,13 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
               try { if ((await lstat(current)).isSymbolicLink()) fail('symlink_rejected'); }
               catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { absent = true; break; } throw error; }
             }
-            if (!absent) fail('content_changed');
+            if (!absent) changed('tracked_presence', path);
             const index = snapshot.tracked.get(path)!;
             entries.set(path, { path, state: 'deleted', sizeBytes: null, digest: null, mode: null,
               indexObject: index.indexObject, indexMode: index.indexMode, protection: 'tracked' });
           }
         }
-        for (const path of [...snapshot.untracked, ...snapshot.ignored]) if (!entries.has(path)) fail('content_changed');
+        for (const path of [...snapshot.untracked, ...snapshot.ignored]) if (!entries.has(path)) changed('untracked_presence', path);
         const ordered = [...entries.values()].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
         const contents = { tracked: ordered.filter(e => snapshot.tracked.has(e.path)).map(e =>
           snapshot.tracked.get(e.path)!.indexObject === null
@@ -458,9 +464,18 @@ export function createWorkspaceInspector(options: WorkspaceInspectorOptions): Wo
       if (firstGit.tracked.size + firstGit.untracked.size + firstGit.ignored.size > limits.maxFiles) fail('file_limit');
       const first = await scan(firstGit);
       const secondGit = await gitSnapshot();
-      if (secondGit.identity !== firstGit.identity) fail('content_changed');
+      if (secondGit.identity !== firstGit.identity) {
+        const fields = ['headCommit', 'branch', 'status', 'tracked', 'untracked', 'ignored', 'registration'] as const;
+        const field = fields.find(key => JSON.stringify(firstGit[key]) !== JSON.stringify(secondGit[key]));
+        changed('git_snapshot', field ?? 'git_metadata');
+      }
       const second = await scan(secondGit);
-      if (second.identity !== first.identity) fail('content_changed');
+      if (second.identity !== first.identity) {
+        const before = new Map([...first.contents.tracked, ...first.contents.untracked, ...first.contents.ignored].map(entry => [entry.path, JSON.stringify(entry)]));
+        const after = new Map([...second.contents.tracked, ...second.contents.untracked, ...second.contents.ignored].map(entry => [entry.path, JSON.stringify(entry)]));
+        const path = [...new Set([...before.keys(), ...after.keys()])].sort().find(path => before.get(path) !== after.get(path));
+        changed('file_snapshot', path ?? '.');
+      }
       budget();
       existingCanonical(baseline.canonicalPath);
       existingCanonical(baseline.gitCommonDir);

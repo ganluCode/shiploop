@@ -29,6 +29,7 @@ import { createResultRef } from '../ports/command-receipts.js';
 import { randomBytes } from 'node:crypto';
 import { bindPlanningTaskIdentities } from './planning-task-identities.js';
 import { PlanningTestRegistrationError, registerPlanningTests } from './planning-test-registration.js';
+import { mergeEffectiveSettings } from './effective-settings.js';
 
 export const PLANNING_CANDIDATE_DECIDE_OPERATION = 'planning.candidate.decide' as const;
 
@@ -294,7 +295,10 @@ export function submitPlanningCandidateDecision(
   let projectSettings = transaction.getProjectSettingsOrNull(projectId);
   let registeredPolicy;
   try {
-    const policy = projectSettings?.payload.policies?.verification;
+    const policy = mergeEffectiveSettings({
+      global: globalSettings && { scopeRevision: globalSettings.revision, payload: globalSettings.payload },
+      project: projectSettings && { scopeRevision: projectSettings.revision, payload: projectSettings.payload },
+    }).policies.verification?.value;
     registeredPolicy = registerPlanningTests(policy ?? {}, snapshot.feature.id, candidate.taskVerification, applied.mapping);
     if (JSON.stringify(registeredPolicy) !== JSON.stringify(policy ?? {})) {
       if (!projectSettings) return rejected(identity, transaction, { reason: 'planning_test_runner_not_configured' });

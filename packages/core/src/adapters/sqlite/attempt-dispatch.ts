@@ -15,6 +15,7 @@ import { createSqliteExecutionSlotAccess } from './execution-slots.js';
 import { createSqliteTaskDagStore } from './task-dag-store.js';
 import { createSqliteExecutionAccess } from './execution-store.js';
 import type { SqliteStorageSession } from './session.js';
+import { readProjectWorkCapacity } from './project-work-capacity.js';
 
 interface ClaimRow {
   id: string; claim_version: number; feature_id: string; owner_id: string;
@@ -82,7 +83,7 @@ export function createSqliteAttemptDispatchAccess(session: SqliteStorageSession,
       previousStoppedAttempt?: AttemptRecord): TaskClaimDispatch {
       const { batch } = authorized(attempt);
       const slots = createSqliteExecutionSlotAccess(session, {
-        capacity: resolveApprovedBatchConcurrency(batch.configSnapshot),
+        capacity: readProjectWorkCapacity(session, attempt.projectId, batch.configSnapshot),
         nowUtcMs: options.nowUtcMs,
       });
       const now = options.nowUtcMs();
@@ -184,6 +185,11 @@ export function createSqliteAttemptDispatchAccess(session: SqliteStorageSession,
         leaseUntilUtcMs: attempt.leaseUntilUtcMs,
       });
       const existingSlot = slots.readActive({ projectId: attempt.projectId, runId: attempt.runId });
+      if (!existingSlot) {
+        const occupied = db.prepare(`SELECT count(*) AS n FROM execution_slot_claims s JOIN runs r ON r.id=s.run_id AND r.project_id=s.project_id
+          WHERE r.project_id=? AND r.batch_id=? AND s.state IN ('held','quarantined')`).get(attempt.projectId, batch.id) as { n: number };
+        if (occupied.n >= resolveApprovedBatchConcurrency(batch.configSnapshot)) deny('execution_slot_unavailable');
+      }
       if (!newGeneration && !existingSlot && db.prepare(`SELECT r.id FROM task_claim_receipts r JOIN attempts a ON a.id = r.attempt_id
         WHERE a.project_id = ? AND a.run_id = ? LIMIT 1`).get(attempt.projectId, attempt.runId)) deny('dispatch_slot_not_held');
       if (expected && existingSlot?.id !== expected.slotId) deny('stale_dispatch_identity');
@@ -204,7 +210,7 @@ export function createSqliteAttemptDispatchAccess(session: SqliteStorageSession,
     assertLaunchInTransaction(attempt: AttemptRecord): void {
       const { run, batch } = authorized(attempt);
       const slots = createSqliteExecutionSlotAccess(session, {
-        capacity: resolveApprovedBatchConcurrency(batch.configSnapshot),
+        capacity: readProjectWorkCapacity(session, attempt.projectId, batch.configSnapshot),
         nowUtcMs: options.nowUtcMs,
       });
       const now = options.nowUtcMs();

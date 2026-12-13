@@ -657,6 +657,7 @@ function validateTaskVerification(
   options: PlanningCandidateValidationOptions,
 ): PlanningTaskVerificationIntent[] {
   if (value === undefined || value === null) {
+    // Historical artifacts remain readable; live publication/approval require full registration coverage.
     return [];
   }
   if (!Array.isArray(value)) {

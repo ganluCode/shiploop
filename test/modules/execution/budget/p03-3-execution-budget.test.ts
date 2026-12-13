@@ -403,13 +403,13 @@ describe('P03-3 / F-001 预算快照版本门槛', () => {
 });
 
 describe('P03-3 / F-001 Task 尝试上限解析与兼容规则', () => {
-  it('默认 maxCodeAttempts 含首次共三次（DEFAULT_TASK_MAX_CODE_ATTEMPTS=3）', () => {
-    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(3);
+  it('默认 maxCodeAttempts 含首次共五次', () => {
+    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(5);
     const caps = resolveTaskAttemptCaps({}, CONTEXT);
     expect(caps).toEqual({
-      maxCodeAttempts: 3,
+      maxCodeAttempts: 5,
       maxAttemptsPerTask: null,
-      effectiveMaxCodeAttempts: 3,
+      effectiveMaxCodeAttempts: 5,
       rule: 'code_cap_default',
     });
   });
@@ -423,18 +423,18 @@ describe('P03-3 / F-001 Task 尝试上限解析与兼容规则', () => {
     });
   });
 
-  it('仅 maxAttemptsPerTask：保持总 Attempt 上限语义，代码上限 = min(默认3, 总上限)', () => {
+  it('仅 maxAttemptsPerTask：保持总 Attempt 上限语义，代码上限 = min(默认5, 总上限)', () => {
     expect(resolveTaskAttemptCaps({ maxAttemptsPerTask: 2 }, CONTEXT)).toEqual({
-      maxCodeAttempts: 3,
+      maxCodeAttempts: 5,
       maxAttemptsPerTask: 2,
       effectiveMaxCodeAttempts: 2,
       rule: 'total_cap_binds',
     });
-    // 总上限高于默认代码上限：代码上限仍为默认 3，总上限只约束全部 Attempt。
+    // 总上限高于默认代码上限：代码上限仍为默认 5，总上限只约束全部 Attempt。
     expect(resolveTaskAttemptCaps({ maxAttemptsPerTask: 7 }, CONTEXT)).toEqual({
-      maxCodeAttempts: 3,
+      maxCodeAttempts: 5,
       maxAttemptsPerTask: 7,
-      effectiveMaxCodeAttempts: 3,
+      effectiveMaxCodeAttempts: 5,
       rule: 'code_cap_default_bounded_by_total',
     });
   });
@@ -737,13 +737,17 @@ describe('P03-3 / F-001 Task 代码尝试纯判定', () => {
     expect(exhausted).toEqual({ allowed: false, used: 3, remaining: 0, limit: 3, reason: 'code_attempts_exhausted' });
   });
 
-  it('默认上限（含首次共三次）与 min 兼容规则同样受判定约束', () => {
+  it('默认五次保留第四次机会，第五次后耗尽；显式三次与总上限仍受约束', () => {
     const byTotal = resolveTaskAttemptCaps({ maxAttemptsPerTask: 2 }, CONTEXT);
     expect(evaluateTaskCodeAttemptReservation(byTotal, 1).allowed).toBe(true);
     expect(evaluateTaskCodeAttemptReservation(byTotal, 2).allowed).toBe(false);
     const byDefault = resolveTaskAttemptCaps({}, CONTEXT);
     expect(evaluateTaskCodeAttemptReservation(byDefault, 2).allowed).toBe(true);
-    expect(evaluateTaskCodeAttemptReservation(byDefault, 3).allowed).toBe(false);
+    expect(evaluateTaskCodeAttemptReservation(byDefault, 3).allowed).toBe(true);
+    expect(evaluateTaskCodeAttemptReservation(byDefault, 4).allowed).toBe(true);
+    expect(evaluateTaskCodeAttemptReservation(byDefault, 5).allowed).toBe(false);
+    const explicitThree = resolveTaskAttemptCaps({ maxCodeAttempts: 3 }, CONTEXT);
+    expect(evaluateTaskCodeAttemptReservation(explicitThree, 3).allowed).toBe(false);
   });
 
   it('非法输入拒绝（负数/非有限/超过上限的计数不做钳制）', () => {

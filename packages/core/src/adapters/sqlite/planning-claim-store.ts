@@ -261,8 +261,9 @@ export function createSqlitePlanningClaimStore(session: SqliteStorageSession, op
             .sort((a, b) => a.artifactId < b.artifactId ? -1 : 1);
           if (!isDeepStrictEqual(required, supplied)) return notReady('required_inputs_changed');
 
-          /* 8) 项目 Work 排他（held/quarantined 占用一律阻止；编码认领同语义）。 */
-          if (db.prepare("SELECT id FROM workspace_leases WHERE state IN ('held', 'quarantined') LIMIT 1").get()
+          /* Same Feature and other projects remain exclusive; independent workspaces share capacity. */
+          if (db.prepare(`SELECT l.id FROM workspace_leases l JOIN attempts a ON a.project_id=l.project_id AND a.id=l.owner_id
+            WHERE l.state IN ('held','quarantined') AND (l.project_id<>? OR a.feature_id=?) LIMIT 1`).get(valid.projectId, view.feature.id)
             || db.prepare('SELECT id FROM baseline_occupancy WHERE holder_operation_id IS NOT NULL LIMIT 1').get()) {
             fail('resource_busy');
           }

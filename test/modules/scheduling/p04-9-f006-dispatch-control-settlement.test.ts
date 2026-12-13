@@ -373,9 +373,10 @@ describe('F-006 Work 组合根的暂停/取消与派发结算', () => {
     cores.push(core);
     expect((await core.workExecution.scan()).runs).toMatchObject([{ claimed: true }]);
     await waitFor(() => core.workExecution.activeAttemptIds().length === 1);
+    await waitFor(() => readRun(fixture).status === 'running');
     const held = claimRowOf(fixture), heldSlot = slotRowOf(fixture);
     expect(core.workExecution.dispatchState(fixture.projectId, fixture.runId))
-      .toMatchObject({ state: 'claimed', claimState: 'held', slotState: 'held' });
+      .toMatchObject({ state: 'running', claimState: 'held', slotState: 'held' });
 
     const cancel = await core.commandService.submit(OWNER,
       commandEnvelope('execution.cancel', fixture.projectId, fixture.runId, readRun(fixture).revision) as never);
@@ -390,17 +391,19 @@ describe('F-006 Work 组合根的暂停/取消与派发结算', () => {
     await waitFor(() => readRun(fixture).status === 'cancelled');
     await core.workExecution.scan();
     await waitFor(() => count(fixture, "SELECT COUNT(*) AS n FROM run_dispatch_claims WHERE state = 'released'") === 1);
+    // Durable stop settlement precedes the Runtime consumer's asynchronous closeout.
+    await waitFor(() => core.workExecution.settleDispatch(fixture.projectId, fixture.runId)?.decision === 'replayed');
     expect(fixture.query('SELECT status FROM attempts')).toEqual({ status: 'cancelled' });
     expect(readRun(fixture)).toMatchObject({ status: 'cancelled' });
     expect(count(fixture, "SELECT COUNT(*) AS n FROM execution_slot_claims WHERE state IN ('held', 'quarantined')")).toBe(0);
     const released = fixture.query('SELECT id, state, reason, settled_at FROM run_dispatch_claims') as
       { id: string; state: string; reason: string | null; settled_at: number | null };
-    expect(released).toMatchObject({ id: held.id, state: 'released', reason: null });
+    expect(released).toMatchObject({ id: held.id, state: 'released', reason: 'workflow_stop_confirmed' });
     expect(released.settled_at).not.toBeNull();
     expect(heldSlot.id).not.toBe('');
     expect(core.workExecution.dispatchState(fixture.projectId, fixture.runId))
       .toMatchObject({ state: 'cancelled', blockingReason: null, claimState: 'released',
-        settlement: { decision: 'released' } });
+        settlement: { decision: 'replayed' } });
     // 取消现场保留：worktree 以 halted 之外的 retained 结果收尾，可复用现场。
     const retained = fixture.query(
       `SELECT o.status AS status, r.result_json AS result_json FROM workspace_operations o

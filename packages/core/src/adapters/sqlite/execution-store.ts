@@ -378,12 +378,12 @@ export interface SqliteExecutionAccess {
   /** 同 Feature 当前活动 Run（迁移 v9 条件唯一索引同源活动集；无则 null）。 */
   getActiveExecutionRunInTransaction(projectId: string, featureId: string): RunRecord | null;
   /**
-   * P05-1 / F-003：同项目任意活动 Run（规划/编码互斥的项目 Work 门控读取；
+   * 同项目任意活动 Run 的兼容读取（不代表项目内不同 Feature 互斥；
    * 迁移 v9 活动集同源，含 queued/running/pausing/paused/cancelling/interrupted
    * ——未确认停止不是可绕过的终态；无则 null）。
    */
   getActiveProjectExecutionRunInTransaction(projectId: string): RunRecord | null;
-  /** 同 Phase 当前活动 Batch（迁移 v9 条件唯一索引同源活动集；无则 null）。 */
+  /** 同 Phase 当前活动编码 Batch（v88 排除独立规划 Batch；无则 null）。 */
   getActivePhaseExecutionBatchInTransaction(projectId: string, phaseId: string): ExecutionBatchRecord | null;
   /** 派发计数原子递增（runs_created+1/revision+1/updated_at；仅非终态 Batch 命中）。 */
   recordExecutionRunDispatchInTransaction(projectId: string, batchId: string): ExecutionBatchRecord;
@@ -688,10 +688,10 @@ export function createSqliteExecutionAccess(
     const activeStatuses = EXECUTION_ACTIVE_STATUSES as readonly string[];
     const activeBatch = db
       .prepare(
-        `SELECT id FROM execution_batches WHERE project_id = ? AND phase_id = ? AND status IN (${ACTIVE_PLACEHOLDERS})`,
+        `SELECT id FROM execution_batches WHERE project_id = ? AND phase_id = ? AND json_type(config_snapshot, '$.planning') IS NULL AND status IN (${ACTIVE_PLACEHOLDERS})`,
       )
       .get(valid.projectId, valid.phaseId, ...activeStatuses) as { id: string } | undefined;
-    if (activeBatch !== undefined) {
+    if (activeBatch !== undefined && valid.configSnapshot.planning === undefined) {
       throw new StorageError(
         'conflict',
         operation,
@@ -1057,7 +1057,7 @@ export function createSqliteExecutionAccess(
     const activeStatuses = EXECUTION_ACTIVE_STATUSES as readonly string[];
     const row = session.database
       .prepare<unknown[], ExecutionBatchSqlRow>(
-        `${SELECT_BATCH} WHERE project_id = ? AND phase_id = ? AND status IN (${ACTIVE_PLACEHOLDERS}) ORDER BY id LIMIT 1`,
+        `${SELECT_BATCH} WHERE project_id = ? AND phase_id = ? AND json_type(config_snapshot, '$.planning') IS NULL AND status IN (${ACTIVE_PLACEHOLDERS}) ORDER BY id LIMIT 1`,
       )
       .get(projectId, phaseId, ...activeStatuses) as ExecutionBatchSqlRow | undefined;
     return row === undefined ? null : batchFromRow(row, operation);
@@ -1637,7 +1637,7 @@ export function createSqliteExecutionAccess(
         used: reason.used,
       });
     }
-    // Task 层：代码尝试上限（副本 maxCodeAttempts 为权威，缺省含首次共三次）与
+    // Task 层：代码尝试上限（副本 maxCodeAttempts 为权威，缺省由共享常量解析）与
     // 总 Attempt 上限（executionLimits.maxAttemptsPerTask 由受信 Core 解析后传入）。
     const caps = resolveTaskAttemptCaps(
       {
@@ -2086,7 +2086,7 @@ export function createSqliteExecutionAccess(
     assertOpen(operation);
     assertInTransaction(operation);
     const raw = requirePlainObject(input, { operation }, 'input');
-    rejectUnknownKeys(raw, ['projectId', 'targetKind', 'targetId', 'expectedRevision', 'workspace'], { operation }, 'input');
+    rejectUnknownKeys(raw, ['projectId', 'targetKind', 'targetId', 'expectedRevision', 'workspace', 'allowRepairFailedRecovery'], { operation }, 'input');
     const projectId = validateStableId(raw.projectId, { operation }, 'projectId');
     const targetId = validateStableId(raw.targetId, { operation }, 'targetId');
     if (raw.targetKind !== 'run' && raw.targetKind !== 'batch' && raw.targetKind !== 'feature') {
@@ -2192,11 +2192,12 @@ export function createSqliteExecutionAccess(
     if (targetKind === 'run') {
       const run = getExecutionRunInTransaction(projectId, targetId);
       const batch = getExecutionBatchInTransaction(projectId, run.batchId);
-      if (isExecutionTerminalStatus(run.status)) {
+      const repairFailedRecovery = raw.allowRepairFailedRecovery === true && run.status === 'failed' && run.reason === 'repair_failed';
+      if (isExecutionTerminalStatus(run.status) && !repairFailedRecovery) {
         return { outcome: 'already_terminal', targetKind, targetId, batchId: batch.id, featureId: run.featureId,
           status: run.status, revision: run.revision, runIds: [], eventId: null };
       }
-      if (run.status !== 'paused' || !['queued', 'running', 'paused'].includes(batch.status)) {
+      if ((run.status !== 'paused' && !repairFailedRecovery) || !['queued', 'running', 'paused'].includes(batch.status)) {
         conflict('not_resumable', { runStatus: run.status, batchStatus: batch.status });
       }
       if (run.revision !== expectedRevision) {
@@ -2204,13 +2205,32 @@ export function createSqliteExecutionAccess(
       }
       verifyNoOccupancy([run.id]);
       verifyWorkspace(run.featureId);
+      if (repairFailedRecovery) {
+        const closeout = session.database.prepare(`SELECT 1 FROM feature_closeouts
+          WHERE project_id=? AND run_id=? AND feature_id=? AND stage='failed' AND reason='repair_failed'`)
+          .get(projectId, run.id, run.featureId);
+        const tasks = session.database.prepare(`SELECT status,manual_block FROM tasks WHERE project_id=? AND feature_id=?`)
+          .all(projectId, run.featureId) as { status: string; manual_block: number }[];
+        const unsafe = session.database.prepare(`SELECT id FROM verification_batches WHERE project_id=? AND feature_id=? AND status='running'
+          UNION ALL SELECT id FROM git_operations WHERE project_id=? AND feature_id=? AND (status IN ('pending','unknown') OR delivery_status='pending')
+          UNION ALL SELECT id FROM workspace_operations WHERE project_id=? AND feature_id=? AND status IN ('pending','reconcile_required') LIMIT 1`)
+          .get(projectId, run.featureId, projectId, run.featureId, projectId, run.featureId);
+        if (!closeout || tasks.length === 0 || tasks.some(task => task.status !== 'passed' || task.manual_block !== 0)
+          || unsafe || run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null
+          || run.endedAtUtcMs === null) conflict('not_resumable');
+      }
+      resumeBlockedFeatureCloseout(session,projectId,run.id);
+      const recoveryEventId = repairFailedRecovery ? appendExecutionEventInTransaction({ projectId,
+        eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE, aggregateType: 'run', aggregateId: run.id,
+        aggregateRevision: expectedRevision + 1, payload: { resumed: true,
+          recovery: { kind: 'feature_repair_failed', priorRevision: run.revision, priorEndedAt: run.endedAtUtcMs } } }) : null;
       const changed = session.database.prepare(`UPDATE runs SET status = 'queued', reason = NULL,
-        pause_requested_at = NULL, revision = revision + 1, updated_at = ?
-        WHERE project_id = ? AND id = ? AND revision = ? AND status = 'paused'`)
+        pause_requested_at = NULL, ended_at = NULL, revision = revision + 1, updated_at = ?
+        WHERE project_id = ? AND id = ? AND revision = ?
+          AND (status = 'paused' OR (status = 'failed' AND reason = 'repair_failed'))`)
         .run(timestamp, projectId, run.id, expectedRevision);
       if (changed.changes !== 1) conflict('stale_revision', { expectedRevision, actualRevision: run.revision });
-      resumeBlockedFeatureCloseout(session,projectId,run.id);
-      const eventId = appendExecutionEventInTransaction({ projectId, eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE,
+      const eventId = recoveryEventId ?? appendExecutionEventInTransaction({ projectId, eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE,
         aggregateType: 'run', aggregateId: run.id, aggregateRevision: expectedRevision + 1, payload: { resumed: true } });
       if (batch.status === 'paused' || batch.status === 'queued') {
         const batchChanged = session.database.prepare(`UPDATE execution_batches SET status = 'running', reason = NULL,

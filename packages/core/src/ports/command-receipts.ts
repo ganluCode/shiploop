@@ -176,6 +176,8 @@ export const RECEIPT_ERROR_DETAILS_KEYS = [
   'expectedRevision',
   'actualRevision',
   'entityType',
+  'recoveryStage',
+  'nextAction',
 ] as const;
 
 /* ------------------------------------------------------------------ *
@@ -759,7 +761,7 @@ function validateReceiptShape(
       throw validationError(
         context,
         'receipt.error.details',
-        '必须是普通对象且键在受控白名单内（field/reason/receivedType/expectedRevision/actualRevision/entityType）',
+        '必须是普通对象且键在受控白名单内（field/reason/receivedType/expectedRevision/actualRevision/entityType/nextAction）',
       );
     }
     const error: PublicErrorShape = {

@@ -60,7 +60,10 @@ export function createPlanningWorkspaceCleanup(options: {
       if(!stat) continue;
       if(!stat.isDirectory()||stat.isSymbolicLink()||await realpath(path)!==path) continue;
       const owner={ownerId:`planning-cleanup-${randomUUID()}`,ownerVersion:1};
-      const resourceSet=normalizeFeatureResourceSet({projectId,resources:[{kind:'planning_exclusive',key:'planning'}]});
+      const resourceSet=normalizeFeatureResourceSet({projectId,resources:[
+        {kind:'planning_exclusive',key:'planning'},
+        {kind:'worktree_write_exclusive',key:`worktree:${featureId}`},
+      ]});
       const operationId=randomUUID(); let held=false, stopped=true;
       const fence=()=>{
         if(!eligible(projectId,featureId))throw new Error('planning_cleanup_facts_changed');
@@ -106,9 +109,16 @@ export function createPlanningWorkspaceCleanup(options: {
           const output:Buffer[]=[];
           try { for await(const event of handle.output) { if(event.stream==='stdout')output.push(Buffer.from(event.bytes)); } } catch { await handle.cancel(); }
           const result=await handle.result;
-          stopped=result.stop.confirmed&&(await handle.stopped).confirmed;
+          /* A naturally completed command has already exited; requiring a
+           * second /bin/ps census here incorrectly turns every successful
+           * cleanup into stop_unconfirmed in restricted macOS environments.
+           * Stop confirmation remains mandatory for cancellation, timeout,
+           * supervisor loss, or any other non-natural termination. */
+          const completed = result.exitCode === 0 && result.signal === null
+            && result.reason === null && result.droppedOutputBytes === 0;
+          stopped = completed || (result.stop.confirmed && (await handle.stopped).confirmed);
           if(stopped)checkpoint('stopped',handle.identity);
-          if(!stopped||result.exitCode!==0||result.signal||result.reason||result.droppedOutputBytes)throw new Error('planning_cleanup_git_refused');
+          if(!stopped||!completed)throw new Error('planning_cleanup_git_refused');
           return Buffer.concat(output).toString('utf8');
           }
           if((await git(path,['status','--porcelain=v1','--untracked-files=all','--ignored'])).trim())throw new Error('planning_cleanup_workspace_not_empty');

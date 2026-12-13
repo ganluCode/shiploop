@@ -338,6 +338,7 @@ describe('P05-1 / F-010 规划重启核对与显式恢复', () => {
     /* 候选真实登记（保留既有草稿 t-1，避免删除有宿主执行历史的成员），
      * 随后模拟崩溃窗口 B：结算制品已发布、生命周期事务未提交。 */
     const keepDraftBody = f.candidateBody({
+      taskVerification: ['t-1', 'p-1'].map(taskId => ({ taskId, checkRefs: ['unit-core'], moduleRefs: ['core'], intent: { kind: 'reuse' } })),
       plan: {
         schemaVersion: 1,
         feature: { title: '规划后的交付计划', description: null, labels: [], sourceRefs: [] },

@@ -102,7 +102,7 @@
     ], 'DAG 准备已修复误读主目录当前 HEAD 的问题；公共授权基线与前驱交付 SHA 是不同身份。');
   gate('slots', '存在可用的并发槽位和资源？', ['scheduler', 'dispatch', 'integrationContext'],
     ['配置：Batch maxConcurrentFeatures、项目/全局执行上限', '元数据：claim/slot、lease state、owner/version、过期时间', '资源：Feature code、worktree writer、migration、contract、Git 公共元数据'],
-    ['同时满足 DAG 就绪、正式并发上限和资源互斥；认领时原子登记 Attempt 与资源。', '多个 Feature 可以并发；同一工作区写入和冲突资源仍串行。', '同一 Host 的 Runtime 已写入终态、但监督收尾 Promise 尚未完成时，扫描与心跳延后派发结算，显示 runtime_settlement_pending；避免把停止核验和备用切换前的临时工作区隔离当成遗留未知停止。此等待不延长租约、不释放资源；收尾完成或拒绝后重新按持久证据判断。'], [
+    ['编码要求 DAG 就绪；不同 Feature 的 Planner 独立规划，不等待编码前驱。Planner 与编码共用项目当前 maxConcurrentWorks，编码 Batch 另受批准快照容量约束；认领时原子登记 Attempt 与资源。', '多个 Feature 可以并发；同一工作区写入和冲突资源仍串行。held/quarantined 均占槽，满额排队不创建 Attempt；释放后补扫补位，重复扫描运行中的 Planner 不重准备或改写失败原因。', '同一 Host 的 Runtime 已写入终态、但监督收尾 Promise 尚未完成时，扫描与心跳延后派发结算，显示 runtime_settlement_pending；避免把停止核验和备用切换前的临时工作区隔离当成遗留未知停止。此等待不延长租约、不释放资源；收尾完成或拒绝后重新按持久证据判断。'], [
       r('resource_busy / slot occupied', '正常占用或槽位已满', '其他合法执行占用所需资源。', 'queued 等待，不代表业务失败，也不代表所有任务没在跑。', '核对持有者与当前活跃 Attempt。', 'scheduling'),
       r('resource_quarantined / occupancy_unresolved', '隔离占用未证明停止', '租约到期、旧 writer/claim 状态未知。', '保留隔离；过期不能授权抢占。', '核对原进程与停止证据，走正式恢复。', 'resume'),
       r('budget_exhausted / stale claim', 'Attempt 额度或认领身份失效', '新 Attempt 所需预算不足，或准备后 owner/version/revision 改变。', '认领拒绝，不能重复启动模型。', '读取当前预算与 command/claim 回执。', 'resume'),

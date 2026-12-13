@@ -68,6 +68,50 @@ async function invoke(f: PlanningSubmitFixture, request: Record<string, unknown>
 }
 
 describe('P05-1 / F-006 规划候选受限提交', () => {
+  it('rejects unbound static review before publication and lets the Planner correct the same open context', async () => {
+    const f = fixture = await open();
+    const candidate = JSON.parse(f.candidateBody());
+    candidate.taskVerification = [
+      { taskId: 'p-1', checkRefs: [], intent: { kind: 'static_review', criteria: ['Review contracts'] } },
+      { taskId: 'p-2', checkRefs: ['unit-core'], intent: { kind: 'reuse' } },
+    ];
+    const rejected = asRejected(await invoke(f, f.request({ candidate: JSON.stringify(candidate) })));
+    expect(rejected.error.details).toMatchObject({ reason: 'task_static_review_required', field: 'taskVerification.p-1' });
+    expect(planningArtifacts(f)).toHaveLength(0);
+    candidate.taskVerification[0] = { taskId: 'p-1', checkRefs: ['unit-core'], intent: { kind: 'reuse' } };
+    expect(asCompleted(await invoke(f, f.request({ candidate: JSON.stringify(candidate) }))).status).toBe('completed');
+    expect(planningArtifacts(f)).toHaveLength(1);
+  });
+  it('rejects missing legacy Task verification before publishing a candidate', async () => {
+    const f = fixture = await open();
+    const candidate = JSON.parse(f.candidateBody());
+    candidate.taskVerification = candidate.taskVerification.slice(0, 1);
+    const rejected = asRejected(await invoke(f, f.request({ candidate: JSON.stringify(candidate) })));
+    expect(rejected.error.details).toMatchObject({ reason: 'planning_test_binding_missing', field: 'taskVerification.p-2' });
+    expect(planningArtifacts(f)).toHaveLength(0);
+  });
+  it('rechecks binding availability after publication if confirmed policy changes', async () => {
+    const f = fixture = await openPlanningSubmitFixture({
+      wrapPublisher: publisher => ({ publishArtifact: async input => {
+        const result = await publisher.publishArtifact(input);
+        const current = fixture!;
+        const row = current.session.database.prepare('SELECT payload FROM project_settings WHERE project_id=?')
+          .get(current.projectId) as { payload: string };
+        const payload = JSON.parse(row.payload);
+        payload.policies.verification.checkDefinitions[0].required = false;
+        // Isolated failure injection between artifact publication and the final binding transaction.
+        current.session.transactWrite('test.policyDrift', () => {
+          current.session.database.prepare('UPDATE project_settings SET payload=?,revision=revision+1 WHERE project_id=?')
+            .run(JSON.stringify(payload), current.projectId);
+        });
+        return result;
+      } }),
+    });
+    const receipt = asRejected(await invoke(f, f.request()));
+    expect(receipt.error.details).toMatchObject({ reason: 'planning_test_check_unavailable', field: 'taskVerification.p-1' });
+    expect(planningArtifacts(f)).toHaveLength(1);
+    expect(f.planningContext().status).toBe('open');
+  });
   it('accepts a future test target with full Task coverage and rejects executable metadata', async () => {
     const f = fixture = await open();
     const candidate = JSON.parse(f.candidateBody());

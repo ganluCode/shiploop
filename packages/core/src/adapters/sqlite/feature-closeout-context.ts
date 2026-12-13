@@ -21,7 +21,9 @@ import { readFinalizationScope } from '../../application/finalization-execution.
 import { readTaskEvidenceRunIds } from './task-evidence-runs.js';
 
 /** Only identity/selection records are read; no Session JSONL or mutable model files. */
-export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession, options: { resources: WorkResourceAccess; nowUtcMs?: () => number }) {
+export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession, options: {
+  resources: WorkResourceAccess; nowUtcMs?: () => number; allowPausedVerificationRecovery?: boolean;
+}) {
   const atomic = createSqliteAtomicCommandStore(session, options);
   const verification = createSqliteVerificationStore(session, options);
   const attempts = createSqliteAttemptAccess(session);
@@ -34,7 +36,9 @@ export function createSqliteFeatureCloseoutContext(session: SqliteStorageSession
         if (!session.database.inTransaction) throw new TypeError('closeout_context_requires_transaction');
         if (tx.getProject(projectId).status !== 'active') fail('project_not_active');
         const run = tx.getExecutionRun(projectId, runId), batch = tx.getExecutionBatch(projectId, run.batchId);
-        if (!['queued', 'running'].includes(run.status) || !['queued', 'running'].includes(batch.status)
+        const recovery = options.allowPausedVerificationRecovery === true && run.status === 'paused'
+          && run.reason === 'verification_outcome_unknown';
+        if ((!['queued', 'running'].includes(run.status) && !recovery) || !['queued', 'running'].includes(batch.status)
           || run.pauseRequestedAtUtcMs !== null || batch.pauseRequestedAtUtcMs !== null) fail('run_control_blocked');
         const plan = tx.getFeaturePlan(projectId, run.featureId);
         if (!plan.tasks.length || plan.tasks.some(task => task.status !== 'passed')) fail('tasks_not_passed');

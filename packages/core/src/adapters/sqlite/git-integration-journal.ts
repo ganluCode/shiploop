@@ -59,12 +59,18 @@ export function createSqliteGitIntegrationJournal(session: SqliteStorageSession,
           && value.steps[previous.steps.length]?.parentBefore === previous.workspace?.currentHead;
         const resolvedUnknown = reconciled === true && previous.outcome === 'unknown'
           && ['merging', 'pending_verification'].includes(value.outcome);
+        const refreshedConflict = reconciled === true && previous.outcome === 'blocked'
+          && previous.reason === 'merge_conflict' && value.outcome === 'blocked' && value.reason === 'merge_conflict'
+          && previous.workspace !== null && value.workspace !== null && value.workspace.facts.unresolvedPaths.length > 0
+          && isDeepStrictEqual(previous.steps, value.steps)
+          && isDeepStrictEqual({ ...previous.workspace, facts: { ...previous.workspace.facts,
+            statusPorcelain: value.workspace.facts.statusPorcelain } }, value.workspace);
         const retriedPreparation = reconciled === true && previous.outcome === 'blocked'
           && previous.reason === 'source_dirty' && previous.workspace === null && previous.steps.length === 0
           && value.steps.length === 0 && ((value.outcome === 'merging' && value.workspace?.status === 'ready'
             && value.workspace.currentHead === operation.intent.expectedHead)
             || (value.outcome === 'blocked' && value.workspace === null));
-        if ((!resolvedConflict && !resolvedUnknown && !retriedPreparation && previous.outcome !== 'merging') || value.steps.length < previous.steps.length
+        if ((!resolvedConflict && !resolvedUnknown && !refreshedConflict && !retriedPreparation && previous.outcome !== 'merging') || value.steps.length < previous.steps.length
           || !isDeepStrictEqual(previous.steps, value.steps.slice(0, previous.steps.length))) fail('observation_conflict');
       }
       const row = db.prepare('SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM git_integration_observations WHERE project_id = ? AND operation_id = ?')

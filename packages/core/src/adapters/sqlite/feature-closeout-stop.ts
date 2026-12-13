@@ -8,7 +8,7 @@ import type { SqliteStorageSession } from './session.js';
 import type { FeatureCloseoutLease } from './feature-closeout-lease.js';
 import { transactSqliteConsistentRead } from './state-store.js';
 import { readTaskEvidenceRunIds, recoveredTaskEvidence } from './task-evidence-runs.js';
-import { debugEvent } from '../../application/execution-debug.js';
+import { debugError, debugEvent } from '../../application/execution-debug.js';
 
 type StopRow = { task_id: string; status: string; manual_block: number; execution_version: number;
   attempt_id: string | null; run_id: string; session_id: string; invocation_id: string;
@@ -21,6 +21,7 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
   assertLease(token: FeatureCloseoutLease): void;
   artifacts: Pick<ArtifactVerifier, 'readVerifiedContent'>;
   processes: Pick<CommandProcessPort, 'recoverStop'>;
+  onRejected?: (facts: Readonly<Record<string, unknown>>) => void;
 }): WorkResourceStopVerifier {
   const evidence = new WeakMap<object, WorkResourceSnapshot>();
   const { session, key } = options;
@@ -58,6 +59,7 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
       ORDER BY t.id LIMIT 101`).all(key.projectId, key.featureId) as StopRow[]);
   return {
     async verify(snapshot) {
+      let stage = 'repair_stop';
       try {
         const runIds = allowedRunIds();
         const repairs = session.database.prepare(`SELECT process_identity,status,stop_confirmed FROM feature_repair_attempts
@@ -67,6 +69,7 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
           if (!repair.stop_confirmed || !['completed', 'failed', 'interrupted'].includes(repair.status)) return null;
           if (repair.process_identity && !(await options.processes.recoverStop?.(JSON.parse(repair.process_identity)))?.confirmed) return null;
         }
+        stage = 'task_stop';
         options.assertLease(options.token);
         if (options.token.signal.aborted || snapshot.identity.projectId !== key.projectId || snapshot.leases.length !== 0
           || snapshot.processIdentity !== null) return null;
@@ -89,11 +92,14 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
         }
         // Retained Verifier identities may have descendants even after an old
         // CheckResult was saved. Probe exact persisted identities, never PID alone.
+        const allowedPlaceholders = [...runIds].map(() => '?').join(',');
         const processes = session.database.prepare(`SELECT p.process_identity FROM verification_processes p
-          JOIN verification_batches b ON b.id=p.batch_id WHERE b.project_id=? AND b.feature_id=?
-          ORDER BY p.batch_id,p.check_key LIMIT 257`).all(key.projectId, key.featureId) as { process_identity: string }[];
+          JOIN verification_batches b ON b.id=p.batch_id
+          WHERE b.project_id=? AND b.feature_id=? AND b.run_id IN (${allowedPlaceholders})
+          ORDER BY p.batch_id,p.check_key LIMIT 257`).all(key.projectId, key.featureId, ...runIds) as { process_identity: string }[];
         if (processes.length > 256 || !options.processes.recoverStop) return null;
         const seen = new Set<string>();
+        stage = 'verification_process_stop';
         for (const row of processes) {
           options.assertLease(options.token);
           const identity = validateWorkProcessIdentity(JSON.parse(row.process_identity));
@@ -102,16 +108,22 @@ export function createSqliteFeatureCloseoutStopVerifier(options: {
           seen.add(id);
           const stopped = await options.processes.recoverStop(identity);
           if (!stopped.confirmed) {
+            options.onRejected?.({ stage, reason: 'verification_process_not_stopped',
+              pid: identity.pid, processGroupId: identity.processGroupId, launchId: identity.launchId });
             debugEvent('feature.stop.rejected', { ...key, reason: 'verification_process_not_stopped',
               pid: identity.pid, processGroupId: identity.processGroupId, launchId: identity.launchId });
             return null;
           }
         }
+        stage = 'post_stop_lease';
         options.assertLease(options.token);
         if (stableStringify(rows()) !== stableStringify(before)
           || stableStringify([...allowedRunIds()]) !== stableStringify([...runIds])) return null;
         const token = Object.freeze({}); evidence.set(token, structuredClone(snapshot)); return token;
-      } catch (error) { debugEvent('feature.stop.rejected',key,'error',error); return null; }
+      } catch (error) {
+        options.onRejected?.({ stage, ...debugError(error) });
+        debugEvent('feature.stop.rejected', { ...key, stage }, 'error', error); return null;
+      }
     },
     inspect(token) {
       const snapshot = token !== null && typeof token === 'object' ? evidence.get(token) : undefined;

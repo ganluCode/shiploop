@@ -7,16 +7,20 @@ const operation = 'FeatureCloseout';
 /** Called only by the authorized resume transaction after occupancy/CAS checks. */
 export function resumeBlockedFeatureCloseout(session: SqliteStorageSession, projectId: string, runId: string): void {
   if (!session.database.inTransaction) throw new TypeError('closeout_resume_requires_transaction');
-  const repairCloseout = session.database.prepare(`SELECT input_digest,repair_count FROM feature_closeouts
+  const repairCloseout = session.database.prepare(`SELECT input_digest,repair_count,max_repairs FROM feature_closeouts
     WHERE project_id=? AND run_id=? AND stage='reconcile_required'
       AND reason IN ('repair_outcome_unknown','repair_stop_unconfirmed')`).get(projectId, runId) as
-    { input_digest: string; repair_count: number } | undefined;
-  if (repairCloseout) {
+    { input_digest: string; repair_count: number; max_repairs: number } | undefined;
+  const failedCloseout = session.database.prepare(`SELECT input_digest,repair_count,max_repairs FROM feature_closeouts
+    WHERE project_id=? AND run_id=? AND stage='failed' AND reason='repair_failed'`).get(projectId, runId) as
+    { input_digest: string; repair_count: number; max_repairs: number } | undefined;
+  const closeout = repairCloseout ?? failedCloseout;
+  if (closeout) {
     const repairs = session.database.prepare(`SELECT ordinal,input_digest,status,stop_confirmed FROM feature_repair_attempts
       WHERE project_id=? AND run_id=? ORDER BY ordinal LIMIT 4`).all(projectId, runId) as
       { ordinal: number; input_digest: string; status: string; stop_confirmed: number }[];
-    if (repairs.length !== repairCloseout.repair_count || repairs.length < 1 || repairs.length > 3
-      || repairs.some((repair, index) => repair.ordinal !== index + 1 || repair.input_digest !== repairCloseout.input_digest
+    if (repairs.length !== closeout.repair_count || repairs.length < 1 || repairs.length > closeout.max_repairs
+      || repairs.some((repair, index) => repair.ordinal !== index + 1 || repair.input_digest !== closeout.input_digest
         || repair.stop_confirmed !== 1 || !['completed', 'failed', 'interrupted'].includes(repair.status))) {
       reject('repair_reconciliation_required');
     }
@@ -25,6 +29,8 @@ export function resumeBlockedFeatureCloseout(session: SqliteStorageSession, proj
     session.database.prepare(`UPDATE feature_closeouts SET stage='pending',reason=NULL,revision=revision+1
       WHERE project_id=? AND run_id=? AND stage='reconcile_required'
         AND reason IN ('repair_outcome_unknown','repair_stop_unconfirmed')`).run(projectId, runId);
+    session.database.prepare(`UPDATE feature_closeouts SET stage='pending',reason=NULL,revision=revision+1
+      WHERE project_id=? AND run_id=? AND stage='failed' AND reason='repair_failed'`).run(projectId, runId);
   }
   session.database.prepare(`UPDATE feature_closeouts SET stage='verified',reason=NULL,revision=revision+1
     WHERE project_id=? AND run_id=? AND stage='blocked' AND evidence_ref IS NOT NULL

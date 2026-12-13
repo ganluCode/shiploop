@@ -1,4 +1,5 @@
 import { mergeEffectiveSettings } from '../../application/effective-settings.js';
+import { PLANNING_VALIDATION_PRINCIPAL } from '../../application/planning-result-validation.js';
 import { computeFeatureCheckPolicyDigest } from '../../ports/plan-approval-verification.js';
 import { checkAvailableForTask } from '../../ports/task-verification-policy.js';
 import { createSqliteStateAccess } from './state-store.js';
@@ -570,7 +571,17 @@ export function createSqlitePlanningContextStore(
       const checks = (policy?.checkDefinitions ?? []).flatMap(check =>
         check.scope !== 'project' && checkAvailableForTask(policy ?? {}, check, feature.id)
           ? [{ id: check.checkKey, scope: check.scope }] : []);
-      return { context, planningTask, feature, run, locale: effective.locale, verificationCatalog: {
+      const previous = session.database.prepare(`SELECT attempts.id,attempts.diagnostic_ref,command_receipts.result_json
+        FROM attempts JOIN command_receipts ON command_receipts.command_id=attempts.id
+          AND command_receipts.principal_id=? AND command_receipts.project_id=attempts.project_id
+        WHERE attempts.project_id=? AND attempts.run_id=? AND attempts.task_id=? AND attempts.status='failed'
+          AND json_extract(command_receipts.result_json,'$.validation.outcome')='content_failure'
+        ORDER BY attempts.number DESC LIMIT 1`).get(PLANNING_VALIDATION_PRINCIPAL, validProjectId, run.id, planningTask.id) as
+          { id: string; diagnostic_ref: string; result_json: string } | undefined;
+      const feedback = previous ? JSON.parse(previous.result_json).validation as { reason: string; field?: string } : undefined;
+      return { context, planningTask, feature, run, locale: effective.locale,
+        ...(previous && feedback ? { rework: { previousAttemptId: previous.id, evidenceRef: previous.diagnostic_ref,
+          reason: feedback.reason, ...(feedback.field ? { field: feedback.field } : {}) } } : {}), verificationCatalog: {
         policyDigest: computeFeatureCheckPolicyDigest(policy),
         checks: checks.sort((a, b) => a.id.localeCompare(b.id)),
         modules: (policy?.modules ?? []).map(module => module.moduleKey).sort(),

@@ -55,9 +55,11 @@ import { SESSION_COLUMNS, workSessionRecordFromRow } from './work-session-store.
 import type { SessionRow } from './work-session-store.js';
 import { VERIFICATION_BATCH_COLUMNS, CHECK_RESULT_COLUMNS, verificationBatchRecordFromRow, checkResultRecordFromRow } from './verification-store.js';
 import type { VerificationBatchRow, CheckResultRow } from './verification-store.js';
+import type { CheckResultRecord, VerificationBatchRecord } from '../../ports/verification-store.js';
 import { GIT_OPERATION_COLUMNS, gitOperationRecordFromRow } from './git-operations.js';
 import type { GitOperationRow } from './git-operations.js';
 import { transactSqliteConsistentRead } from './state-store.js';
+import { reworkFailureFingerprint } from '../../application/rework-progress.js';
 import type { SqliteStorageSession } from './session.js';
 
 const OPERATION = 'ResultDiagnosticsQueryStore';
@@ -209,13 +211,17 @@ export function createSqliteResultDiagnosticsQueryStore(
       `SELECT ${VERIFICATION_BATCH_COLUMNS} FROM verification_batches
        WHERE project_id = ? AND task_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`).get(projectId, attempt.taskId);
     let verification: ResultDiagnosticsRow['verification'] = null;
+    let currentVerificationRecord: VerificationBatchRecord | null = null;
+    let currentCheckRecords: CheckResultRecord[] = [];
     let verificationChecksTruncated = false;
     if (verificationRow !== undefined) {
       const batch = verificationBatchRecordFromRow(verificationRow);
+      currentVerificationRecord = batch;
       const checkRows = db.prepare<[string, string, number], CheckResultRow>(
         `SELECT ${CHECK_RESULT_COLUMNS} FROM check_results WHERE project_id = ? AND batch_id = ? ORDER BY id LIMIT ?`)
         .all(projectId, batch.id, RESULT_DIAGNOSTICS_VERIFICATION_CHECKS_MAX_COUNT + 1);
       verificationChecksTruncated = checkRows.length > RESULT_DIAGNOSTICS_VERIFICATION_CHECKS_MAX_COUNT;
+      currentCheckRecords = checkRows.map(checkResultRecordFromRow);
       verification = {
         batchId: batch.id,
         operation: batch.operation,
@@ -226,6 +232,42 @@ export function createSqliteResultDiagnosticsQueryStore(
           return { checkKey: record.checkKey, status: record.status, outputArtifactId: record.outputArtifactId };
         }),
       };
+    }
+
+    let reworkComparison: ResultDiagnosticsRow['reworkComparison'] = null;
+    const rework = attempt.inputSnapshot.rework;
+    if (rework !== null && rework !== undefined) {
+      const previous = db.prepare<[string, string], AttemptRow>('SELECT * FROM attempts WHERE project_id=? AND id=?')
+        .get(projectId, rework.previousAttemptId);
+      if (previous !== undefined && previous.task_id === attempt.taskId) {
+        const previousBatchRow = db.prepare<[string, string], VerificationBatchRow>(
+          `SELECT ${VERIFICATION_BATCH_COLUMNS} FROM verification_batches WHERE project_id=? AND attempt_id=? ORDER BY created_at DESC,id DESC LIMIT 1`)
+          .get(projectId, previous.id);
+        let previousBatch: VerificationBatchRecord | null = null;
+        let previousChecks: CheckResultRecord[] = [];
+        if (previousBatchRow !== undefined) {
+          previousBatch = verificationBatchRecordFromRow(previousBatchRow);
+          previousChecks = db.prepare<[string], CheckResultRow>(
+            `SELECT ${CHECK_RESULT_COLUMNS} FROM check_results WHERE batch_id=? ORDER BY id`).all(previousBatch.id).map(checkResultRecordFromRow);
+        }
+        const fingerprint = (batch: VerificationBatchRecord | null, checks: readonly CheckResultRecord[]) => batch === null ? null
+          : reworkFailureFingerprint({ codeDigest: batch.codeDigest, policyDigest: batch.policyDigest,
+            environment: batch.environmentSummary,
+            checks: checks.map(check => ({ checkKey: check.checkKey, status: check.status, exitCode: check.exitCode,
+              signal: check.signal, timedOut: check.timedOut, outputTail: check.outputTail })) });
+        const previousFailed = new Set(previousChecks.filter(check => check.status === 'failed').map(check => check.checkKey));
+        const currentFailed = new Set(currentCheckRecords.filter(check => check.status === 'failed').map(check => check.checkKey));
+        reworkComparison = {
+          previousAttemptId: previous.id,
+          previousCodeDigest: previousBatch?.codeDigest ?? null,
+          currentCodeDigest: currentVerificationRecord?.codeDigest ?? null,
+          previousVerificationBatchId: previousBatch?.id ?? null,
+          currentVerificationBatchId: currentVerificationRecord?.id ?? null,
+          sameFailureFingerprint: previousBatch === null || currentVerificationRecord === null ? null
+            : fingerprint(previousBatch, previousChecks) !== null && fingerprint(previousBatch, previousChecks) === fingerprint(currentVerificationRecord, currentCheckRecords),
+          repeatedCheckKeys: [...currentFailed].filter(key => previousFailed.has(key)).sort(),
+        };
+      }
     }
 
     const gitRows = db.prepare<[string, string, number], GitOperationRow>(
@@ -298,6 +340,7 @@ export function createSqliteResultDiagnosticsQueryStore(
       evidence,
       evidenceTruncated,
       recorder,
+      reworkComparison,
     };
   }
 

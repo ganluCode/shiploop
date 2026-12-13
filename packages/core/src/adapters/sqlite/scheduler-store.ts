@@ -245,8 +245,9 @@ export function createSqliteSchedulerStore(session: SqliteStorageSession, option
         const timestamp = now();
         if (!Number.isSafeInteger(timestamp) || timestamp < 1) throw new TypeError('Invalid scheduler clock');
         session.database.prepare(`UPDATE runs SET reason = ?, updated_at = ?, revision = revision + 1
-          WHERE project_id = ? AND id = ? AND status IN (${ACTIVE_STATUSES.map(() => '?').join(',')})
-            AND (reason IS NULL OR reason <> ?)`).run(reason, timestamp, projectId, runId, ...ACTIVE_STATUSES, reason);
+          WHERE project_id = ? AND id = ? AND status IN ('queued', 'running')
+            AND pause_requested_at IS NULL
+            AND (reason IS NULL OR reason <> ?)`).run(reason, timestamp, projectId, runId, reason);
       });
     },
     isFinalVerificationHandoffClaimed(projectId: string, runId: string): boolean {

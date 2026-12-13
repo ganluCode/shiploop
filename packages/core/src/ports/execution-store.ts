@@ -884,6 +884,16 @@ export function validateExecutionEventAppendInput(
       payload = { schemaVersion: 1, status: rawPayload.status, resultCategory: rawPayload.resultCategory,
         resultRef: requireNullableId('resultRef'), batchId: requireVersionedId('batchId'), featureId: requireVersionedId('featureId') };
     }
+  } else if (eventType === EXECUTION_RUN_RESUMED_EVENT_TYPE && rawPayload.recovery !== undefined) {
+    rejectUnknownKeys(rawPayload, ['resumed', 'recovery'], context, 'payload');
+    const recovery = requirePlainObject(rawPayload.recovery, context, 'recovery');
+    rejectUnknownKeys(recovery, ['kind', 'priorRevision', 'priorEndedAt'], context, 'recovery');
+    if (rawPayload.resumed !== true || recovery.kind !== 'feature_repair_failed'
+      || !Number.isSafeInteger(recovery.priorRevision) || (recovery.priorRevision as number) < 1
+      || !Number.isSafeInteger(recovery.priorEndedAt) || (recovery.priorEndedAt as number) < 1) {
+      throw validationError(context, 'recovery', 'Feature repair recovery evidence is invalid');
+    }
+    payload = { resumed: true, recovery: { kind: recovery.kind, priorRevision: recovery.priorRevision, priorEndedAt: recovery.priorEndedAt } };
   } else if (spec.payloadKey === 'actionRequired') {
     rejectUnknownKeys(rawPayload, ['schemaVersion', 'action', 'itemId', 'reason'], context, 'payload');
     if (rawPayload.schemaVersion !== 1 || rawPayload.action !== 'manual_review' || rawPayload.reason !== 'approval_required') {

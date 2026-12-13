@@ -309,7 +309,8 @@ describe('P05-1 / F-011 规划详情与候选详情查询', () => {
             { id: 'p-2', title: '回归候选重放', acceptance: { criteria: ['重放不重复发布'] }, dependsOn: ['p-1'] },
           ],
         },
-        taskVerification: [{ taskId: 't-1', checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] }],
+        taskVerification: ['t-1', 'p-1', 'p-2'].map(taskId => ({ taskId,
+          checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] })),
       }),
     })) as CommandReceipt);
     terminalizePlanningRun(fresh);

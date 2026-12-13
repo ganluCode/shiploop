@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createFeatureCloseoutCoordinator } from '../application/feature-closeout.js';
 import { createFeatureCloseoutVerifier } from '../application/feature-closeout-verifier.js';
 import { createFeatureCloseoutDelivery } from '../application/feature-closeout-delivery.js';
@@ -33,7 +33,7 @@ import type { WorkRuntimeFactory } from './work-execution.js';
 import type { RuntimeCapabilityCatalog } from '../ports/runtime-capabilities.js';
 import type { ProjectResourceService } from '../application/project-resource-service.js';
 import { mergeEffectiveSettings } from '../application/effective-settings.js';
-import { debugEvent } from '../application/execution-debug.js';
+import { debugError, debugEvent } from '../application/execution-debug.js';
 
 type DeliveryDeps = Parameters<typeof createSqliteTaskCommitter>[0];
 
@@ -116,8 +116,10 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
         const inspector = await options.inspectorFor(projectId);
         const identity = { projectId, attemptId: context.anchor.id, owner: context.anchor.owner,
           hostInstanceId: context.anchor.hostInstanceId, executionVersion: context.anchor.executionVersion };
+        let stopFailure: Readonly<Record<string, unknown>> | null = null;
         const stopVerifier = createSqliteFeatureCloseoutStopVerifier({ session, key, token,
-          assertLease: value => leases.assertCurrent(value), artifacts, processes: options.processes });
+          assertLease: value => leases.assertCurrent(value), artifacts, processes: options.processes,
+          onRejected: facts => { stopFailure = facts; } });
         const executor = createFeatureNodeVerificationExecutor({ atomic, verification, processes: options.processes, reportTargets: 'check',
           artifacts: options.artifacts, files: options.files, nowUtcMs: now, stopControl: options.stopControl,
           confirmProcessIdentity: process => { assertCurrent(); return options.confirmProcessIdentity(projectId, process); },
@@ -266,9 +268,23 @@ export function assembleFeatureCloseout(options: Pick<DeliveryDeps,
             authorize: async () => { try { assertCurrent(); return { allowed: true, reason: 'authorized' }; }
               catch (error) { return { allowed: false, reason: reasonOf(error) }; } },
             verify: async ref => {
-              const result = await verifier.verify(ref);
-              if (await stopVerifier.verify(options.resources.read(identity)) === null) throw new Error('closeout_verifier_stop_unconfirmed');
-              return result;
+              let stage = 'feature_verifier';
+              try {
+                const result = await verifier.verify(ref);
+                stage = 'post_verification_stop';
+                if (await stopVerifier.verify(options.resources.read(identity)) === null) throw new Error('closeout_verifier_stop_unconfirmed');
+                return result;
+              } catch (error) {
+                debugEvent('feature.verification.failure', { ...key, stage }, 'error', error);
+                try {
+                  const content = Buffer.from(JSON.stringify({ schemaVersion: 1, kind: 'closeout-verification-failure',
+                    ...key, stage, error: debugError(error), stopFailure }));
+                  const diagnostic = await options.publisher.publishArtifact({ projectId, kind: 'diagnostic', mediaType: 'application/json',
+                    locator: `closeout/${runId}/${randomUUID()}.json`, expectedHash: createHash('sha256').update(content).digest('hex'), content: [content] });
+                  debugEvent('feature.verification.diagnostic', { ...key, stage, diagnosticRef: diagnostic.artifact.id });
+                } catch { /* Diagnostic publication cannot replace the original failure or relax isolation. */ }
+                throw error;
+              }
             }, complete: delivery.complete,
             repair: async (_ref, ordinal) => {
               assertCurrent();

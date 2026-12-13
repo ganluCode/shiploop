@@ -13,7 +13,7 @@ vi.mock('../../../packages/core/src/application/execution-debug.ts',async origin
   debugEvent:(_name:string,value:unknown)=>diagnostics.push(value),
 }));
 
-for(const mode of ['success','dirty','ignored','active','unknown-session','failed','baseline-drift','held','stopping','named-branch','missing-candidate','foreign-lease','unknown-command','new-planner'] as const) {
+for(const mode of ['success','dirty','ignored','active','unknown-session','failed','baseline-drift','held','stopping','named-branch','missing-candidate','foreign-lease','foreign-worktree','unknown-command','new-planner'] as const) {
   it(`safely cleans real detached Planner worktrees: ${mode}`,async()=>{
     diagnostics.length=0;
     const box=createTempSandbox('planning-cleanup-');
@@ -57,6 +57,7 @@ for(const mode of ['success','dirty','ignored','active','unknown-session','faile
       if(mode==='named-branch')git(['switch','-c','keep-branch'],path);
       if(mode==='missing-candidate')db.exec("UPDATE artifacts SET status='failed'");
       if(mode==='foreign-lease')db.prepare("INSERT INTO feature_resource_leases VALUES('foreign',1,?,1,1,?,'planning_exclusive','exclusive','lease','other',1,1,999999,'held',NULL,NULL)").run(projectId,`project:${projectId}:planning`);
+      if(mode==='foreign-worktree')db.prepare("INSERT INTO feature_resource_leases VALUES('foreign',1,?,1,1,?,'worktree_write_exclusive','exclusive','lease','other',1,1,999999,'held',NULL,NULL)").run(projectId,`project:${projectId}:worktree:${featureId}`);
       const session={database:db,isOpen:()=>true,transactWrite:(_op:string,fn:()=>unknown)=>db.transaction(fn)()};
       const release=vi.fn(async()=>{});
       const realProcesses=createCommandProcessAdapter();
@@ -79,7 +80,7 @@ for(const mode of ['success','dirty','ignored','active','unknown-session','faile
       expect(db.prepare('SELECT COUNT(*) n FROM planning_contexts').get()).toEqual({n:1});
       if(mode==='unknown-command'){
         expect(release).not.toHaveBeenCalled();
-        expect(db.prepare("SELECT COUNT(*) n FROM feature_resource_leases WHERE state='quarantined'").get()).toEqual({n:1});
+        expect(db.prepare("SELECT COUNT(*) n FROM feature_resource_leases WHERE state='quarantined'").get()).toEqual({n:2});
       }
       if(mode==='success'){
         expect(git(['worktree','list','--porcelain'],repo)).not.toContain(path);

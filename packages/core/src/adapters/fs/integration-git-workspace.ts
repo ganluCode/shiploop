@@ -86,6 +86,8 @@ function details(error: unknown): Readonly<Record<string, unknown>> {
 }
 
 export function createIntegrationGitWorkspace(options: {
+  /** DAG integration consumes frozen objects; final delivery protects the live checkout. */
+  readonly targetMode?: 'checkout' | 'frozen_commit';
   readonly commandProcess?: CommandProcessPort;
   readonly confirmProcessIdentity: ConfirmCommandProcessIdentity;
   readonly metadataLock?: GitPublicMetadataLock;
@@ -193,6 +195,9 @@ export function createIntegrationGitWorkspace(options: {
     const source = input.plan.target.canonicalPath;
     const commonDir = await safeRealpath(text((await run(source,
       ['rev-parse', '--path-format=absolute', '--git-common-dir'], input)).output).trim());
+    if (options.targetMode === 'frozen_commit') {
+      return { commonDir, head: input.plan.target.baseCommit, refs: '', remoteRefs: '', indexDigest: '', status: '' };
+    }
     const head = oid(text((await run(source, ['rev-parse', '--verify', 'HEAD^{commit}'], input)).output));
     const targetRef = await run(source, ['symbolic-ref', '--quiet', 'HEAD'], input, [0, 1]);
     if (targetRef.exitCode !== 0 && targetRef.exitCode !== 1) throw new IntegrationGitError('git_failed');
@@ -458,7 +463,63 @@ export function createIntegrationGitWorkspace(options: {
       return outcome(reason === 'stop_unconfirmed' ? 'unknown' : 'blocked', reason, workspace);
     }
   }
-  return { prepare, merge, cleanup, resume };
+  async function recoverMerge(input: IntegrationWorkspacePrepareInput, workspace: IntegrationWorkspaceHandle): Promise<IntegrationMergeOutcome> {
+    try {
+      if (options.targetMode !== 'frozen_commit' || input.integrationPath !== workspace.path
+        || !isDeepStrictEqual(input.plan, workspace.plan) || workspace.ownerId !== input.owner.ownerId
+        || workspace.ownerVersion !== input.owner.ownerVersion) throw new IntegrationGitError('workspace_not_owned');
+      const source = await verifyTarget(input);
+      const privateDir = await privateGitDir(input.integrationPath, input);
+      const state: State = { input, source, privateGitDir: privateDir, workspaceId: workspace.workspaceId };
+      if (!await markerMatches(state, workspace)) throw new IntegrationGitError('workspace_not_owned');
+      const next = input.plan.mergeOrder[workspace.steps.length];
+      const inputSha = input.plan.predecessors.find(parent => parent.featureId === next)?.delivery?.commitSha;
+      const expectedHead = workspace.steps.at(-1)?.commitSha ?? input.plan.target.baseCommit;
+      if (!next || !inputSha || workspace.currentHead !== expectedHead) throw new IntegrationGitError('input_not_approved');
+      const result = await withLock(input, input.integrationPath, async beforeLaunch => {
+        const current = await facts(input.integrationPath, input);
+        if (current.head !== expectedHead || current.unresolvedPaths.length) throw new IntegrationGitError('workspace_head_drift');
+        if (await lockPresent(privateDir, source.commonDir, input)) throw new IntegrationGitError('git_lock_present');
+        const mergeHead = oid(text((await run(input.integrationPath, ['rev-parse', '--verify', 'MERGE_HEAD'], input)).output));
+        if (mergeHead !== inputSha) throw new IntegrationGitError('input_not_approved');
+        const merged = await run(input.integrationPath, ['merge-tree', '--write-tree', expectedHead, inputSha], input, [0, 1], undefined, beforeLaunch);
+        if (merged.exitCode !== 0) throw new IntegrationGitError('merge_conflict');
+        const expectedTree = oid(text(merged.output));
+        const verifyTree = async () => {
+          const index = await run(input.integrationPath, ['write-tree'], input, [0], undefined, beforeLaunch);
+          const unstaged = await run(input.integrationPath, ['diff', '--quiet'], input, [0, 1]);
+          const untracked = await run(input.integrationPath, ['ls-files', '--others', '--exclude-standard', '-z'], input);
+          const head = oid(text((await run(input.integrationPath, ['rev-parse', '--verify', 'HEAD'], input)).output));
+          const parent = oid(text((await run(input.integrationPath, ['rev-parse', '--verify', 'MERGE_HEAD'], input)).output));
+          if (index.exitCode !== 0 || oid(text(index.output)) !== expectedTree || unstaged.exitCode !== 0
+            || untracked.output.length || head !== expectedHead || parent !== inputSha) throw new IntegrationGitError('workspace_dirty');
+        };
+        await verifyTree();
+        beforeLaunch();
+        await verifyTree();
+        const committed = await run(input.integrationPath, ['commit', '--no-gpg-sign', '--cleanup=verbatim', '--file=-'],
+          input, [0], Buffer.from(`Merge ${inputSha} into ShipLoop integration ${input.plan.integrationId}\n`), beforeLaunch);
+        if (committed.exitCode !== 0) throw new IntegrationGitError('merge_failed');
+        const after = await facts(input.integrationPath, input);
+        if (after.tree !== expectedTree || !isDeepStrictEqual(after.parents, [expectedHead, inputSha])
+          || after.statusPorcelain !== '') throw new IntegrationGitError('commit_facts_mismatch');
+        const steps = [...workspace.steps, { ordinal: workspace.steps.length + 1, featureId: next, inputSha,
+          parentBefore: expectedHead, parents: after.parents, commitSha: after.head, treeSha: after.tree, status: 'succeeded' as const }];
+        beforeLaunch();
+        await writeFile(join(privateDir, OWNER_FILE), JSON.stringify({ workspaceId: state.workspaceId,
+          ownerId: input.owner.ownerId, ownerVersion: input.owner.ownerVersion, planId: input.plan.integrationId,
+          targetBase: input.plan.target.baseCommit, steps }) + '\n', { mode: 0o600 });
+        return makeHandle(state, 'ready', after.head, steps, after);
+      });
+      states.set(workspace.workspaceId, state);
+      input.onStep?.(result);
+      return merge(result);
+    } catch (error) {
+      const reason = error instanceof IntegrationGitError ? error.reason : 'git_failed';
+      return { ...outcome(reason === 'stop_unconfirmed' || reason === 'operation_unknown' ? 'unknown' : 'blocked', reason, workspace, details(error)), steps: workspace.steps };
+    }
+  }
+  return { prepare, merge, cleanup, resume, recoverMerge };
 }
 
 export const createIntegrationWorkspace = createIntegrationGitWorkspace;

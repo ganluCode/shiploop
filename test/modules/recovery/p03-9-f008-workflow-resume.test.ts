@@ -437,6 +437,7 @@ describe('P03-9 / F-008 显式工作流 resume', () => {
       const signalsBefore = budget.box.services.signals.length;
       const receipt = await submit(budget, 'execution.resume', { runId: budget.ids.runId, batchId: null }, revision);
       expectRejected(receipt, 'budget_exhausted');
+      expect(receipt).toMatchObject({ error: { details: { nextAction: 'execution.budget.revise' } } });
       expect(readRun(budget, budget.ids.runId)).toMatchObject({ status: 'paused', pause_requested_at: NOW });
       expect(readBatch(budget, budget.ids.batchId)).toMatchObject({
         runtime_starts: 2, budget_revision: batch.budget_revision, budget_snapshot: batch.budget_snapshot,

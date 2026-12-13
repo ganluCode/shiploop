@@ -149,7 +149,15 @@ test('[case:locate-and-axes] batch/run/attempt/session selectors locate entries 
   expect(failed.gitOperationRefs).toEqual([]);
 
   const reworked = batchPage.records.find(r => r.attemptId === a2.id)!;
-  expect(reworked.rework).toEqual({ previousAttemptId: a1.id });
+  expect(reworked.rework).toMatchObject({
+    previousAttemptId: a1.id,
+    previousCodeDigest: expect.any(String),
+    currentCodeDigest: expect.any(String),
+    previousVerificationBatchId: 'verify-final',
+    currentVerificationBatchId: 'verify-final',
+    sameFailureFingerprint: false,
+    repeatedCheckKeys: [],
+  });
   expect(reworked.codeRef).toBe('code-a-2');
   expect(reworked.diagnosticRef).toBeNull();
   expect(reworked.recording).toMatchObject({ complete: true, gaps: [], watermark: 4, manifestRef: 'manifest-a2' });

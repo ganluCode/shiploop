@@ -112,7 +112,9 @@ const record: Check = object({
   runId: id,
   batchId: id,
   executionStage: stage,
-  rework: nullable(object({ previousAttemptId: id })),
+  rework: nullable(object({ previousAttemptId: id, previousCodeDigest: nullable(hash), currentCodeDigest: nullable(hash),
+    previousVerificationBatchId: nullable(id), currentVerificationBatchId: nullable(id),
+    sameFailureFingerprint: nullable(bool), repeatedCheckKeys: array(text, 32) })),
   recovery: nullable(object({ sourceAttemptId: nullable(id), selection: text })),
   runtime: object({
     attemptStatus,

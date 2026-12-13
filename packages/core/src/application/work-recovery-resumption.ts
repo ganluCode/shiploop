@@ -17,6 +17,7 @@
 import type { WorkStartupRecoveryEvidence, WorkStartupRecoveryState } from '../ports/work-startup-recovery.js';
 import type { WorkRecoveryReconciliationResult } from '../ports/work-recovery-reconciliation.js';
 import { debugEvent } from './execution-debug.js';
+import { createRecoveryCoordinator } from './recovery-coordinator.js';
 
 export interface WorkRecoveryResumptionDeps {
   readonly startupRecovery: {
@@ -38,22 +39,51 @@ export interface WorkRecoveryResumptionDeps {
 
 export interface WorkRecoveryResumptionService {
   /** 返回本次是否实际结算了至少一个受信回执积压。 */
-  settleReceiptBacklog(input: { projectId: string; targetKind: 'run' | 'batch' | 'feature'; targetId: string }): Promise<{ settled: boolean }>;
+  settleReceiptBacklog(input: { projectId: string; targetKind: 'run' | 'batch' | 'feature'; targetId: string; recoveryOnly?: true }): Promise<{ settled: boolean }>;
 }
 
 export function createWorkRecoveryResumptionService(deps: WorkRecoveryResumptionDeps): WorkRecoveryResumptionService {
   return {
     async settleReceiptBacklog(input) {
-      let settled = (await deps.startupRecovery.recoverFailedVerification?.(input))?.settled ?? false;
-      const sources = deps.sources.loadRunReceiptBacklogSources?.(input.projectId, input.targetKind, input.targetId) ?? [];
-      debugEvent('resume.backlog.sources', { ...input, count: sources.length });
-      const outcomes: WorkRecoveryReconciliationResult[] = [];
-      for (const source of sources) {
-        const outcome = await deps.reconciler.resolve(source);
-        debugEvent('resume.backlog.result', { ...input, attemptId: source.attemptId, ...outcome });
-        outcomes.push(outcome);
-        if (outcome.status === 'reconciled' && !outcome.alreadyReconciled) settled = true;
+      const coordinator = createRecoveryCoordinator({ operation: 'execution.resume', ...input });
+      let settled = false;
+      const workflow = await coordinator.run({
+        observe: () => {
+          const sources = deps.sources.loadRunReceiptBacklogSources?.(input.projectId, input.targetKind, input.targetId) ?? [];
+          debugEvent('resume.backlog.sources', { ...input, count: sources.length });
+          return sources;
+        },
+        settle: async sources => {
+          for (const source of sources) {
+            const outcome = await deps.reconciler.resolve(source);
+            debugEvent('resume.backlog.result', { ...input, attemptId: source.attemptId, ...outcome });
+            if (outcome.status === 'reconciled' && !outcome.alreadyReconciled) settled = true;
+          }
+          settled = (await deps.startupRecovery.recoverFailedVerification?.(input))?.settled ?? settled;
+          return sources;
+        },
+        revalidate: async value => {
+          if (!settled && input.recoveryOnly === true) {
+            const before = deps.startupRecovery.state();
+            if (before.status === 'blocked' || before.status === 'recovering') {
+              const after = await deps.startupRecovery.retry();
+              settled = after.status === 'complete';
+              if (after.status === 'complete') deps.onRecoveryComplete?.();
+            }
+          }
+          return value;
+        },
+        decide: value => value,
+        execute: value => value,
+        record: value => value,
+      });
+      if (workflow.status === 'blocked') {
+        debugEvent('resume.backlog.blocked', { ...input, blockers: workflow.blockers });
+        return { settled: false };
       }
+      /* recovery-only may re-run the bounded, fail-closed recovery scanner
+       * even without a receipt backlog, such as a workspace created before
+       * preflight failed. It never starts Runtime or creates an Attempt. */
       if (!settled) return { settled: false };
       // An online resume must not run the global startup fence over live peers.
       const current = deps.startupRecovery.state();

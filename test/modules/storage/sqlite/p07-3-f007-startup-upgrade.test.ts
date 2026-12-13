@@ -37,6 +37,8 @@ it('uses the verified SQLite rollback snapshot for an additive index without cop
     [82, 83, 'runs_budget_amendment_guard'],
     [83, 84, 'runs_active_clock_update'],
     [84, 85, 'runs_budget_amendment_guard'],
+    [87, 88, 'execution_batches_active_phase_unique'],
+    [88, 89, 'runs_ended_at_immutable_update'],
   ] as const) {
     await fixture(async root => {
       const path = join(root, 'core.sqlite');
@@ -54,6 +56,13 @@ it('uses the verified SQLite rollback snapshot for an additive index without cop
   }
 });
 
+it('keeps data-changing Feature recovery migrations on the full-backup path', () => {
+  const migration = SQLITE_MIGRATIONS[88]!;
+  expect(requiresUpgradeArtifactBackup([migration])).toBe(false);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, sql: migration.sql + ' DELETE FROM artifacts;' }])).toBe(true);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, foreignKeysOff: true }])).toBe(true);
+});
+
 it('uses a verified database rollback snapshot for notification progress without copying artifacts', async () => {
   const migration = SQLITE_MIGRATIONS[86]!;
   expect(requiresUpgradeArtifactBackup([migration])).toBe(false);
@@ -64,7 +73,8 @@ it('uses a verified database rollback snapshot for notification progress without
     const old = openSqliteStorageSession({ path });
     try { await migrateSqliteStorage(old, { migrations: SQLITE_MIGRATIONS.slice(0, 86) }); }
     finally { old.close(); }
-    const upgraded = await openUpgradedSqliteStorage({ path, dataRoot: root, stopProbe: absent });
+    const upgraded = await openUpgradedSqliteStorage({ path, dataRoot: root, stopProbe: absent,
+      migrations: SQLITE_MIGRATIONS.slice(0, 87) });
     try {
       expect(existsSync(join(root, 'backups'))).toBe(false);
       const backup = readdirSync(root).find(name => name.startsWith('state-backup-v86-to-v87-'));

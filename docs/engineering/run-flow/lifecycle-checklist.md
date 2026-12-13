@@ -41,10 +41,11 @@
 
 | 顺序 / 动作 | 判断变量或证据 | 判断与分支 |
 | --- | --- | --- |
-| 05 Planner 授权 | project active、phase open、feature.status/revision、同项目活动 Run、Phase 活动 Batch、活动 planning context、需求制品 | 满足则创建规划 Batch/Run/context，先 queued；终态 Feature、冲突执行或上下文、引用错误则拒绝。编码计划已批准不是 Planner 的必要前提。 |
+| 05 Planner 授权 | project active、phase open、feature.status/revision、同 Feature 活动 Run、活动 planning context、需求制品、基线占用 | 满足则创建独立规划 Batch/Run/context，先 queued；同 Feature 活动执行或上下文、终态 Feature、引用错误则拒绝。不同 Feature 不受 DAG 执行依赖限制，认领时 Planner 与编码共用项目 maxConcurrentWorks；隔离槽位仍计入。编码计划已批准不是 Planner 的必要前提。 |
 | 06 Planner 基线和资源 | repositoryBinding revision/身份、冻结 codeBaseline/headCommit、路径和 Git 对象、规划资源租约、Host 可派发状态 | 正确则准备固定提交的 detached 规划快照；绑定变化、未知旧写入、路径冲突拒绝或排队。修复绑定后不能另造重复 Run 掩盖旧占用。 |
 | 07 Planner 模型与输入 | purposeStrategies.planner、生效 provider/model、认证和模型注册、可选 thinking、预算、PRD/架构/设计引用、verificationCatalog | 配置与输入可用则启动 Session；模型启动错误按分类重试/备用或暂停。thinking 未配置不额外强制 off。ready 认证检查不代表供应商必然接受请求。 |
-| 08 候选生成/提交 | context 状态与目标 revision、候选格式、Task ID/依赖、complexity、labels、开发语言数组、测试意图和冻结检查目录 | 正式提交桥校验通过则发布候选；格式错误、无效 DAG、虚构 check ID、测试意图无法绑定则拒绝或要求修订，不能直接改正式计划表。语言和标签是规划输出规范，不应混同为所有历史记录的硬门禁。 |
+| 08 候选生成/提交 | context 状态与目标 revision、候选格式、Task ID/依赖、complexity、labels、开发语言数组、每个 Task 的测试意图、冻结目录及当前有效检查政策 | 提交前预演逐 Task 检查注册，发布后绑定前再次重核。缺项、空静态审阅、无受信运行器、检查不可用则返回 reason/field，保留 open context 供 Planner 修正重交；旧格式也不豁免。预演不写正式计划或检查政策，真实绑定由审批事务保存。语言和标签是规划输出规范，不应混同为所有历史记录的硬门禁。 |
+| 08a Planner 结束验收/返工 | Runtime 正常完成、录制与停止确认、候选身份/摘要/DAG、当前检查政策、持久提交诊断、maxCodeAttempts、Run/Batch 预算及暂停/取消意图 | 未提交有效候选且属于内容问题，同 Run/Task 新建 Attempt，并冻结上一轮 reason/field/证据到输入。复用 maxCodeAttempts（含首次、默认 3）；次数或预算耗尽暂停。配置故障、已发布候选政策漂移或停止不确定不自动返工。中间返工不发终态失败通知，最终暂停才通知；人工计划审批不变。详见 [Planner 返工](../planner-rework.md)。 |
 | 09 候选/正式计划审批 | candidateId/revision、目标 Feature revision、planDigest、checkPolicyDigest、审批决定、正式 Task 与检查映射 | 批准后正式计划可供 run；拒绝则修订/重规划；计划或检查政策漂移后旧批准不再自动有效。候选决定与 Feature 正式计划批准按当前命令结果核对，不能把“模型写完文件”当批准。 |
 | 10 失败规划恢复 | Run 状态、context/candidate 状态、准备进程启动/停止日志、Runtime 预占、Session、租约与工作区 | 可恢复状态走原 Run resume；失败终态按正式 retire/replan 路径处理。无启动与写入的正面证据才可结算；未知停止继续隔离。保留失败 Run、Attempt、Session 和候选。 |
 

@@ -28,6 +28,16 @@ function manualTimers() {
 }
 
 describe('F-006 bounded Work Scheduler', () => {
+  it.each(['paused', 'pausing', 'cancelling'])('preserves %s control intent against late preparation diagnostics', async status => {
+    const f = await openClaimFixture();
+    try {
+      f.box.session.database.prepare('UPDATE runs SET status=?,reason=?,pause_requested_at=? WHERE id=?')
+        .run(status, 'user_pause', NOW, f.ids.runId);
+      const before = f.box.session.database.prepare('SELECT reason,revision FROM runs WHERE id=?').get(f.ids.runId);
+      schedulerOptions(f).store.recordRunReason(f.ids.projectId, f.ids.runId, 'execution_not_current');
+      expect(f.box.session.database.prepare('SELECT reason,revision FROM runs WHERE id=?').get(f.ids.runId)).toEqual(before);
+    } finally { f.box.close(); }
+  });
   function minimalRun(status: 'queued' | 'running' = 'queued') {
     return { id: 'r-1', createdAtUtcMs: NOW, projectId: 'p-1', revision: 1, updatedAtUtcMs: NOW,
       batchId: 'b-1', featureId: 'f-1', purpose: 'execute', labels: [], inputSnapshot: {}, configSnapshot: {},

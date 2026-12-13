@@ -518,7 +518,7 @@ const REASON_MESSAGE: Readonly<Record<AppCliParseReason, string>> = Object.freez
   project_required_for_scope: 'scope=project 时必须提供 --project',
   conflicting_options: '参数组合冲突',
   invalid_input_json: '输入 JSON 不是合法对象',
-  invalid_operation_id: 'operationId 必须是 UUID v4',
+  invalid_operation_id: 'operationId 必须是 UUID v4 或 64 位集成摘要',
   invalid_expires_at_ms: 'expires-at-ms 必须是正整数（毫秒）',
   invalid_delete_cursor: 'cursor 必须是有效的分页游标',
   invalid_artifact_id: 'artifactId 必须是稳定 ID（字母数字开头，仅含 [A-Za-z0-9._-]）',
@@ -2203,6 +2203,13 @@ function requireProjectId(raw: string, state: ParseState, field = 'project'): st
 
 function requireOperationId(raw: string, state: ParseState): string {
   if (!isUuidV4(raw)) {
+    fail(state, 'invalid_operation_id', 'operationId');
+  }
+  return raw;
+}
+
+function requireIntegrationOperationId(raw: string, state: ParseState): string {
+  if (!isUuidV4(raw) && !/^[a-f0-9]{64}$/.test(raw)) {
     fail(state, 'invalid_operation_id', 'operationId');
   }
   return raw;
@@ -3981,7 +3988,7 @@ export interface ParsedFeatureFinalApprove {
 
 /**
  * P03-8 / F-011 显式收尾请求（feature.verification.continue 既有授权命令）：
- * `--revision` 是 Feature 聚合 expectedRevision；`--operation` 是 UUID v4 的
+ * `--revision` 是 Feature 聚合 expectedRevision；`--operation` 是 UUID v4 或 64 位摘要的
  * Git 操作身份；必须 `--confirm` 明确确认。命令 completed 只表示收尾请求已
  * 处理，是否交付以 outcome/deliveryStatus 与 feature delivery 查询为准。
  */
@@ -6172,7 +6179,7 @@ function buildPlanEntity(
         featureId: requirePlanId(scan.positionals[0] as string, state, 'featureId'),
         runId: requireRunId(requireOption(scan, '--run', state, 'run'), state),
         batchId: requireBatchId(requireOption(scan, '--batch', state, 'batch'), state),
-        operationId: requireOperationId(requireOption(scan, '--operation', state, 'operation'), state),
+        operationId: requireIntegrationOperationId(requireOption(scan, '--operation', state, 'operation'), state),
         revision: requireRevision(scan, state),
         confirm: true,
         ...(explicitCommandId !== undefined ? { explicitCommandId } : {}),
@@ -6524,7 +6531,7 @@ function buildGit(
         command: 'git',
         commandId: 'git.operation',
         projectId,
-        operationId: requireOperationId(scan.positionals[0] as string, state),
+        operationId: requireIntegrationOperationId(scan.positionals[0] as string, state),
       };
     }
     default:

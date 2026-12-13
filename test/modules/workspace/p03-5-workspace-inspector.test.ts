@@ -363,7 +363,8 @@ describe('P03-5 F-004 read-only workspace evidence', () => {
       if (++calls === 12) writeFileSync(path, 'after');
       return real.start(request, acknowledge, signal);
     } };
-    await expect(reader(f, { processes }).inspect(f.baseline)).rejects.toMatchObject({ reason: 'content_changed', complete: false });
+    await expect(reader(f, { processes }).inspect(f.baseline)).rejects.toMatchObject({ reason: 'content_changed', complete: false,
+      diagnostic: { phase: 'file_snapshot', path: 'result.bin' } });
     expect(calls).toBe(22);
   }, 20_000);
 

@@ -246,11 +246,13 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         try {
           current = await options.inspect(source.projectId, baseline);
           if (firstInspection !== null
-            && workspaceObservationDigest(firstInspection) !== workspaceObservationDigest(current)) {
+            && workspaceObservationDigest(firstInspection) !== workspaceObservationDigest(current)
+            && !(explicit && stoppedFailedVerification)) {
             addGap(gaps, 'workspace_changed_during_recovery');
           }
           if (inspection !== null
-            && workspaceObservationDigest(inspection) !== workspaceObservationDigest(current)) {
+            && workspaceObservationDigest(inspection) !== workspaceObservationDigest(current)
+            && !(explicit && stoppedFailedVerification)) {
             addGap(gaps, 'workspace_changed_between_rechecks');
           }
           inspection = current;

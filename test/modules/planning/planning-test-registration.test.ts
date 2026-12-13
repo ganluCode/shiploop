@@ -10,6 +10,27 @@ const policy = { checkDefinitions: [template], fullFallback: { checkRefs: ['exis
 const intents = [{ taskId: 'local', checkRefs: [], moduleRefs: [], impactScope: ['src/speech'],
   intent: { kind: 'new_test' as const, targets: ['test/unit/speech.test.ts'], criteria: ['works'] } }];
 
+it('requires a binding intention for every mapped Task, including legacy candidates', () => {
+  expect(() => registerPlanningTests(policy, 'feature', [], { missing: 'actual' }))
+    .toThrow('planning_test_binding_missing');
+  expect(() => registerPlanningTests(policy, 'feature', intents, { local: 'actual', missing: 'another' }))
+    .toThrow('planning_test_binding_missing');
+  expect(() => registerPlanningTests(policy, 'feature', [{ taskId: 'local', checkRefs: [], moduleRefs: [], impactScope: [] }],
+    { local: 'actual' })).toThrow('planning_test_check_unavailable');
+});
+
+it('registers complete legacy references instead of returning without Task bindings', () => {
+  const next = registerPlanningTests(policy, 'feature', [{ taskId: 'local', checkRefs: ['existing'], moduleRefs: [], impactScope: [] }],
+    { local: 'actual' });
+  expect(next.taskChecksByFeature?.feature?.actual).toEqual(['existing']);
+});
+
+it('never reports an empty legacy reference list as an available binding', () => {
+  expect(planningTestBindingStatus(policy, 'project', 'feature', {
+    taskId: 'local', checkRefs: [], moduleRefs: [], impactScope: [],
+  })).toBe('registration_required');
+});
+
 it('registers new tests with a confirmed runner and actual Task identities without mutating prior policy', () => {
   const next = registerPlanningTests(policy, 'feature', intents, { local: 'actual' });
   const key = next.taskChecksByFeature!.feature!.actual![0]!;

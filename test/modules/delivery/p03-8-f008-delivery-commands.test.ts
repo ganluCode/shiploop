@@ -147,6 +147,16 @@ describe('F-008 Feature delivery commands', () => {
     await expect(service.submit(box.owner, input)).rejects.toMatchObject({ code: 'unsupported', operation });
   });
 
+  it('git.operation.reconcile accepts a digest operation identity', async () => {
+    const box = await openBudgetFixture(); boxes.push(box);
+    const ids = await box.start();
+    const input = envelope(box.projectId, box.featureId, ids.runId, ids.batchId, 'a'.repeat(64), 'git.operation.reconcile');
+    expect(validateCommandEnvelope(input)).toMatchObject({
+      operation: 'git.operation.reconcile',
+      payload: { operationId: 'a'.repeat(64) },
+    });
+  });
+
   it('reuses approval decisions, finalizes once and replays durable command receipts after restart/expiry', async () => {
     const f = await fixture(); await f.approval();
     f.input.expectedRevision = f.revision();

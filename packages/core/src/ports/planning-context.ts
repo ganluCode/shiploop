@@ -137,10 +137,10 @@ export const PLANNING_CONTEXT_SOURCE_KEY_MAX_LENGTH = 128;
 /**
  * 规划用途策略完整副本（tasks.execution_config 内 planning Task 的持久形态）：
  * schemaVersion=2 标记 + 完整策略条目。副本在创建时冻结；后续默认配置变化不追溯
- * 改写。不含 maxCodeAttempts/timeLimits 等编码政策捕获（规划任务不在编码 DAG/预算
- * 语义内；规划 Run 的时限由 Run 冻结的 runTimeLimitMs 表达）。
+ * 改写。可捕获共享 maxCodeAttempts 与 Session/工具时限；Run/Batch 的总预算仍独立约束。
  */
 export interface PlanningStrategyCopy {
+  readonly maxCodeAttempts?: number;
   readonly schemaVersion: typeof SETTINGS_SCHEMA_VERSION;
   readonly runtime: string;
   readonly provider: string;
@@ -156,6 +156,7 @@ export interface PlanningStrategyCopy {
 }
 
 const STRATEGY_COPY_KEYS = [
+  'maxCodeAttempts',
   'schemaVersion',
   'runtime',
   'provider',
@@ -210,6 +211,7 @@ export function validatePlanningStrategyCopy(value: unknown, operation: string):
     fallbackPolicy?: PlanningStrategyCopy['fallbackPolicy'];
     workTimeoutMs?: number;
     toolTimeoutMs?: number;
+    maxCodeAttempts?: number;
   } = {
     schemaVersion: SETTINGS_SCHEMA_VERSION,
     runtime: strategy.runtime,
@@ -224,6 +226,13 @@ export function validatePlanningStrategyCopy(value: unknown, operation: string):
   }
   if (strategy.fallbacks !== undefined) copy.fallbacks = structuredClone(strategy.fallbacks);
   if (strategy.fallbackPolicy !== undefined) copy.fallbackPolicy = { ...strategy.fallbackPolicy };
+  if (object.maxCodeAttempts !== undefined) {
+    if (typeof object.maxCodeAttempts !== 'number' || !Number.isInteger(object.maxCodeAttempts)
+      || object.maxCodeAttempts < 1 || object.maxCodeAttempts > 100) {
+      throw validationError(context, 'strategy.maxCodeAttempts', 'invalid_attempt_limit');
+    }
+    copy.maxCodeAttempts = object.maxCodeAttempts;
+  }
   if (object.workTimeoutMs !== undefined) {
     if (typeof object.workTimeoutMs !== 'number' || !Number.isSafeInteger(object.workTimeoutMs) || object.workTimeoutMs < 1000 || object.workTimeoutMs > 86_400_000) {
       throw validationError(context, 'strategy.workTimeoutMs', '必须是 1..86400000 的整数');

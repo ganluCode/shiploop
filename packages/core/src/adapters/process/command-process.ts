@@ -320,7 +320,12 @@ export function createCommandProcessAdapter(options: CommandProcessAdapterOption
       const built = new URL('./command-supervisor.js', import.meta.url);
       // Source execution for Node 22/Vitest; distribution uses the compiled .js sibling.
       const entry = existsSync(built) ? built : new URL('./command-supervisor.ts', import.meta.url);
-      const child = spawn(process.execPath, ['--no-warnings', fileURLToPath(entry), launchId], {
+      const sourceMode = !existsSync(built);
+      const child = spawn(process.execPath, [
+        '--no-warnings',
+        ...(sourceMode ? ['--experimental-strip-types'] : []),
+        fileURLToPath(entry), launchId,
+      ], {
         cwd: request.cwd, env: { PATH: SYSTEM_PATH }, detached: true, shell: false,
         stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       });

@@ -64,17 +64,24 @@ describe('P07-4 / F-010 公开纵向闭环', () => {
       expect(f.q('SELECT COUNT(*) AS n FROM attempts WHERE task_id = ?', blocked.taskId)).toMatchObject({ n: 0 });
 
       /* ---- 通知经默认 Host 通知运行时真实送达（无任何通知表种数）。 ---- */
-      const events = f.eventRows();
-      const subscribed = events.filter(event =>
+      const subscribedEvents = () => f.eventRows().filter(event =>
         ['task.terminal', 'task.action_required', 'execution.run.ended', 'feature.finalized', 'feature.finalization_blocked'].includes(event.event_type));
-      expect(subscribed.length).toBeGreaterThanOrEqual(2);
-      await waitFor(`全部订阅事件送达（subscribed=${JSON.stringify(subscribed.map(e => e.event_type))} facts=${f.notificationFacts().deliveries.slice(0, 300)}）`, () => {
-        const rows = JSON.parse(f.notificationFacts().deliveries) as Array<{ status: string }>;
-        return rows.length === subscribed.length && rows.every(row => row.status === 'delivered');
+      expect(subscribedEvents().length).toBeGreaterThanOrEqual(2);
+      await waitFor(`全部订阅事件送达（facts=${f.notificationFacts().deliveries.slice(0, 500)}）`, () => {
+        const subscribed = subscribedEvents();
+        const rows = JSON.parse(f.notificationFacts().deliveries) as Array<{ event_id: string; status: string }>;
+        const byEvent = new Map(rows.map(row => [row.event_id, row]));
+        return subscribed.every(event => byEvent.get(event.id)?.status === 'delivered');
       }, 30_000);
+      const subscribed = subscribedEvents();
       const facts = f.notificationFacts();
+      const rows = JSON.parse(facts.deliveries) as Array<{ event_id: string; status: string }>;
+      expect(rows.every(row => row.status === 'delivered')).toBe(true);
       const results = JSON.parse(facts.results) as Array<{ outcome: string }>;
-      expect(results).toHaveLength(subscribed.length);
+      /* 运行过程中还可能产生 execution.run.paused 等订阅事件；它们同样
+       * 必须送达，但不属于本用例前面选出的两类业务事件。以持久 delivery
+       * 集合为权威计数，避免把合法的额外通知误判为重复投递。 */
+      expect(results).toHaveLength(rows.length);
       expect(results.every(row => row.outcome === 'succeeded')).toBe(true);
 
       /* ---- 真实 loopback HostClient：结果诊断三轴 + 通知查询一致。 ---- */

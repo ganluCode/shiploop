@@ -270,23 +270,15 @@ export function createPlanningStartService(deps: PlanningStartServiceDeps = {}):
         return rejected('feature_terminal', { entityType: 'feature' });
       }
 
-      /* 7. 同项目活动规划/编码互斥（项目 Work 门控）：任意活动 Run（含
-       * paused/interrupted——未确认停止不以暂停或租约到期绕过）或同 Phase
-       * 活动 Batch → 抛出冲突（零回执，客户端可换 commandId 重试）。 */
-      const activeProjectRun = transaction.getActiveProjectExecutionRun(projectId);
+      /* 7. 同 Feature 活动 Run 互斥；不同 Feature 入队后在认领事务中共享项目容量。
+       * paused/interrupted 仍占据本 Feature，不以暂停绕过停止确认。 */
+      const activeProjectRun = transaction.getActiveExecutionRun(projectId, feature.id);
       if (activeProjectRun !== null) {
         throw publicError('conflict', EXECUTION_IN_PROGRESS_REASON, {
           runId: activeProjectRun.id,
           status: activeProjectRun.status,
           purpose: activeProjectRun.purpose,
           featureId: activeProjectRun.featureId,
-        });
-      }
-      const activePhaseBatch = transaction.getActivePhaseExecutionBatch(projectId, feature.phaseId);
-      if (activePhaseBatch !== null) {
-        throw publicError('conflict', EXECUTION_IN_PROGRESS_REASON, {
-          batchId: activePhaseBatch.id,
-          status: activePhaseBatch.status,
         });
       }
 

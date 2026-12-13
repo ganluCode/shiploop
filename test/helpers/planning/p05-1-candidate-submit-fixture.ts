@@ -228,7 +228,8 @@ export async function openPlanningSubmitFixture(options: {
       schemaVersion: 2,
       policies: { verification: {
         fullFallback: { checkRefs: ['unit-core'] },
-        checkDefinitions: [{ checkKey: 'unit-core', scope: 'module', kind: 'command', argv: ['node', 'test.js'],
+        checkDefinitions: [{ checkKey: 'unit-core', scope: 'module', kind: 'command',
+          argv: ['/trusted/node', '/trusted/scoped-check.js', 'unit-core', 'test/existing.test.ts'],
           cwdRef: null, environmentRef: null, timeout: 120_000, required: true, requirementRefs: [] }],
         modules: [{ moduleKey: 'core', allowedTargets: ['packages/core'], impactScope: ['packages/core'], sharedHighRiskFiles: [] }],
       } },
@@ -417,6 +418,7 @@ export async function openPlanningSubmitFixture(options: {
       },
       taskVerification: [
         { taskId: 'p-1', checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] },
+        { taskId: 'p-2', checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] },
       ],
       summary: '两个任务：实现与回归；单候选一次发布。',
       ...overrides,

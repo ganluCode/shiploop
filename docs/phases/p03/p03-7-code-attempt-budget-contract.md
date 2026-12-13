@@ -1,6 +1,6 @@
 # P03-7 / F-009 代码尝试预算结算
 
-沿用 P03-3 的 `maxCodeAttempts`（缺省含首次共三次，合法整数 1..100）、
+沿用 P03-3 的 `maxCodeAttempts`（缺省含首次共五次，合法整数 1..100）、
 `maxAttemptsPerTask`（可选总 Attempt 上限），以及 v11 Task 双计数和预占账本。
 不修改配置 schema、历史迁移、已有计数含义或 Task/Attempt 输入快照。
 

@@ -150,8 +150,8 @@ function declaredResourceItems(configSnapshot: unknown, featureId: string): read
 
 /**
  * Derive the resource set for one dispatch consumer. The mandatory defaults are
- * Core-owned: planning is project-exclusive; coding shares the project Feature
- * gate but always owns its Feature worktree exclusively. Additional migration or
+ * Core-owned: planning and coding share the project Feature
+ * gate but each owns its Feature worktree exclusively. Additional migration or
  * contract declarations come only from the fixed Batch snapshot.
  */
 export function deriveFeatureDispatchResourceSet(input: FeatureDispatchResourceSetInput): FeatureResourceSet {
@@ -174,12 +174,10 @@ export function deriveFeatureDispatchResourceSet(input: FeatureDispatchResourceS
   }
   for (const [index, candidate] of featureIds.entries()) validateStableId(candidate, context, `batch.scopeSnapshot.featureIds[${index}]`);
 
-  const mandatory = input.purpose === 'plan'
-    ? [{ kind: 'planning_exclusive', key: 'planning' }]
-    : [
-      { kind: 'feature_code_shared', key: 'feature-code' },
-      { kind: 'worktree_write_exclusive', key: `worktree:${featureId}` },
-    ];
+  const mandatory = [
+    { kind: 'feature_code_shared', key: 'feature-code' },
+    { kind: 'worktree_write_exclusive', key: `worktree:${featureId}` },
+  ];
   const declarations = [...mandatory, ...declaredResourceItems(input.batch.configSnapshot, featureId).map(item => {
     if (!isRecord(item)) return item;
     // accessMode/leaseMode are derived semantics. Accept a persisted normalized

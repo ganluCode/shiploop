@@ -19,7 +19,7 @@ export const EXECUTION_RESUME_OPERATION = 'execution.resume' as const;
 
 /** 事务外准备判定的稳定拒绝原因（固化在 rejected 回执，零业务写入）。 */
 export const EXECUTION_RESUME_REJECTED_REASONS = [
-  /** 目标已终态或已取消：旧 Run/Batch 不复活。 */
+  /** 普通终态及取消目标拒绝；Feature repair_failed 仅能在停止核验后重新收尾。 */
   'already_terminal',
   /** 目标不是可继续的非终态（仍活动/正在停止/从未暂停）。 */
   'not_resumable',
@@ -67,6 +67,8 @@ export interface ExecutionResumeInput {
    * 检查时漂移。
    */
   readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly uncreatedProof?: string } | null;
+  /** 受信 prepare 产生的仅收尾资格；不接受来自命令 payload 的设置。 */
+  readonly allowRepairFailedRecovery?: true;
 }
 
 export interface ExecutionResumeResult {
@@ -98,6 +100,7 @@ export interface PreparedExecutionResumeReady {
   readonly resumeDigest: string;
   readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly codeDigest: string | null; readonly uncreatedProof?: string } | null;
   readonly observedHeadCommit: string | null;
+  readonly terminalRecovery?: 'feature_repair_failed';
   /** P07-1 / F-008：本次 prepare 内受信补回执把 Run 从 interrupted/restart_recovery
    * 过渡到 paused 时的前一个 revision；提交时允许用户信封携带该值。 */
   readonly preSettlementRevision?: number;

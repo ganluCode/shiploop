@@ -3,7 +3,10 @@ import { unchangedFailedRework } from './rework-progress.js';
 import { evaluateTaskDag } from '../../application/task-dag.js';
 import { verifyFeaturePlanApprovalInTransaction } from '../../application/plan-approval-verification.js';
 import { validateTaskExecutionConfig } from '../../application/task-strategy-selection.js';
-import { DEFAULT_TASK_MAX_CODE_ATTEMPTS } from '../../ports/execution-budget.js';
+import { DEFAULT_TASK_MAX_CODE_ATTEMPTS, evaluateRunBudgetReservation, evaluateBatchBudgetReservation } from '../../ports/execution-budget.js';
+import { PLANNING_VALIDATION_PRINCIPAL, type PlanningResultValidation } from '../../application/planning-result-validation.js';
+import { mergeEffectiveSettings } from '../../application/effective-settings.js';
+import { computeFeatureCheckPolicyDigest } from '../../ports/plan-approval-verification.js';
 import { createSqliteWorkSessionStore } from './work-session-store.js';
 import { ACTIVE_ATTEMPT_STATUSES, isPlanningAttemptSnapshot } from '../../ports/attempt-store.js';
 import { rejectUnknownKeys, requirePlainObject, validateStableId } from '../../ports/validation.js';
@@ -447,6 +450,73 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
     if (runStatusRow === undefined) throw new StorageError('not_found', operation, 'Planning settlement Run is missing');
     const controlWon = runStatusRow.status === 'cancelling' || runStatusRow.status === 'interrupted';
     const runOutcomeSettleable = ['queued', 'running', 'pausing', 'paused'].includes(runStatusRow.status);
+    const validationReceipt = transaction.findReceipt(PLANNING_VALIDATION_PRINCIPAL, attempt.id);
+    const validationResult = validationReceipt?.status === 'completed' ? validationReceipt.result as {
+      runId: string; taskId: string; executionVersion: number; validation: PlanningResultValidation } : undefined;
+    let validation = validationResult?.runId === valid.runId && validationResult.taskId === valid.taskId
+      && validationResult.executionVersion === valid.executionVersion ? validationResult.validation : undefined;
+    if (validation) {
+      const global = transaction.getGlobalSettingsOrNull(); const project = transaction.getProjectSettingsOrNull(valid.projectId);
+      const policy = mergeEffectiveSettings({ global: global && { scopeRevision: global.revision, payload: global.payload },
+        project: project && { scopeRevision: project.revision, payload: project.payload } }).policies.verification?.value;
+      if (computeFeatureCheckPolicyDigest(policy) !== validation.policyDigest) {
+        validation = { ...validation, outcome: 'blocked', reason: 'planning_verification_policy_changed' };
+      }
+    }
+    if (validation && validation.outcome !== 'passed' && !controlWon
+      && targetStatus === 'verifying' && recordingOk && stopConfirmed) {
+      const contentFailure = validation.outcome === 'content_failure' && contextRow?.status === 'open';
+      if (!contentFailure) transaction.reclassifyTaskAttemptAsInfrastructure({ projectId: valid.projectId,
+        taskId: valid.taskId, attemptKey: valid.attemptId, reason: validation.reason });
+      transaction.settleTaskAttemptBudget({ projectId: valid.projectId, batchId: batchIdOf(valid), runId: valid.runId,
+        taskId: valid.taskId, attemptKey: valid.attemptId, outcome: contentFailure ? 'code_failure' : 'non_code_failure', observationDigest: digest });
+      const changed = db.prepare(`UPDATE attempts SET status='failed',execution_stage='verification',error_kind=?,diagnostic_ref=?,
+        ended_at=?,exit_code=?,duration_ms=?,usage_summary=?,updated_at=?,revision=revision+1
+        WHERE id=? AND revision=? AND owner_id=? AND host_instance_id=? AND execution_version=?
+        AND status IN ('preparing','executing')`).run(contentFailure ? 'code_failure' : 'runtime', valid.evidenceRef,
+          now, runtime.result?.exitCode ?? null, runtime.result?.durationMs ?? null,
+          runtime.result?.usage?.basis === 'reported' ? JSON.stringify({ schemaVersion: 1,
+            inputTokens: runtime.result.usage.inputTokens, outputTokens: runtime.result.usage.outputTokens,
+            cacheReadTokens: runtime.result.usage.cacheReadTokens, cacheWriteTokens: runtime.result.usage.cacheWriteTokens,
+            cacheReadIncludedInInput: runtime.result.usage.cacheReadIncludedInInput,
+            cacheWriteIncludedInInput: runtime.result.usage.cacheWriteIncludedInInput,
+            costMicros: runtime.result.usage.costUsdMicros,
+            currency: runtime.result.usage.costUsdMicros === null ? null : 'USD' }) : null,
+          now, attempt.id, settlementRevision, valid.owner, valid.hostInstanceId, valid.executionVersion);
+      if (changed.changes !== 1) throw new StorageError('conflict', operation, 'Planning rework Attempt CAS failed');
+      const counters = transaction.getTaskExecutionCounters(valid.projectId, valid.taskId);
+      const config = validateTaskExecutionConfig(transaction.getTask(valid.projectId, valid.taskId).executionConfig, operation);
+      const exhausted = counters.codeAttemptsUsed >= (config.maxCodeAttempts ?? DEFAULT_TASK_MAX_CODE_ATTEMPTS);
+      const run = transaction.getExecutionRun(valid.projectId, valid.runId);
+      const batch = transaction.getExecutionBatch(valid.projectId, run.batchId);
+      const budget = evaluateBatchBudgetReservation(batch.budgetSnapshot.batch,
+        { runsCreated: batch.runsCreated, attemptsCreated: batch.attemptsCreated, runtimeStarts: batch.runtimeStarts,
+          noProgressRuns: batch.noProgressRuns }, now);
+      // Reusing this Run does not require another maxRuns reservation.
+      const budgetExhausted = !evaluateRunBudgetReservation(run, run, now).allowed
+        || budget.reasons.some(reason => reason.dimension !== 'maxRuns') || budget.unconfirmedDimensions.length > 0;
+      const canRetry = contentFailure && !exhausted && !budgetExhausted
+        && run.pauseRequestedAtUtcMs === null && batch.pauseRequestedAtUtcMs === null
+        && ['queued','running'].includes(run.status) && ['queued','running'].includes(batch.status);
+      const reason = canRetry ? 'planning_rework_pending' : !contentFailure ? validation.reason
+        : exhausted ? 'planning_attempts_exhausted' : budgetExhausted ? 'budget_exhausted' : 'user_pause';
+      const taskChanged = db.prepare(`UPDATE tasks SET status=?,revision=revision+1,updated_at=?
+        WHERE id=? AND execution_version=? AND status='running'`).run(contentFailure && exhausted ? 'failed' : 'pending', now, valid.taskId, valid.executionVersion);
+      if (taskChanged.changes !== 1) throw new StorageError('conflict', operation, 'Planning rework Task CAS failed');
+      db.prepare(`UPDATE runs SET status=?,reason=?,revision=revision+1,updated_at=? WHERE id=? AND project_id=?
+        AND status IN ('queued','running','pausing','paused')`).run(canRetry ? 'running' : 'paused', reason, now, valid.runId, valid.projectId);
+      finalizePauseIntentInTransaction(valid.projectId, valid.runId, now);
+      const eventId = executions.appendExecutionEventInTransaction({ projectId: valid.projectId, eventType: ATTEMPT_UPDATED_EVENT_TYPE,
+        aggregateType: 'task', aggregateId: valid.taskId, aggregateRevision: counters.revision, payload: { updated: true } });
+      if (!canRetry) {
+        const pausedRun = transaction.getExecutionRun(valid.projectId, valid.runId);
+        executions.appendExecutionEventInTransaction({ projectId: valid.projectId, eventType: 'execution.run.paused',
+          aggregateType: 'run', aggregateId: valid.runId, aggregateRevision: pausedRun.revision, payload: { paused: true } });
+      }
+      // Occupancy remains held until trusted retention independently verifies stop.
+      return persist({ disposition: 'applied', attemptId: valid.attemptId, status: 'failed', reason: null, waitingFor: null,
+        runtimeCompleted: true, resultSaved: true, stopConfirmed: true, eventId });
+    }
     const success = !controlWon && targetStatus === 'verifying' && contextBound && recordingOk && stopConfirmed;
     // 成功保留占用由受信 retention 路径凭停止证据释放；其余一律隔离（不确定/失败现场不重分配）。
     if (!success) {
@@ -713,7 +783,7 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
         return { disposition: 'applied', attemptId: valid.attemptId, status: 'failed', reason: null, waitingFor: null,
           runtimeCompleted: true, resultSaved: true, stopConfirmed: false, eventId };
       }
-      // 确定性代码检查失败：第三次含首次（code_attempts_used >= maxCodeAttempts）
+      // 确定性代码检查失败：达到有效上限（code_attempts_used >= maxCodeAttempts）
       // 后 Task failed，依赖后继由 DAG blocked；仍有代码资格时 Task 回到 pending、
       // Run 回到 running，由既有调度重新认领并接返工快照。
       const config = validateTaskExecutionConfig(JSON.parse(task.execution_config), 'AttemptLifecycle.submitVerification');

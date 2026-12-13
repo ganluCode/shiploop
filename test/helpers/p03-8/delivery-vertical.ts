@@ -318,6 +318,11 @@ export async function openDeliveryVertical(options: { brokenDownstream?: boolean
       },
     };
   } catch (error) {
-    await core.workExecution.close(); core.close(); fixture.close(); throw error;
+    // Preserve the setup failure. A cleanup conflict must not replace the
+    // assertion or runtime error that caused the fixture construction to fail.
+    try { await core.workExecution.close(); } catch { /* retain original failure */ }
+    try { core.close(); } catch { /* retain original failure */ }
+    try { fixture.close(); } catch { /* retain original failure */ }
+    throw error;
   }
 }

@@ -38,9 +38,11 @@ import { createWorkStartupRecovery } from '../application/work-startup-recovery.
 import { createPlanningStartupRecovery } from '../application/planning-recovery.js';
 import { createPlanningStoppedRecovery } from './planning-stopped-recovery.js';
 import { createWorkRecoveryResumptionService } from '../application/work-recovery-resumption.js';
+import { coordinateRecoveryOperation } from '../application/recovery-coordinator.js';
 import { createTaskPushRecovery } from './task-push-recovery.js';
 import { createTaskCommitRecovery } from './task-commit-recovery.js';
 import { createTaskVerificationRecovery } from './task-verification-recovery.js';
+import { createFeatureCloseoutRecovery } from './feature-closeout-recovery.js';
 import { PublicError } from '../ports/commands.js';
 import { createSqliteWorkStartupRecoveryStore } from './sqlite/work-startup-recovery.js';
 import { createSqlitePlanningRecoveryStore } from './sqlite/planning-recovery.js';
@@ -176,7 +178,7 @@ import { createSqliteTaskCommitter } from './sqlite/task-commit.js';
 import { createTerminalWorkspaceRecovery } from './sqlite/terminal-workspace-recovery.js';
 import { createSqliteTaskClaimStore } from './sqlite/task-claim-store.js';
 import { createSqliteWorkspacePreparationStore, recoverUncreatedWorkspacePreparations } from './sqlite/workspace-preparation.js';
-import { recoverRetainedWorkspacePreparations } from './sqlite/retained-preparation-recovery.js';
+import { recoverRetainedWorkspacePreparations, recoverCreatedWorkspacePreparations } from './sqlite/retained-preparation-recovery.js';
 import { verifyPreparationDirectoryIdentity } from './fs/preparation-directory-identity.js';
 import { createSqliteWorkspaceRetentionStore } from './sqlite/workspace-retention.js';
 import { createSqliteWorkspaceCleanerStore } from './sqlite/workspace-cleaner.js';
@@ -280,7 +282,7 @@ import { assembleFinalization, recoverStoppedFinalizationResources } from './fin
 import { createBaselineWorkspaceReader } from './fs/baseline-workspace.js';
 import { createPathService } from './fs/path-service.js';
 import { createRepositoryInspector } from './fs/repository-inspector.js';
-import { loadRepositoryIdentityAliases, readApprovedRepositoryIdentity, withPlannerRepositoryIdentity } from './fs/repository-identity.js';
+import { loadRepositoryIdentityAliases, readApprovedRepositoryIdentity, readStableRepositoryIdentity, withPlannerRepositoryIdentity } from './fs/repository-identity.js';
 import type { RepositoryInspectorOptions } from './fs/repository-inspector.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
 import { createSqliteArtifactStore } from './sqlite/artifact-store.js';
@@ -1382,6 +1384,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       publish: (projectId, evidence) => publishWorkspaceEvidence(projectId, randomUUID(), evidence), nowUtcMs });
     const startupRecovery = executionDebug.instrument('startup', createWorkStartupRecovery({
       async recoverUncreatedWorkspaces() {
+        await recoverCreatedWorkspacePreparations(session, {
+          resources: workResources, workspaceAuthority: workWorkspaceAuthority, gitLock: workspaceGitLock,
+          inspectorFor: recoveryInspectorForCall, observeStopped: observeCommandProcessStopped,
+          verifyDirectory: verifyPreparationDirectoryIdentity, publishEvidence: publishWorkspaceEvidence, nowUtcMs,
+        });
         await recoverRetainedWorkspacePreparations(session, {
           resources: workResources, workspaceAuthority: workWorkspaceAuthority, gitLock: workspaceGitLock,
           inspectorFor: recoveryInspectorForCall, observeStopped: observeCommandProcessStopped,
@@ -1438,6 +1445,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     let recoverTaskPush: (projectId: string, runId: string, expectedRevision: number) => Promise<boolean> = async () => false;
     let recoverTaskCommit: typeof recoverTaskPush = async () => false;
     let recoverTaskVerification: typeof recoverTaskPush = async () => false;
+    let recoverFeatureCloseout: typeof recoverTaskPush = async () => false;
+    let recoverRunBacklog: typeof recoverTaskPush = async () => false;
     const workRecoveryResumption = executionDebug.instrument('recovery', createWorkRecoveryResumptionService({
       startupRecovery,
       sources: createSqliteWorkStartupRecoveryStore(session, {
@@ -1482,11 +1491,32 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     /** 按调用构造受界检查器：数据根 + 该次调用项目登记绑定的规范源路径。 */
     const workspaceInspectorForCall = async (projectId: string) => {
       const binding = await stateStore.getRepositoryBinding(projectId);
-      return gitAdapters.createWorkspaceInspector({
+      const inspector = gitAdapters.createWorkspaceInspector({
         authorizedRoots: [basePathService.dataRoot(), binding.canonicalPath],
         processes: probeProcesses,
         confirmProcessIdentity: confirmProbeIdentity,
       });
+      // 恢复、收尾和工作区回收也必须沿用规划阶段的仓库身份迁移门禁。
+      // 旧绑定可能仍保存设备相关身份，但只有已验证的 remount 证据才能
+      // 将当前稳定实体身份映射回历史绑定；未知替换仍返回不匹配身份。
+      const approved = binding.gitCommonDir === null
+        ? null
+        : readApprovedRepositoryIdentity(basePathService.dataRoot(), binding);
+      const before = binding.gitCommonDir !== null && typeof approved === 'string'
+        ? readStableRepositoryIdentity(binding.gitCommonDir) : null;
+      return {
+        ...inspector,
+        async inspect(baseline: unknown) {
+          const inspected = await inspector.inspect(baseline);
+          if (binding.gitCommonDir === null || approved === null || inspected.repository.gitCommonDir !== binding.gitCommonDir) {
+            return inspected;
+          }
+          const after = readStableRepositoryIdentity(binding.gitCommonDir);
+          return before === approved && after === approved
+            ? { ...inspected, repository: { ...inspected.repository, repoIdentity: binding.repoIdentity } }
+            : { ...inspected, repository: { ...inspected.repository, repoIdentity: '' } };
+        },
+      };
     };
     // P03-9 / F-008：显式 resume 的重新授权与现场核验。facts 读取在同一只读事务
     // 内取目标 Run/Batch、工作区与占用；inspector 按项目登记绑定构造受界检查器。
@@ -1508,14 +1538,11 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       },
       recoveryResumption: { async settleReceiptBacklog(input) {
         if (input.targetKind === 'run' && input.expectedRevision !== undefined) {
-          if (await recoverTaskPush(input.projectId, input.targetId, input.expectedRevision)
-            || await recoverTaskCommit(input.projectId, input.targetId, input.expectedRevision)
-            || await recoverTaskVerification(input.projectId, input.targetId, input.expectedRevision)) {
+          if (await recoverRunBacklog(input.projectId, input.targetId, input.expectedRevision)) {
             if (startupRecovery.blocked()) await startupRecovery.retry();
             return { settled: true };
           }
         }
-        if (input.recoveryOnly) return { settled: false };
         return workRecoveryResumption.settleReceiptBacklog(input);
       } },
       verifyPlanningWorkspace: startupReconciler.verifyWorkspace,
@@ -1782,6 +1809,9 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const verificationStops = createVerificationStopControl();
     // Closeout observes settled historical processes; only explicit stop control may signal them.
     const closeoutProcesses = { ...workspaceCommandProcess, recoverStop: observeCommandProcessStopped };
+    recoverFeatureCloseout = createFeatureCloseoutRecovery({ session, resources: workResources,
+      artifacts: artifactStore, files: artifactFileStore, publisher: workspacePublisher,
+      processes: closeoutProcesses, inspectorFor: workspaceInspectorForCall, nowUtcMs }).recover;
     let batchFinalizationRuntime: ReturnType<typeof createBatchFinalizationRuntime> | undefined;
     const workExecution = executionDebug.instrument('dispatch', assembleWorkExecution({ session,
       shutdownSafeProbe: async identity => {
@@ -1922,6 +1952,22 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       confirmProcessIdentity: (projectId, process) => confirmWorkspaceProcessIdentity(projectId)(process),
       completion: () => taskVerificationCompletion, ...(nowUtcMs === undefined ? {} : { nowMs: nowUtcMs }),
     }).recover;
+    recoverRunBacklog = async (projectId, runId, expectedRevision) => {
+      const candidates: readonly [string, typeof recoverTaskPush][] = [
+        ['feature_closeout', recoverFeatureCloseout],
+        ['task_push', recoverTaskPush],
+        ['task_commit', recoverTaskCommit],
+        ['task_verification', recoverTaskVerification],
+      ];
+      for (const [kind, recover] of candidates) {
+        const recovered = await coordinateRecoveryOperation(
+          { operation: 'execution.resume', projectId, runId, expectedRevision, recoveryKind: kind },
+          () => recover(projectId, runId, expectedRevision),
+        );
+        if (recovered) return true;
+      }
+      return false;
+    };
     const batchDeliveryRuntime = executionDebug.instrument('batch', assembleBatchDelivery({ gitAdapters, session, dataRoot: basePathService.dataRoot(),
       capabilityCatalog,
       runtimeFactory: dataRestoreIsolation ? undefined : object.gitAgentRuntimeFactory as ProductionGitAgentRuntimeFactory | undefined,

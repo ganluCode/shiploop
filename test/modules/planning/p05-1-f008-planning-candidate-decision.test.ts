@@ -116,6 +116,16 @@ describe('P05-1 / F-008 候选批准与拒绝', () => {
     ] });
     const published = completed(await f.bridge.invoke(f.request({ candidate })) as CommandReceipt);
     terminalizePlanningRun(f);
+    const atomic = createSqliteAtomicCommandStore(f.session);
+    atomic.transact('test.removeConfirmedRunnerAfterPublication', tx => {
+      const settings = tx.getProjectSettingsOrNull(f.projectId)!;
+      const verification = settings.payload.policies!.verification!;
+      tx.updateProjectSettings(f.projectId, { expectedRevision: settings.revision, payload: { ...settings.payload,
+        policies: { ...settings.payload.policies, verification: { ...verification,
+          checkDefinitions: verification.checkDefinitions!.map(check => ({ ...check, argv: ['node', 'other.js'] })),
+        } },
+      } });
+    });
     const before = f.session.database.prepare('SELECT revision,payload FROM project_settings WHERE project_id=?').get(f.projectId);
     expect(await decide(f, published.result.candidateDigest as string, 'approve')).toMatchObject({ status: 'rejected',
       error: { details: { reason: 'planning_test_runner_not_configured' } } });
@@ -169,6 +179,12 @@ describe('P05-1 / F-008 候选批准与拒绝', () => {
     terminalizePlanningRun(f);
     const receipt = completed(await decide(f, published.result.candidateDigest as string, 'approve'));
     expect(receipt.result).toMatchObject({ decision: 'approve', candidateId: f.candidateId });
+    const savedSettings = f.session.database.prepare('SELECT payload FROM project_settings WHERE project_id=?')
+      .get(f.projectId) as { payload: string };
+    const savedPolicy = JSON.parse(savedSettings.payload).policies.verification;
+    for (const taskId of ['t-1', 'p-1', 'p-2']) {
+      expect(savedPolicy.taskChecksByFeature[f.featureId][taskId]).toEqual(['unit-core']);
+    }
     expect(f.planningContext()).toMatchObject({ status: 'applied', decision: 'approved', applied_revision: 2 });
     expect(f.session.database.prepare("SELECT id, languages FROM tasks WHERE id IN ('t-1', 'p-1') ORDER BY id").all())
       .toEqual([{ id: 'p-1', languages: '["sql","typescript"]' }, { id: 't-1', languages: '["typescript"]' }]);

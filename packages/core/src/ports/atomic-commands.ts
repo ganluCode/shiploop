@@ -292,11 +292,11 @@ export interface CommandTransaction {
   /** 同 Feature 当前活动 Run（条件唯一索引同源活动集；无则 null）。 */
   getActiveExecutionRun(projectId: string, featureId: string): RunRecord | null;
   /**
-   * P05-1 / F-003：同项目任意活动 Run（规划/编码互斥的项目 Work 门控读取；
+   * 同项目任意活动 Run 的兼容读取（不代表项目内不同 Feature 互斥；
    * 活动集含 paused/interrupted——未确认停止不是可绕过的终态；无则 null）。
    */
   getActiveProjectExecutionRun(projectId: string): RunRecord | null;
-  /** 同 Phase 当前活动 Batch（条件唯一索引同源活动集；无则 null）。 */
+  /** 同 Phase 当前活动编码 Batch（排除独立规划 Batch；无则 null）。 */
   getActivePhaseExecutionBatch(projectId: string, phaseId: string): ExecutionBatchRecord | null;
   /** 派发计数原子递增（runs_created+1；仅非终态 Batch 命中，终态 conflict）。 */
   recordExecutionRunDispatch(projectId: string, batchId: string): ExecutionBatchRecord;

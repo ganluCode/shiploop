@@ -140,7 +140,7 @@ export async function openF007Fixture(options: {
   readonly startFailure?: { readonly kind: string; readonly reason: string };
   readonly usage?: { readonly inputTokens: number; readonly outputTokens: number } | null;
   readonly runTimeLimitMs?: number;
-  readonly executionLimits?: { readonly workTimeoutMs: number; readonly toolTimeoutMs: number };
+  readonly executionLimits?: { readonly workTimeoutMs?: number; readonly toolTimeoutMs?: number; readonly maxConcurrentWorks?: number; readonly maxCodeAttempts?: number };
   readonly workRuntimeFactory?: WorkRuntimeFactory;
   readonly plannerCredentialRef?: string;
   /** P05-1 / F-010：提升 Run/Batch 尝试与启动上限（显式 resume 的新 Attempt 预算）。 */
@@ -247,7 +247,8 @@ export async function openF007Fixture(options: {
             { id: 'p-2', title: '回归规划重放', acceptance: { criteria: ['重复唤醒不重复执行'] }, dependsOn: ['p-1'] },
           ],
         },
-        taskVerification: [{ taskId: 'p-1', checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] }],
+        taskVerification: ['p-1', 'p-2'].map(taskId => ({ taskId,
+          checkRefs: ['unit-core'], moduleRefs: ['core'], impactScope: ['packages/core'] })),
         summary: '两个任务：实现与回归；单候选一次发布。',
         ...overrides,
       });
@@ -274,13 +275,15 @@ export async function openF007Fixture(options: {
       /* P05-1 / F-009：不等待执行状态，直接按当前 Attempt 事实受限绑定提交授权
        *（控制状态下 bind/invoke 的拒绝由此验证）。 */
       const bindSubmitBridge = (): { invoke(body: string): Promise<CommandReceipt | WorkTaskResult>; revoke(): void } => {
+        const bridgeStrategy = { ...(options.plannerRoute ?? { runtime: 'pi', provider: 'provider', model: 'model' }),
+          runtime: options.plannerRoute?.runtime === 'fake' ? 'pi' : options.plannerRoute?.runtime ?? 'pi' };
         const attemptRow = query('SELECT id, invocation_id, execution_version, owner_id, host_instance_id FROM attempts WHERE task_id = ?\n          ORDER BY created_at DESC, rowid DESC LIMIT 1',
           accepted.planningTaskId) as { id: string; invocation_id: string; execution_version: number; owner_id: string; host_instance_id: string };
         let current: unknown = {
           principal: owner, projectId, hostInstanceId: attemptRow.host_instance_id,
           identity: { purpose: 'work' as const, runId: accepted.runId, taskId: accepted.planningTaskId, attemptId: attemptRow.id },
           invocationId: attemptRow.invocation_id, executionVersion: attemptRow.execution_version,
-          nowUtcMs: F007_NOW_BASE, strategy: options.plannerRoute ?? { runtime: 'pi', provider: 'provider', model: 'model' },
+          nowUtcMs: F007_NOW_BASE, strategy: bridgeStrategy,
         };
         const channel = core.createWorkToolChannel({
           currentBinding: () => current as never,
@@ -296,7 +299,7 @@ export async function openF007Fixture(options: {
             issuedAtUtcMs: F007_NOW_BASE - 100, expiresAtUtcMs: F007_NOW_BASE + 3_600_000,
             operations: ['task.read', PLANNING_CANDIDATE_SUBMIT_OPERATION],
           },
-          ...(options.plannerRoute ?? { runtime: 'pi', provider: 'provider', model: 'model' }),
+          ...bridgeStrategy,
           authentication: { kind: 'local_login', sourceRef: randomUUID(), pluginId: null, environmentRefs: [] },
           resources: [],
         } as never, current as never);

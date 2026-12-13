@@ -58,7 +58,8 @@ const record: ResultDiagnosticsRecord = {
   runId: RUN_ID,
   batchId: BATCH_ID,
   executionStage: 'runtime',
-  rework: { previousAttemptId: 'a-prev' },
+  rework: { previousAttemptId: 'a-prev', previousCodeDigest: null, currentCodeDigest: null,
+    previousVerificationBatchId: null, currentVerificationBatchId: null, sameFailureFingerprint: null, repeatedCheckKeys: [] },
   recovery: { sourceAttemptId: null, selection: 'new' },
   runtime: {
     attemptStatus: 'failed',
@@ -181,6 +182,7 @@ describe('F-003 结果诊断文本视图', () => {
     expect(text).toContain('stop/block: reasons=manual_block_pending,run:user_cancel,stop:uncertain');
     expect(text).toContain('actions=review_manual_block,confirm_stop_uncertainty,rework_task');
     expect(text).toContain('rework=a-prev');
+    expect(text).toContain('rework-progress: previousCode=unknown currentCode=unknown codeChanged=unknown sameFailure=unknown repeatedChecks=none previousVerification=unknown currentVerification=unknown');
     expect(text).toContain('recovery=new(unknown)');
     expect(text).toContain('code=code-1 diag=unknown');
     expect(text).toContain('evidence=evidence-1');
@@ -196,6 +198,30 @@ describe('F-003 结果诊断文本视图', () => {
     expect(view.usage.diagnostics).toEqual(['cache_semantics_unknown']);
     expect(text).not.toContain('dataRoot');
     expect(text).not.toContain('/private/');
+  });
+
+  it('[case:cli-text-rework-progress] 展示返工前后代码摘要、重复检查与正式动作依据', () => {
+    const progressPage = {
+      ...page,
+      records: [{
+        ...record,
+        rework: {
+          previousAttemptId: 'a-prev',
+          previousCodeDigest: 'a'.repeat(64),
+          currentCodeDigest: 'b'.repeat(64),
+          previousVerificationBatchId: 'verify-prev',
+          currentVerificationBatchId: 'verify-current',
+          sameFailureFingerprint: true,
+          repeatedCheckKeys: ['tests', 'typecheck'],
+        },
+        pendingActions: ['resume_or_cancel_run', 'review_rework_progress'],
+      }],
+    } as ResultDiagnosticsListResult;
+    const text = formatResultDiagnosticsView(buildResultDiagnosticsView(progressPage));
+    expect(text).toContain(`previousCode=${'a'.repeat(64)} currentCode=${'b'.repeat(64)} codeChanged=true`);
+    expect(text).toContain('sameFailure=true repeatedChecks=tests,typecheck');
+    expect(text).toContain('previousVerification=verify-prev currentVerification=verify-current');
+    expect(text).toContain('actions=resume_or_cancel_run,review_rework_progress');
   });
 });
 

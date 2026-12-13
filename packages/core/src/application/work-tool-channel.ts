@@ -31,6 +31,10 @@ import {
 } from '../ports/planning-candidates.js';
 import type { ValidatedPlanningCandidate } from '../ports/planning-candidates.js';
 import { isStorageError } from '../ports/errors.js';
+import { mergeEffectiveSettings } from './effective-settings.js';
+import { bindPlanningTaskIdentities } from './planning-task-identities.js';
+import { PlanningTestRegistrationError, registerPlanningTests } from './planning-test-registration.js';
+import { PLANNING_DIAGNOSTIC_PRINCIPAL, savePlanningJournal } from './planning-result-validation.js';
 import { requirePlainObject, rejectUnknownKeys, validateStableId } from '../ports/validation.js';
 
 /**
@@ -46,6 +50,21 @@ import { requirePlainObject, rejectUnknownKeys, validateStableId } from '../port
 export const WORK_TOOL_PLANNING_MAX_INFLIGHT_SUBMITS = 64;
 
 const candidateBodyEncoder = new TextEncoder();
+
+/** Preview registration without writing settings; approval performs the real atomic registration. */
+export function checkPlanningTestBindings(tx: CommandTransaction, candidate: ValidatedPlanningCandidate): void {
+  const global = tx.getGlobalSettingsOrNull();
+  const project = tx.getProjectSettingsOrNull(candidate.projectId);
+  const policy = mergeEffectiveSettings({
+    global: global && { scopeRevision: global.revision, payload: global.payload },
+    project: project && { scopeRevision: project.revision, payload: project.payload },
+  }).policies.verification?.value ?? {};
+  const { mapping } = bindPlanningTaskIdentities(tx, candidate.projectId, candidate.featureId, candidate.plan);
+  const registered = registerPlanningTests(policy, candidate.featureId, candidate.taskVerification, mapping);
+  if (!project && JSON.stringify(registered) !== JSON.stringify(policy)) {
+    throw new PlanningTestRegistrationError('planning_test_runner_not_configured', candidate.plan.tasks[0]!.id);
+  }
+}
 
 export interface WorkToolChannelDeps {
   /** All synchronous readers must share the atomicStore connection/transaction. */
@@ -283,6 +302,7 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
         /* 1) 内容级校验（纯函数，事务外）：失败保留为不可审批诊断回执，不发布。 */
         let rejection: string | null = null;
         let candidate: ValidatedPlanningCandidate | null = null;
+        let bindingFailure: PlanningTestRegistrationError | null = null;
         let parsed: unknown;
         try { parsed = JSON.parse(text) as unknown; } catch { rejection = 'candidate_json_invalid'; }
         if (rejection === null) {
@@ -322,9 +342,15 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
             if (validated.projectId !== snapshot.projectId || validated.featureId !== snapshot.featureId
               || validated.runId !== snapshot.runId || validated.candidateId !== snapshot.candidateId) {
               rejection = 'candidate_identity_mismatch';
-            } else candidate = validated;
+            } else {
+              deps.atomicStore.transact('work.tools.planningBindings', tx => checkPlanningTestBindings(tx, validated));
+              candidate = validated;
+            }
           } catch (error) {
-            rejection = `candidate_invalid${candidateFieldLocator(error)}`;
+            if (error instanceof PlanningTestRegistrationError) {
+              bindingFailure = error;
+              rejection = error.reason;
+            } else rejection = `candidate_invalid${candidateFieldLocator(error)}`;
           }
         }
         /* 2) 受管 Artifact 发布（Core 受控暂存；失败保留 pending/失败事实并如实抛出，不落回执）。 */
@@ -362,9 +388,29 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
           };
           if (rejection !== null || candidate === null) {
             const receipt = createRejectedReceipt({ ...receiptIdentity,
-              error: new PublicError('invalid_input', operation, undefined, { details: { reason: rejection ?? 'candidate_invalid' } }),
+              error: new PublicError('invalid_input', operation, undefined, { details: {
+                reason: rejection ?? 'candidate_invalid',
+                ...(bindingFailure === null ? {} : { field: `taskVerification.${bindingFailure.taskId}` }),
+              } }),
             });
             tx.saveReceipt(receipt); // 失败输出的事实保留：不可审批诊断，规划上下文保持 open
+            savePlanningJournal(tx, PLANNING_DIAGNOSTIC_PRINCIPAL, envelope.commandId, context.projectId,
+              { attemptId: context.identity.attemptId, runId: snapshot.runId, taskId: snapshot.planningTaskId,
+                candidateId: snapshot.candidateId, reason: rejection ?? 'candidate_invalid',
+                ...(bindingFailure ? { field: `taskVerification.${bindingFailure.taskId}` } : {}) }, state.current.nowUtcMs);
+            return receipt;
+          }
+          try { checkPlanningTestBindings(tx, candidate); }
+          catch (error) {
+            if (!(error instanceof PlanningTestRegistrationError)) throw error;
+            const receipt = createRejectedReceipt({ ...receiptIdentity,
+              error: new PublicError('conflict', operation, undefined, { details: {
+                reason: error.reason, field: `taskVerification.${error.taskId}` } }),
+            });
+            tx.saveReceipt(receipt);
+            savePlanningJournal(tx, PLANNING_DIAGNOSTIC_PRINCIPAL, envelope.commandId, context.projectId,
+              { attemptId: context.identity.attemptId, runId: snapshot.runId, taskId: snapshot.planningTaskId,
+                candidateId: snapshot.candidateId, reason: error.reason, field: `taskVerification.${error.taskId}` }, state.current.nowUtcMs);
             return receipt;
           }
           const artifact = publication!.artifact;

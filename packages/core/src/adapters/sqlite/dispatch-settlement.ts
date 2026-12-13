@@ -28,6 +28,7 @@ import {
   type RunDispatchClaimRecord,
 } from '../../ports/execution-dispatch.js';
 import { resolveApprovedBatchConcurrency } from '../../ports/feature-dispatch.js';
+import { readProjectWorkCapacity } from './project-work-capacity.js';
 import { EXECUTION_SLOT_LEASE_EXPIRED_REASON } from '../../ports/execution-slot.js';
 import {
   decideDispatchSettlement,
@@ -258,7 +259,7 @@ export function createSqliteRunDispatchSettlement(
         entity: { type: 'run', projectId, id: runId }, details: { reason: 'invalid_config_snapshot_json' }, cause,
       });
     }
-    const capacity = configuredCapacity ?? resolveApprovedBatchConcurrency(batchSnapshot);
+    const capacity = configuredCapacity ?? readProjectWorkCapacity(session, projectId, batchSnapshot);
     const slots = createSqliteExecutionSlotAccess(session, { capacity, nowUtcMs: () => clock() });
     const claimRow = readClaim(projectId, runId);
     const claim = claimRow === undefined ? null : claimFromRow(claimRow);
@@ -354,7 +355,9 @@ export function createSqliteRunDispatchSettlement(
       stopUncertain: interrupted > 0 || closeoutUncertain
         || (gitUncertain && ['succeeded', 'failed', 'cancelled', 'paused', 'interrupted'].includes(run.status))
         || leases.some((row) => row.state === 'quarantined'),
-      slotCapacityAvailable: occupied < capacity,
+      slotCapacityAvailable: occupied < capacity && (slot !== null || (db.prepare(`SELECT count(*) AS n FROM execution_slot_claims s
+        JOIN runs r ON r.project_id=s.project_id AND r.id=s.run_id WHERE r.project_id=? AND r.batch_id=? AND s.state IN ('held','quarantined')`)
+        .get(projectId, run.batch_id) as { n: number }).n < resolveApprovedBatchConcurrency(batchSnapshot)),
     };
   }
 

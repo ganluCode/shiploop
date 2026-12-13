@@ -16,7 +16,7 @@ import { createSqliteTaskClaimStore } from '../../../packages/core/src/adapters/
 import { createSqliteWorkResourceAccess } from '../../../packages/core/src/adapters/sqlite/work-resources.ts';
 import { runtimeStartReservationKey } from '../../../packages/core/src/application/runtime-start-reservation.ts';
 import { verifyPreparationDirectoryIdentity } from '../../../packages/core/src/adapters/fs/preparation-directory-identity.ts';
-import { recoverRetainedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/retained-preparation-recovery.ts';
+import { recoverRetainedWorkspacePreparations, recoverCreatedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/retained-preparation-recovery.ts';
 import { createSqliteWorkspacePreparationStore, recoverUncreatedWorkspacePreparations } from '../../../packages/core/src/adapters/sqlite/workspace-preparation.ts';
 import { createSqliteWorkspaceAccess } from '../../../packages/core/src/adapters/sqlite/workspace.ts';
 import { createSqliteAttemptLifecycleStore } from '../../../packages/core/src/adapters/sqlite/attempt-lifecycle-store.ts';
@@ -610,6 +610,37 @@ it('creates and verifies a first worktree at the confirmed commit, preserving di
   } finally { f.box.close(); }
 }, 60_000);
 
+it('prepares the fixed SHA while source files, ignored logs, HEAD and unrelated refs change concurrently', async () => {
+  const f = await fixture();
+  let edited = false;
+  try {
+    const source = f.box.box.repoDirA;
+    const baseCommit = git(['rev-parse', 'HEAD'], source).trim();
+    const preparer = createFeatureWorktreePreparer({ inspector: {
+      async inspect(baseline) {
+        if (!edited && (baseline as { canonicalPath: string }).canonicalPath === f.token.canonicalPath) {
+          edited = true;
+          writeFileSync(join(source, 'concurrent.txt'), 'parallel bug fix\n');
+          commitAll(source, 'parallel source commit');
+          git(['branch', 'parallel-planner'], source);
+          writeFileSync(join(source, 'README.md'), 'parallel uncommitted edit\n');
+          writeFileSync(join(source, '.gitignore'), 'background.log\n');
+          writeFileSync(join(source, 'background.log'), 'parallel logger\n');
+        }
+        return f.inspector.inspect(baseline);
+      },
+    }, confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+    const prepared = await createWorkspacePreparationService({ ...f.options, preparer }).prepare(f.input);
+    expect(prepared.operation.status, JSON.stringify(prepared.operation)).toBe('succeeded');
+    expect(edited).toBe(true);
+    expect(git(['rev-parse', 'HEAD'], f.token.canonicalPath).trim()).toBe(baseCommit);
+    expect(git(['rev-parse', 'HEAD'], source).trim()).not.toBe(baseCommit);
+    expect(readFileSync(join(source, 'README.md'), 'utf8')).toBe('parallel uncommitted edit\n');
+    expect(readFileSync(join(source, 'background.log'), 'utf8')).toBe('parallel logger\n');
+    expect(existsSync(join(f.token.canonicalPath, 'concurrent.txt'))).toBe(false);
+  } finally { f.box.close(); }
+}, 60_000);
+
 it.each(['branch', 'directory', 'base_commit'] as const)('retains pre-creation %s failure, refunds only code classification and never alters the source', async conflict => {
   const f = await fixture();
   try {
@@ -736,10 +767,9 @@ it('restores proven uncreated preparation quarantine and releases its old dispat
 it('quarantines partial creation/post-create verification failure without reset or removal', async () => {
   const f = await fixture();
   try {
-    let inspections = 0;
     const preparer = createFeatureWorktreePreparer({ inspector: {
       async inspect(baseline) {
-        if (++inspections > 1) throw new Error('verification_failed');
+        if ((baseline as { canonicalPath: string }).canonicalPath === f.token.canonicalPath) throw new Error('verification_failed');
         return createWorkspaceInspector({ authorizedRoots: [f.box.box.root], confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) }).inspect(baseline);
       },
     }, confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
@@ -751,6 +781,49 @@ it('quarantines partial creation/post-create verification failure without reset 
     expect(f.box.session.database.prepare('SELECT status, error_kind FROM attempts').get()).toEqual({ status: 'failed', error_kind: 'workspace' });
   } finally { f.box.close(); }
 }, 60_000);
+
+it.each(['none', 'writer', 'missing-stop', 'changed', 'identity', 'runtime', 'cas'] as const)(
+  'reconciles owned initial creation after terminal preflight failure only with stopped clean proof: %s', async obstruction => {
+    const f = await fixture();
+    try {
+      const preparer = createFeatureWorktreePreparer({ inspector: { async inspect() { throw new Error('verification_failed'); } },
+        confirmProcessIdentity: async identity => ({ launchId: identity.launchId }) });
+      const blocked = await createWorkspacePreparationService({ ...f.options, preparer }).prepare(f.input);
+      expect(blocked.operation.status).toBe('blocked');
+      const db = f.box.session.database;
+      const history = db.prepare('SELECT status,revision FROM attempts').all();
+      const budget = db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').all();
+      if (obstruction === 'missing-stop') db.prepare("DELETE FROM command_receipts WHERE principal_id='core-workspace-stop'").run();
+      if (obstruction === 'changed') writeFileSync(join(f.token.canonicalPath, 'preserve.txt'), 'uncommitted');
+      if (obstruction === 'runtime') db.prepare('UPDATE attempts SET invocation_id=?').run(randomUUID());
+      const recover = () => recoverCreatedWorkspacePreparations(f.box.session, {
+        resources: f.resources, workspaceAuthority: f.authority, gitLock: f.gitLock,
+        inspectorFor: async () => f.inspector,
+        observeStopped: async () => ({ confirmed: obstruction !== 'writer' }),
+        verifyDirectory: async (baseline, expected) => obstruction !== 'identity' && verifyPreparationDirectoryIdentity(baseline, expected),
+        publishEvidence: async (...args) => {
+          const evidence = await f.options.publishEvidence(...args);
+          if (obstruction === 'cas') db.prepare('UPDATE managed_workspaces SET revision=revision+1').run();
+          return evidence;
+        }, nowUtcMs: () => NOW,
+      });
+      await recover();
+      expect(db.prepare('SELECT status,revision FROM attempts').all()).toEqual(history);
+      expect(db.prepare('SELECT attempts_created,runtime_starts FROM execution_batches').all()).toEqual(budget);
+      expect(db.prepare('SELECT status FROM workspace_operations').get()).toEqual({ status: 'blocked' });
+      expect(db.prepare('SELECT status FROM managed_workspaces').get()).toEqual({ status: obstruction === 'none' ? 'retained' : 'quarantined' });
+      expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases').get()).toEqual({ n: obstruction === 'none' ? 0 : 3 });
+      if (obstruction === 'none') {
+        await recover();
+        const ready = await createExecutionResumeService({ facts: createSqliteExecutionResumeFactsReader(f.box.session),
+          dag: createSqliteTaskDagStore(f.box.session), attempts: createSqliteAttemptAccess(f.box.session),
+          permissions: TRUSTED_PROJECT_PERMISSIONS_READER, inspectorFor: async () => f.inspector })
+          .prepareExecutionResume(f.ids.projectId, { runId: f.ids.runId, batchId: null });
+        expect(ready.kind).toBe('ready');
+      }
+      if (obstruction === 'changed') expect(readFileSync(join(f.token.canonicalPath, 'preserve.txt'), 'utf8')).toBe('uncommitted');
+    } finally { f.box.close(); }
+  }, 60_000);
 
 it.each(['owner', 'hostInstanceId', 'executionVersion', 'runId', 'claimKey'] as const)('rejects uncommitted or crossed %s before any Git mutation', async field => {
   const f = await fixture();

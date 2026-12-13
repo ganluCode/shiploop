@@ -59,7 +59,7 @@ getTaskAttemptReservation / getTaskExecutionCounters / getExecutionRun`）：
      时时间维度未知不判耗尽）；
    - Task 层：`code_attempts_used >= effectiveMaxCodeAttempts`（dimension
      `maxCodeAttempts`；`resolveTaskAttemptCaps` 以 Task 副本 `execution_config.
-     maxCodeAttempts` 为权威、缺省含首次共三次，`maxAttemptsPerTask` 由受信 Core
+     maxCodeAttempts` 为权威、缺省含首次共五次，`maxAttemptsPerTask` 由受信 Core
      事务外自有效配置解析后传入，两者同时生效按 min 绑定）；配置了总上限且
      `attempt_counter >= maxAttemptsPerTask`（dimension `maxAttemptsPerTask`）。
 6. **同事务原子写入**：`execution_batches.attempts_created+1`（条件 UPDATE 仅

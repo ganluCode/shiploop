@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { dirname } from 'node:path';
 import type { CommandProcessIdentity, CommandProcessPort } from '../../ports/command-process.js';
@@ -30,6 +30,7 @@ export function createFeatureWorktreePreparer(options: {
       let isolated = checkpoint.directoryIdentity !== null, exitCode: number | null = null, signal: string | null = null;
       let persistenceFailed = false;
       let diagnostic: WorkspacePreparationOutcome['diagnostic'];
+      let phase = 'repository_binding';
       function persist(action: () => void) {
         try { action(); } catch (error) { persistenceFailed = true; throw error; }
       }
@@ -107,6 +108,7 @@ export function createFeatureWorktreePreparer(options: {
         await git(['cat-file', '-e', baseline.baseCommit + '^{commit}']);
         if ((await git(['rev-parse', '--verify', baseline.baseCommit + '^{commit}'])).output.trim() !== baseline.baseCommit) throw new Error('base_commit_mismatch');
         if (checkpoint.directoryIdentity !== null) {
+          phase = 'existing_worktree_inspection';
           // Never infer permission from ancestry or an existing branch/directory alone.
           await assertRecordedDirectoryIdentity();
           admit();
@@ -138,6 +140,7 @@ export function createFeatureWorktreePreparer(options: {
           admit();
           return { inspection, isolated: false, reason: null, result: result() };
         }
+        phase = 'target_availability';
         const occupied = await git(['show-ref', '--verify', '--quiet', 'refs/heads/' + baseline.branch], [0, 1]);
         if (occupied.exitCode === 0) throw new Error('branch_conflict');
         const listing = (await git(['worktree', 'list', '--porcelain', '-z'])).output;
@@ -150,16 +153,9 @@ export function createFeatureWorktreePreparer(options: {
           try { if (await realpath(ancestor) !== ancestor) throw new Error('preparation_parent_changed'); break; }
           catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; ancestor = dirname(ancestor); }
         }
-        const sourceHead = (await git(['rev-parse', '--verify', 'HEAD'])).output.trim();
-        const symbolic = await git(['symbolic-ref', '--quiet', '--short', 'HEAD'], [0, 1]);
-        const sourceBranch = symbolic.exitCode === 1 ? 'HEAD' : symbolic.output.trim();
-        const sourceBaseline = { ...baseline, canonicalPath: binding.canonicalPath, branch: sourceBranch, baseCommit: sourceHead };
-        const inspectSource = () => sourceBranch === 'HEAD' && options.inspector.inspectDetachedSource
-          ? options.inspector.inspectDetachedSource(sourceBaseline) : options.inspector.inspect(sourceBaseline);
-        const sourceBefore = await inspectSource();
-        const refs = (await git(['for-each-ref', '--format=%(refname) %(objectname)'])).output;
-        const indexPath = (await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'])).output.trim();
-        const index = await readFile(indexPath);
+        // The authorization pins a commit, not the mutable source checkout or shared refs.
+        // Keep mutations confined to the owned target; parallel source work is permitted.
+        phase = 'target_creation';
         await mkdir(dirname(baseline.canonicalPath), { recursive: true });
         if (await realpath(dirname(baseline.canonicalPath)) !== dirname(baseline.canonicalPath)) throw new Error('preparation_parent_changed');
         admit();
@@ -168,16 +164,12 @@ export function createFeatureWorktreePreparer(options: {
         const createdDirectory = await directoryIdentity();
         persist(() => checkpoint.recordDirectory(createdDirectory));
         await git(['worktree', 'add', '-b', baseline.branch, baseline.canonicalPath, baseline.baseCommit], [0], true);
+        phase = 'created_worktree_inspection';
         const inspection = await options.inspector.inspect(baseline);
         if (inspection.repository.headCommit !== baseline.baseCommit || inspection.statusPorcelainBase64 !== ''
           || inspection.contents.untracked.length > 0 || inspection.contents.ignored.length > 0) throw new Error('created_worktree_not_at_baseline');
-        const expectedRefs = (refs + `refs/heads/${baseline.branch} ${baseline.baseCommit}\n`).trim().split('\n').sort();
-        const actualRefs = (await git(['for-each-ref', '--format=%(refname) %(objectname)'])).output.trim().split('\n').sort();
-        const sourceAfter = await inspectSource();
-        if (JSON.stringify(expectedRefs) !== JSON.stringify(actualRefs) || sourceAfter.repository.headCommit !== sourceHead
-          || sourceAfter.codeDigest !== sourceBefore.codeDigest || sourceAfter.ignoredDigest !== sourceBefore.ignoredDigest
-          || JSON.stringify(sourceAfter.contents) !== JSON.stringify(sourceBefore.contents)
-          || !(await readFile(indexPath)).equals(index)) throw new Error('source_protection_changed');
+        phase = 'target_identity';
+        await verifyBinding();
         if (!isDeepStrictEqual(await directoryIdentity(), createdDirectory)) throw new Error('directory_identity_changed');
         admit();
         return { inspection, isolated: false, reason: null, result: result() };
@@ -185,9 +177,14 @@ export function createFeatureWorktreePreparer(options: {
         if (persistenceFailed) throw error;
         if ((error instanceof WorkspaceInspectionError || error instanceof CommandProcessError)
           && error.reason === 'stop_unconfirmed') isolated = true;
+        const errorReason = error instanceof WorkspaceInspectionError || error instanceof CommandProcessError
+          ? error.reason
+          : error instanceof Error ? error.message.split(':', 1)[0] : 'workspace_preparation_failed';
+        const safeReason = /^[a-z][a-z0-9_]{0,95}$/.test(errorReason) ? errorReason : 'workspace_preparation_failed';
         return { inspection: null, isolated, reason: error instanceof WorkspaceInspectionError ? error.reason
           : error instanceof Error && /^[a-z_]+$/.test(error.message) ? error.message : 'workspace_preparation_failed', result: result(),
-          ...(diagnostic === undefined ? {} : { diagnostic }) };
+          diagnostic: { step: phase, exitCode, signal, stderr: '', ...diagnostic, reason: safeReason, phase,
+            ...(error instanceof WorkspaceInspectionError ? { inspection: error.diagnostic } : {}) } };
       }
     },
   };

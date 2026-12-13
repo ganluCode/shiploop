@@ -15,6 +15,7 @@ import { createSqliteWorkResourceAccess } from './sqlite/work-resources.js';
 import { createSqliteWorkspaceAccess } from './sqlite/workspace.js';
 import { PlanningSnapshotWorkspaceError } from './fs/planning-snapshot-workspace.js';
 import type { PlanningSnapshotWorktreePreparer } from './fs/planning-snapshot-workspace.js';
+import { CommandProcessError } from '../ports/command-process.js';
 import { createSqliteWorkspaceRetentionStore } from './sqlite/workspace-retention.js';
 import { createSqliteAtomicCommandStore } from './sqlite/atomic-commands.js';
 import { createRuntimeInferencePreflight, resolveRuntimeInferencePreflightPolicy } from '../application/runtime-inference-preflight.js';
@@ -53,6 +54,7 @@ import {
 } from '../ports/work-recording-policy.js';
 import { createSqliteWorkRecordingStore } from './sqlite/work-recording-store.js';
 import { createRuntimeSettlementService } from '../application/runtime-settlement.js';
+import { createPlanningResultValidator } from './sqlite/planning-result-validation.js';
 import { createWorkspaceRetentionService } from '../application/workspace-retention.js';
 import { createExecutionWorkspaceRetainer } from '../application/execution-workspace-retention.js';
 import { createStaticRuntimeRegistry, type RuntimeRegistryEntry } from '../ports/runtime-registry.js';
@@ -548,6 +550,7 @@ export function assembleWorkExecution(options: {
     inputBinding: { async bind(input) { const bound = await inputBinding.bind(input); readers.set(bound.request.invocationId, bound.reader); return bound; } },
     runtime: createRuntimeExecutionService({ configuration: options.capabilityCatalog, registry }),
     settlement: createRuntimeSettlementService({ publisher, attempts, dag, sessions,
+      validatePlanningResult: createPlanningResultValidator(session, verifier, now),
       lifecycle: createSqliteAttemptLifecycleStore(session, { workspaceAuthority: app.workWorkspaceAuthority, nowUtcMs: now }) }),
     recorder: createWorkEvidenceRecorder({ publisher, verifier, sessions, recordingMode: options.recordingMode,
       effectiveLimits: { version: 1, recorder: recordingPolicy.recorder, publish: recordingPolicy.publish },
@@ -682,8 +685,9 @@ export function assembleWorkExecution(options: {
     },
     ...(options.nowUtcMs === undefined ? {} : { nowUtcMs: options.nowUtcMs }),
   });
+  const planningViews = createSqlitePlanningContextStore(session, options.nowUtcMs === undefined ? {} : { nowUtcMs: options.nowUtcMs });
   const planningDispatchPrepare = createPlanningDispatchPrepareService({
-    views: createSqlitePlanningContextStore(session, options.nowUtcMs === undefined ? {} : { nowUtcMs: options.nowUtcMs }),
+    views: planningViews,
     planningInputs: app.planningInputPrepare,
     workspaceAuthority: app.workWorkspaceAuthority,
     repositoryBindings: { getRepositoryBinding: projectId => app.stateStore.getRepositoryBinding(projectId) },
@@ -800,7 +804,8 @@ export function assembleWorkExecution(options: {
           },
         })).canonicalPath;
       } catch (error) {
-        const reason = error instanceof PlanningSnapshotWorkspaceError ? error.reason : 'planning_workspace_unavailable';
+        const reason = error instanceof PlanningSnapshotWorkspaceError ? error.reason
+          : error instanceof CommandProcessError ? error.reason : 'planning_workspace_unavailable';
         throw new StorageError('conflict', 'PlanningRuntime.prepare', 'Planning snapshot workspace preparation failed', {
           details: { reason },
           ...(error instanceof Error ? { cause: error } : {}),
@@ -936,7 +941,10 @@ export function assembleWorkExecution(options: {
       return result;
     } }),
     claims: app.taskClaims,
-    admission: { check: ref => finalizationAdmission(ref.projectId) },
+    admission: { check: ref => {
+      const run = session.database.prepare('SELECT purpose FROM runs WHERE project_id=? AND id=?').get(ref.projectId, ref.runId) as { purpose: string } | undefined;
+      return run?.purpose === 'plan' ? null : finalizationAdmission(ref.projectId);
+    } },
     beforeRun: async ref => { settleRun(ref.projectId, ref.runId); await options.integration?.ensure(ref.projectId,ref.runId); },
     ...(finalizationExecution === undefined ? {} : {
       finalization: {
@@ -970,6 +978,8 @@ export function assembleWorkExecution(options: {
     // 两者皆缺时保留 planning_consumer capability gap，不认领不占槽。
     ...(options.planningExecution === undefined && options.runtimeFactory === undefined ? {} : {
       planning: {
+        isRunning: (ref: { readonly projectId: string; readonly runId: string }) =>
+          planningViews.readPlanningInputPreparationView(ref.projectId, ref.runId)?.planningTask.status === 'running',
         prepare: async (ref: { readonly projectId: string; readonly runId: string }) =>
           planningDispatchPrepare.preparePlanningClaim(ref),
         claims: planningClaims,

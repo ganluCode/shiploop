@@ -578,7 +578,7 @@ export interface TaskVerificationContinueInput {
 /**
  * feature.verification.continue 输入（P03-8 / F-008/F-011）：显式 Feature 收尾
  * 请求。expectedRevision 为 Feature 聚合 revision；payload 恰好是 featureId/
- * runId/batchId/operationId（operationId 是 UUID v4 的 Git 操作身份）；Git
+ * runId/batchId/operationId（operationId 可为历史 UUID 或 Core 生成的 64 位集成摘要）；Git
  * 身份、证据、主体与授权标志一律不能经请求输入。
  */
 export interface FeatureVerificationContinueInput {
@@ -1666,6 +1666,14 @@ function rejectUnknownInputKeys(
 
 function requireOperationIdInput(operation: HostOperation, operationId: string): string {
   if (!isUuidV4(operationId)) {
+    throw invalidInput(operation, 'invalid_operation_id', 'operationId');
+  }
+  return operationId;
+}
+
+/** Git 集成操作身份可以是历史 UUID，也可以是 Core 生成的 64 位摘要。 */
+function requireIntegrationOperationIdInput(operation: HostOperation, operationId: unknown): string {
+  if (typeof operationId !== 'string' || (!isUuidV4(operationId) && !SHA256_HEX_PATTERN.test(operationId))) {
     throw invalidInput(operation, 'invalid_operation_id', 'operationId');
   }
   return operationId;
@@ -4079,9 +4087,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       const featureId = requireStableIdInput('commands.submit', object.featureId, 'featureId');
       const runId = requireStableIdInput('commands.submit', object.runId, 'runId');
       const batchId = requireStableIdInput('commands.submit', object.batchId, 'batchId');
-      if (typeof object.operationId !== 'string' || !isUuidV4(object.operationId)) {
-        throw invalidInput('commands.submit', 'invalid_operation_id', 'operationId');
-      }
+      requireIntegrationOperationIdInput('commands.submit', object.operationId);
       const expectedRevision = requireExpectedRevisionInput('commands.submit', object.expectedRevision);
       const receipt = await submitCommand(
         {
@@ -4108,7 +4114,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       const featureId = requireStableIdInput('commands.submit', object.featureId, 'featureId');
       const runId = requireStableIdInput('commands.submit', object.runId, 'runId');
       const batchId = requireStableIdInput('commands.submit', object.batchId, 'batchId');
-      if (typeof object.operationId !== 'string' || !isUuidV4(object.operationId)) throw invalidInput('commands.submit', 'invalid_operation_id', 'operationId');
+      requireIntegrationOperationIdInput('commands.submit', object.operationId);
       if (typeof object.inputDigest !== 'string' || !SHA256_HEX_PATTERN.test(object.inputDigest)) throw invalidInput('commands.submit', 'invalid_input_digest', 'inputDigest');
       const expectedRevision = requireExpectedRevisionInput('commands.submit', object.expectedRevision);
       const receipt = await submitCommand({ ...optionalCommandIdInput('commands.submit', object.commandId), operation: 'git.operation.start', scope: { kind: 'project', projectId }, expectedRevision,
@@ -4130,9 +4136,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       const featureId = requireStableIdInput('commands.submit', object.featureId, 'featureId');
       const runId = requireStableIdInput('commands.submit', object.runId, 'runId');
       const batchId = requireStableIdInput('commands.submit', object.batchId, 'batchId');
-      if (typeof object.operationId !== 'string' || !isUuidV4(object.operationId)) {
-        throw invalidInput('commands.submit', 'invalid_operation_id', 'operationId');
-      }
+      requireIntegrationOperationIdInput('commands.submit', object.operationId);
       const expectedRevision = requireExpectedRevisionInput('commands.submit', object.expectedRevision);
       const receipt = await submitCommand(
         {
@@ -5272,7 +5276,7 @@ export function createHostClientApplication(context: AppClientContext): HostClie
       const op = 'git.operations.get';
       context.assertOpen(op);
       const project = requireProjectId(op, projectId);
-      const id = requireStableIdInput(op, operationId, 'operationId');
+      const id = requireIntegrationOperationIdInput(op, operationId);
       const json = await getJson(
         op,
         `${GIT_OPERATIONS_ROUTE_PREFIX}${encodeURIComponent(id)}?projectId=${encodeURIComponent(project)}`,

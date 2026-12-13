@@ -552,6 +552,17 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
             }
           })
           .then(() => { hostLogger.log('info', 'host.stopping', { status: 'stopping' }); })
+          // CoreApplication.close() requires the Work execution owner to have
+          // completed its own shutdown proof first. The activity gate only
+          // confirms quiesce; it does not close the execution service.
+          .then(async () => {
+            const result = await locked.writer.workExecution.close();
+            if (!result.closed) {
+              throw new HostProtocolError('resource_busy', 'host.stop', 'Work 执行关闭核验未确认', {
+                details: { reasonCode: 'work_close_unconfirmed', pendingAttemptIds: result.pendingAttemptIds },
+              });
+            }
+          })
           .then(() => locked.writer.executionDebug.close())
           .then(() => locked.writer.close())
           .then(() => locked.writer.closeDiagnostics())
@@ -713,6 +724,12 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
             await eventStreams.closeAll();
             await closeServer(listeningServer);
             hostLogger.log('info', 'host.stopping', { status: 'stopping' });
+            const workResult = await locked.writer.workExecution.close();
+            if (!workResult.closed) {
+              throw new HostProtocolError('resource_busy', 'host.stop', 'Work 执行关闭核验未确认', {
+                details: { reasonCode: 'work_close_unconfirmed', pendingAttemptIds: workResult.pendingAttemptIds },
+              });
+            }
             await locked.writer.executionDebug.close();
             await locked.close();
             await locked.writer.closeDiagnostics();

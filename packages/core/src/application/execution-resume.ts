@@ -68,6 +68,48 @@ import { enqueueAuthorizedRunInTransaction } from './execution-dispatch.js';
 
 const OPERATION = EXECUTION_RESUME_OPERATION;
 
+/**
+ * Resume 拒绝后的正式下一步。这里只返回受控动作名，不把内部函数、路径
+ * 或数据库操作暴露给调用方；同一映射供 CLI、桌面端和 Hook 解释。
+ */
+function nextActionForResumeReason(reason: ExecutionResumeRejectedReason): string {
+  switch (reason) {
+    case 'integration_reverification_required': return 'git.operation.reconcile';
+    case 'recovery_unsafe':
+    case 'occupancy_unresolved':
+    case 'startup_recovery': return 'execution.recovery.get';
+    case 'workspace_invalid':
+    case 'preflight_failed':
+    case 'evidence_invalid': return 'execution.retry-final';
+    case 'authorization_invalid':
+    case 'resume_stale': return 'feature.plan.decide';
+    case 'dependency_blocked': return 'execution.recovery.get';
+    case 'budget_exhausted':
+    case 'budget_usage_unconfirmed': return 'execution.budget.revise';
+    case 'cancelled_not_resumable':
+    case 'already_terminal':
+    case 'not_resumable': return 'execution.recovery.get';
+    default: return 'execution.recovery.get';
+  }
+}
+
+function recoveryStageForResumeReason(reason: ExecutionResumeRejectedReason): string {
+  switch (reason) {
+    case 'occupancy_unresolved':
+    case 'recovery_unsafe':
+    case 'startup_recovery': return 'settle';
+    case 'workspace_invalid':
+    case 'preflight_failed': return 'revalidate';
+    case 'authorization_invalid':
+    case 'dependency_blocked':
+    case 'resume_stale': return 'decide';
+    case 'budget_exhausted':
+    case 'budget_usage_unconfirmed': return 'decide';
+    case 'integration_reverification_required': return 'execute';
+    default: return 'observe';
+  }
+}
+
 /** Resume reuses an existing Run; only creation of a new Run consumes maxRuns. */
 export function evaluateResumeBudget(batch: ExecutionBatchRecord, run: RunRecord, nowMs: number): boolean {
   return resumeBudgetBlocker(batch, run, nowMs) === null;
@@ -275,9 +317,13 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         const beforeRun = asRun(beforeRecovery);
         // These rejected paths return before ALL recovery side effects. Every
         // eligible paused/interrupted path still requires the revision check.
-        if (isTerminalStatus(beforeRun.status)) return { kind: 'not_resumable', reason: 'already_terminal', targetKind, targetId };
+        if (isTerminalStatus(beforeRun.status)
+          && !(beforeRun.status === 'failed' && beforeRun.reason === 'repair_failed')) {
+          return { kind: 'not_resumable', reason: 'already_terminal', targetKind, targetId };
+        }
         if (beforeRun.status === 'cancelling') return { kind: 'not_resumable', reason: 'cancelled_not_resumable', targetKind, targetId };
-        if (beforeRun.status !== 'paused' && beforeRun.status !== 'interrupted') {
+        if (beforeRun.status !== 'paused' && beforeRun.status !== 'interrupted'
+          && !(beforeRun.status === 'failed' && beforeRun.reason === 'repair_failed')) {
           const reason = beforeRun.status === 'queued' && beforeRun.reason === 'verification_failed' && beforeRun.attemptsCreated === 0
             ? 'integration_reverification_required' : 'not_resumable';
           return { kind: 'not_resumable', reason, targetKind, targetId };
@@ -310,8 +356,18 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       } catch (error) { debugEvent('resume.recovery.failure', { projectId, targetKind, targetId }, 'error', error); settled = false; }
       if (!settled) preSettlementRevision = null;
     }
+    // Only a real recovery settlement may advance the Run revision before the
+    // recovery-only receipt is committed. With no applicable backlog, keep the
+    // normal resumability result; do not turn an already-settled Run into a
+    // misleading stale_revision rejection because there is no pre-settlement
+    // revision to compare.
+    if (payload.recoveryOnly === true && targetKind === 'run' && settled
+      && expectedRevision !== undefined && preSettlementRevision !== expectedRevision) {
+      return { kind: 'not_resumable', reason: 'stale_revision', targetKind, targetId };
+    }
     const notResumable = (reason: ExecutionResumeRejectedReason): PreparedExecutionResume => {
-      debugEvent('resume.rejected', { projectId, targetKind, targetId, reason, gate: 'resume' });
+      debugEvent('resume.rejected', { projectId, targetKind, targetId, reason,
+        nextAction: nextActionForResumeReason(reason), gate: 'resume' });
       return { kind: 'not_resumable', reason, targetKind, targetId };
     };
     let facts: ExecutionResumeFacts;
@@ -330,16 +386,18 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
     if (batch.status === 'pausing') return notResumable('occupancy_unresolved');
 
     let run: RunRecord;
+    let repairFailedRecovery = false;
     if (targetKind === 'run') {
       run = asRun(facts);
-      if (isTerminalStatus(run.status)) return notResumable('already_terminal');
+      repairFailedRecovery = run.status === 'failed' && run.reason === 'repair_failed';
+      if (isTerminalStatus(run.status) && !repairFailedRecovery) return notResumable('already_terminal');
       if (run.status === 'cancelling') return notResumable('cancelled_not_resumable');
       if (run.status === 'interrupted') return notResumable('recovery_unsafe');
       if (run.status === 'pausing') return notResumable('occupancy_unresolved');
       if (run.status === 'queued' && run.reason === 'verification_failed' && run.attemptsCreated === 0) {
         return notResumable('integration_reverification_required');
       }
-      if (run.status !== 'paused') return notResumable('not_resumable');
+      if (run.status !== 'paused' && !repairFailedRecovery) return notResumable('not_resumable');
       // Run 级 resume 允许父 Batch 仍 queued/running；若 Batch 本身已暂停，
       // 同一事务一并解除，避免出现 Batch 暂停但 Run 可调度的矛盾状态。
       if (!['queued', 'running', 'paused'].includes(batch.status)) return notResumable('not_resumable');
@@ -518,6 +576,9 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
 
     const digest = resumeDigest(view!, view!.approvals, checkPolicyDigest, strategies, permissions, inputs);
     const scope = dag === null ? { scope: 'approval' as const, nextTaskIds: [] } : scopeForDag(dag);
+    if (repairFailedRecovery && (dag === null || dag.reason !== 'all_passed')) {
+      return notResumable('evidence_invalid');
+    }
     /* P07-1 / F-008：结算后 Run 恰好前进一个 revision 且处于 paused/restart_recovery
      * 过渡时，保留结算前 revision 供提交信封命中；其余漂移仍按 stale 拒绝。 */
     const settledFrom = preSettlementRevision !== null && targetKind === 'run'
@@ -537,6 +598,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       resumeDigest: digest,
       workspace,
       observedHeadCommit,
+      ...(repairFailedRecovery ? { terminalRecovery: 'feature_repair_failed' as const } : {}),
       ...(settledFrom !== undefined ? { preSettlementRevision: settledFrom } : {}),
     };
   }
@@ -638,8 +700,12 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
           expectedRevision: envelope.expectedRevision, result: prepared, gate: 'resume' });
         const receipt = createRejectedReceipt({
           ...receiptIdentity,
-          error: new PublicError('conflict', OPERATION, undefined, { details: { reason,
-            ...(prepared.kind === 'not_resumable' && prepared.blockers ? { blockers: prepared.blockers } : {}) } }),
+          error: new PublicError('conflict', OPERATION, undefined, { details: {
+            reason,
+            recoveryStage: recoveryStageForResumeReason(reason),
+            nextAction: nextActionForResumeReason(reason),
+            ...(prepared.kind === 'not_resumable' && prepared.blockers ? { blockers: prepared.blockers } : {}),
+          } }),
         });
         transaction.saveReceipt(receipt);
         return receipt;
@@ -678,10 +744,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
             && envelope.expectedRevision !== prepared.preSettlementRevision)) {
         return rejected('stale_revision');
       }
-      if (isTerminalStatus(currentStatus)) return rejected('already_terminal');
+      if (isTerminalStatus(currentStatus) && prepared.terminalRecovery !== 'feature_repair_failed') return rejected('already_terminal');
       if (currentStatus === 'cancelling') return rejected('cancelled_not_resumable');
       if (currentStatus === 'interrupted') return rejected('recovery_unsafe');
-      if (currentStatus !== 'paused') return rejected('not_resumable');
+      if (currentStatus !== 'paused' && !(prepared.terminalRecovery === 'feature_repair_failed'
+        && currentStatus === 'failed')) return rejected('not_resumable');
 
       const batch = transaction.getExecutionBatch(projectId, prepared.batchId);
       if (!['queued', 'running', 'paused'].includes(batch.status)) return rejected('not_resumable');
@@ -760,6 +827,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
             ? null
             : { workspaceId: prepared.workspace.workspaceId, revision: prepared.workspace.revision,
               ...(prepared.workspace.uncreatedProof ? { uncreatedProof: prepared.workspace.uncreatedProof } : {}) },
+          ...(prepared.terminalRecovery === 'feature_repair_failed' ? { allowRepairFailedRecovery: true as const } : {}),
         });
       } catch (error) {
         if (isStorageError(error, 'conflict')) {
@@ -768,6 +836,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
           if (reason === 'occupancy_unresolved') return rejected('occupancy_unresolved');
           if (reason === 'resume_workspace_changed') return rejected('workspace_invalid');
           if (reason === 'not_resumable') return rejected('not_resumable');
+          if (reason === 'repair_reconciliation_required') return rejected('recovery_unsafe');
         }
         throw error;
       }

@@ -111,6 +111,8 @@ export interface SchedulerFinalizationCompletion {
  * 提交后调用（Runtime 启动属于事务外后续）。planning Task 不进入编码 DAG。
  */
 export interface SchedulerPlanningPorts {
+  /** Compensation scans must not prepare an already claimed planning Task again. */
+  readonly isRunning?: (ref: SchedulerRunRef) => boolean;
   /** 派生 planning 认领输入（不满足 readiness/输入准备失败时抛错）。 */
   prepare(ref: SchedulerRunRef): Promise<unknown>;
   /** planning 原子认领存储（一次调用=一次已提交事务）。 */

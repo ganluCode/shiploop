@@ -149,6 +149,38 @@ function realGit(f: Awaited<ReturnType<typeof fixture>>, conflict = false) {
 }
 
 describe('P05-7 F-004 deterministic integration application', () => {
+  it('refreshes a reconciled unresolved conflict without replacing its completed steps or Git identity', async () => {
+    const f = await fixture();
+    try {
+      const real = realGit(f, true);
+      const conflict = await f.makeService(real.adapter).start(real.request);
+      expect(conflict).toMatchObject({ outcome: 'blocked', reason: 'merge_conflict' });
+      const before = f.box.session.database.prepare('SELECT COUNT(*) AS count FROM git_integration_observations').get() as { count: number };
+      const refreshed = { ...conflict, workspace: { ...conflict.workspace!,
+        facts: { ...conflict.workspace!.facts, statusPorcelain: 'dirty' } } };
+      const append = (value: typeof refreshed, reconciled?: true) => f.box.atomic.transact('refresh-conflict', tx =>
+        f.journal.append(tx, f.box.projectId, real.plan.integrationId, 1, value, reconciled));
+      expect(() => append(refreshed)).toThrow(expect.objectContaining({ details: { reason: 'observation_conflict' } }));
+      const changedHead = { ...refreshed, workspace: { ...refreshed.workspace, currentHead: sha('d'),
+        facts: { ...refreshed.workspace.facts, head: sha('d') } } };
+      expect(() => append(changedHead, true)).toThrow();
+      const changedTree = { ...refreshed, workspace: { ...refreshed.workspace,
+        facts: { ...refreshed.workspace.facts, tree: sha('d') } } };
+      expect(() => append(changedTree, true)).toThrow();
+      const clearedConflict = { ...refreshed, workspace: { ...refreshed.workspace,
+        facts: { ...refreshed.workspace.facts, unresolvedPaths: [] } } };
+      expect(() => append(clearedConflict, true)).toThrow();
+      expect(() => append(refreshed, true)).not.toThrow();
+      expect(() => append(refreshed, true)).not.toThrow();
+      expect(f.box.atomic.transact('read-refreshed', tx => f.journal.read(tx, f.box.projectId, real.plan.integrationId)))
+        .toEqual(refreshed);
+      expect(f.operations.getGitOperation(f.box.projectId, real.plan.integrationId).status).toBe('pending');
+      expect(f.box.session.database.prepare('SELECT COUNT(*) AS count FROM git_integration_observations').get())
+        .toEqual({ count: before.count + 1 });
+      expect(git(real.path, 'ls-files', '-u')).not.toBe('');
+    } finally { f.box.close(); }
+  });
+
   it('allows an unrelated Feature ref to advance while merging frozen inputs', async () => {
     const f = await fixture();
     try {

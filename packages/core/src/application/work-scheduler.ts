@@ -390,6 +390,9 @@ export function createWorkScheduler(options: WorkSchedulerOptions) {
       return record({ projectId, runId, reason: 'run_control_blocked',
         capabilityGaps: [], claimed: false, handoff: null }, null);
     }
+    if (options.planning.isRunning?.({ projectId, runId })) {
+      return record({ projectId, runId, reason: 'ready', capabilityGaps: [], claimed: false, handoff: null }, null);
+    }
     const admitted = options.admission?.check({ projectId, runId }) ?? null;
     if (admitted !== null) {
       return record({ projectId, runId, reason: 'resource_busy',

@@ -56,7 +56,7 @@
   `countsAsCodeAttempt`（仅 code 分类折算代码额度消耗）。
 - `summary`：
   - `codeEligibility`：已用/剩余代码资格只取持久计数 `code_attempts_used` 与
-    策略副本 `maxCodeAttempts` 上限（缺省含首次共三次；与 submitVerification
+    策略副本 `maxCodeAttempts` 上限（缺省含首次共五次；与 submitVerification
     耗尽判定同一规则）；基础设施错误与等待人审不显示为代码额度消耗；
   - `attempts`：总 Attempt 计数；上限未配置保持 null（不虚构额度）；
   - `run`：Run 状态与暂停原因（`code_attempts_exhausted`/`approval`/

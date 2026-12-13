@@ -468,6 +468,6 @@ export function selectPlanningPurposeStrategy(input: unknown): PlanningPurposeSt
 }
 
 /** 由有效配置整体条目构造规划用途策略全新独立副本（不与输入共享引用）。 */
-function planningCopyFromEntry(strategy: ConfiguredRuntimeStrategy, limits: CapturedTimeLimits = {}): PlanningStrategyCopy {
-  return copyExecutionConfig(strategy, undefined, limits);
+function planningCopyFromEntry(strategy: ConfiguredRuntimeStrategy, limits: CapturedTimeLimits & { readonly maxCodeAttempts?: number } = {}): PlanningStrategyCopy {
+  return copyExecutionConfig(strategy, limits.maxCodeAttempts, limits);
 }

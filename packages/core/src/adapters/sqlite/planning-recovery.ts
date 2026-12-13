@@ -10,6 +10,9 @@
  * 预算结算（窗口 B）、work session 进度 CAS、workspace/派发归属释放（窗口 B/C）。
  */
 import { randomUUID } from 'node:crypto';
+import { PLANNING_VALIDATION_PRINCIPAL, type PlanningResultValidation } from '../../application/planning-result-validation.js';
+import { mergeEffectiveSettings } from '../../application/effective-settings.js';
+import { computeFeatureCheckPolicyDigest } from '../../ports/plan-approval-verification.js';
 import { StorageError } from '../../ports/errors.js';
 import { isPlanningAttemptSnapshot } from '../../ports/attempt-store.js';
 import { closeSucceededPlanningBatchInTransaction } from './planning-batch-settlement.js';
@@ -230,6 +233,16 @@ export function createSqlitePlanningRecoveryStore(session: SqliteStorageSession,
           return { outcome: 'replayed', reason: null };
         }
         if (attempt.status !== 'interrupted') fail('attempt_not_interrupted');
+        const validationReceipt = transaction.findReceipt(PLANNING_VALIDATION_PRINCIPAL, attempt.id);
+        if (validationReceipt?.status === 'completed') {
+          const validation = (validationReceipt.result as { validation: PlanningResultValidation }).validation;
+          const global = transaction.getGlobalSettingsOrNull(); const project = transaction.getProjectSettingsOrNull(input.projectId);
+          const policy = mergeEffectiveSettings({ global: global && { scopeRevision: global.revision, payload: global.payload },
+            project: project && { scopeRevision: project.revision, payload: project.payload } }).policies.verification?.value;
+          if (validation.outcome !== 'passed' || validation.policyDigest !== computeFeatureCheckPolicyDigest(policy)) {
+            return { outcome: 'rejected', reason: 'planning_validation_required' };
+          }
+        }
         if (run.status === 'cancelling' || ['succeeded', 'failed', 'cancelled'].includes(run.status)) fail('run_control_won');
         if (!['queued', 'running', 'paused', 'interrupted'].includes(run.status)) fail('run_not_recoverable');
         if (attempt.invocation_id === null || attempt.invocation_id !== input.invocationId) fail('settlement_identity_mismatch');

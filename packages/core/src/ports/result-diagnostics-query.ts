@@ -161,6 +161,15 @@ export interface ResultDiagnosticsRow {
   readonly evidenceTruncated: boolean;
   /** Recorder 清单事实（无 Work Session 为 null；只读元数据，不扫正文）。 */
   readonly recorder: ResultDiagnosticsRecorderFacts | null;
+  readonly reworkComparison: {
+    readonly previousAttemptId: string;
+    readonly previousCodeDigest: string | null;
+    readonly currentCodeDigest: string | null;
+    readonly previousVerificationBatchId: string | null;
+    readonly currentVerificationBatchId: string | null;
+    readonly sameFailureFingerprint: boolean | null;
+    readonly repeatedCheckKeys: readonly string[];
+  } | null;
 }
 
 /** 父级范围摘要（定位入口；不含正文）。 */
@@ -207,6 +216,8 @@ export const RESULT_PENDING_ACTIONS = [
   'restart_run',
   'request_feature_delivery',
   'review_delivery_failure',
+  /** 同一失败且没有新的代码进展时，先查看诊断/修复，而不是盲目 resume。 */
+  'review_rework_progress',
 ] as const;
 export type ResultPendingAction = (typeof RESULT_PENDING_ACTIONS)[number];
 
@@ -220,6 +231,12 @@ export interface ResultPendingActionFacts {
   readonly taskStatus: TaskStatus;
   readonly featureStatus: FeatureStatus;
   readonly featureDeliveryStatus: FeatureDeliveryStatus;
+  readonly runReason?: string | null;
+  readonly rework?: {
+    readonly sameFailureFingerprint: boolean | null;
+    readonly repeatedCheckKeys: readonly string[];
+    readonly codeChanged: boolean | null;
+  } | null;
 }
 
 /** 人工阻塞 > 停止不确定 > 停止进行中 > 运行恢复 > 执行推进 > 返工/重启 > 交付。 */
@@ -237,6 +254,11 @@ export function deriveResultPendingActions(facts: ResultPendingActionFacts): rea
   if (['failed', 'interrupted', 'cancelled'].includes(facts.runStatus) && taskNotSettled) actions.push('restart_run');
   if (facts.featureStatus === 'completed' && facts.featureDeliveryStatus === 'not_requested') actions.push('request_feature_delivery');
   if (facts.featureDeliveryStatus === 'failed') actions.push('review_delivery_failure');
+  const noProgress = facts.runReason === 'rework_no_progress'
+    || facts.rework?.sameFailureFingerprint === true && facts.rework.codeChanged === false;
+  if (noProgress || facts.rework?.repeatedCheckKeys.length && facts.rework.codeChanged === false) {
+    actions.push('review_rework_progress');
+  }
   return [...new Set(actions)];
 }
 
@@ -327,7 +349,15 @@ export interface PublicResultDiagnosticRecord {
   readonly runId: string;
   readonly batchId: string;
   readonly executionStage: AttemptRecord['executionStage'];
-  readonly rework: { readonly previousAttemptId: string } | null;
+  readonly rework: {
+    readonly previousAttemptId: string;
+    readonly previousCodeDigest: string | null;
+    readonly currentCodeDigest: string | null;
+    readonly previousVerificationBatchId: string | null;
+    readonly currentVerificationBatchId: string | null;
+    readonly sameFailureFingerprint: boolean | null;
+    readonly repeatedCheckKeys: readonly string[];
+  } | null;
   readonly recovery: { readonly sourceAttemptId: string | null; readonly selection: string } | null;
   readonly runtime: PublicResultRuntimeAxis;
   readonly task: PublicResultTaskAxis;

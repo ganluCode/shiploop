@@ -14,6 +14,7 @@ export function planningTestBindingStatus(policy: ConfirmedTaskVerificationPolic
       (check.cwdRef === null ? arg : `${check.cwdRef}/${arg}`) === target))) ? 'available' : 'registration_required';
   }
   if (item.intent?.kind === 'static_review') return checks.some(check => check.required) ? 'available' : 'review_required';
+  if (item.checkRefs.length === 0) return 'registration_required';
   return item.checkRefs.every(ref => policy?.checkDefinitions?.some(check => check.checkKey === ref
     && checkAvailableForTask(policy, check, featureId, taskId)))
     && item.moduleRefs.every(ref => policy?.modules?.some(module => module.moduleKey === ref)) ? 'available' : 'policy_changed';
@@ -26,7 +27,10 @@ export class PlanningTestRegistrationError extends Error {
 /** Only copy a previously confirmed scoped runner; candidates supply paths, never commands. */
 export function registerPlanningTests(policy: ConfirmedTaskVerificationPolicy, featureId: string,
   intents: readonly PlanningTaskVerificationIntent[], mapping: Readonly<Record<string, string>>): ConfirmedTaskVerificationPolicy {
-  if (!intents.some(item => item.intent)) return policy;
+  const intentTaskIds = new Set(intents.map(item => item.taskId));
+  for (const taskId of Object.keys(mapping)) {
+    if (!intentTaskIds.has(taskId)) throw new PlanningTestRegistrationError('planning_test_binding_missing', taskId);
+  }
   const checks = [...policy.checkDefinitions ?? []];
   const taskIds = new Set(Object.values(mapping));
   const bindings = Object.fromEntries(Object.entries(policy.taskChecksByFeature?.[featureId] ?? {}).filter(([id]) => taskIds.has(id)));

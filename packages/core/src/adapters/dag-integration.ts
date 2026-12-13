@@ -394,7 +394,7 @@ export function assembleDagIntegration(options: {
     const processes=processPort(projectId,operationId);
     const confirm=async(identity:CommandProcessIdentity)=>({launchId:identity.launchId});
     const driverFor=()=>gitAdapters.createGitCommitDriver({processes,confirmProcessIdentity:confirm});
-    const workspace=gitAdapters.createIntegrationGitWorkspace({commandProcess:processes,confirmProcessIdentity:confirm,metadataLock:options.lock});
+    const workspace=gitAdapters.createIntegrationGitWorkspace({commandProcess:processes,confirmProcessIdentity:confirm,metadataLock:options.lock,targetMode:'frozen_commit'});
     const authorize=(tx:CommandTransaction)=>context.authorize(tx,projectId,operationId);
     let observation:IntegrationExecutionObservation|null=null;
     if(admission.fresh) {
@@ -414,11 +414,36 @@ export function assembleDagIntegration(options: {
         readAuthorization:(_request,tx)=>{options.assertCanDispatch();const auth=tx?context.authorize(tx,projectId,operationId):readAuth(projectId,operationId);return {intent:auth.intent,approvalCurrent:true,ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases};},
         verifyWriterStopped:()=>stopped(projectId,operationId)});
       const result=await recovery.reconcile({projectId,operationId}); observation=result.observation;
+      if (result.outcome === 'blocked' && result.reasonCode === 'merge_conflict'
+        && observation?.outcome === 'blocked' && observation.workspace?.facts.unresolvedPaths.length) {
+        atomic.transact('DagIntegration.recoveryConflict', tx => {
+          authorize(tx); journal.append(tx, projectId, operationId,
+            tx.getGitOperation(projectId, operationId).revision, observation!, true);
+        });
+      }
+      if (result.outcome === 'blocked' && result.reasonCode === 'workspace_dirty'
+        && observation?.workspace && workspace.recoverMerge) {
+        const auth = readAuth(projectId, operationId);
+        const recovered = await workspace.recoverMerge({ plan: admission.intent.integrationPlan!,
+          integrationPath: admission.intent.worktreePath, owner: { ownerId: auth.row.owner_id, ownerVersion: auth.row.owner_version },
+          gitIdentity: admission.intent.gitIdentity, beforeWrite: () => { readAuth(projectId, operationId); },
+          onStep: next => atomic.transact('DagIntegration.recoveryMergeStep', tx => {
+            authorize(tx); journal.append(tx, projectId, operationId, tx.getGitOperation(projectId, operationId).revision,
+              { outcome: 'merging', reason: null, workspace: next, steps: next.steps });
+          }) }, observation.workspace);
+        observation = { outcome: recovered.status === 'succeeded' ? 'pending_verification'
+          : recovered.status === 'unknown' ? 'unknown' : 'blocked', reason: recovered.reason,
+          workspace: recovered.workspace, steps: recovered.steps };
+        atomic.transact('DagIntegration.recoveredMerge', tx => {
+          authorize(tx); journal.append(tx, projectId, operationId, tx.getGitOperation(projectId, operationId).revision, observation!);
+        });
+        if (recovered.status !== 'succeeded') integrationFailure(recovered.reason ?? 'workspace_dirty');
+      }
       if (result.outcome === 'pending' && result.reasonCode === 'workspace_missing'
         && observation?.outcome === 'blocked' && observation.reason === 'source_dirty'
         && observation.workspace === null && observation.steps.length === 0) {
         // No Git writer/worktree was admitted. Reuse the frozen operation only;
-        // prepare still checks absence, source cleanliness, identity and locks.
+        // prepare still checks absence, frozen objects, identity and locks.
         const service=createDeterministicIntegrationService({atomic,journal,workspace,nowUtcMs:now,
           readAuthorization:tx=>{const auth=authorize(tx);return {intent:auth.intent,approvalCurrent:true,budgetAllowed:true,
             ownerVersion:auth.row.owner_version,resourceSet:auth.resourceSet,leases:auth.leases,writerIdentity:{operationId}};},
@@ -427,7 +452,7 @@ export function assembleDagIntegration(options: {
           expectedFeatureRevision:admission.intent.expectedFeatureRevision,inputDigest:admission.intent.integrationPlan!.inputDigest},
           {retryUncreatedPreparation:true});
       }
-      if (result.outcome === 'blocked' || result.outcome === 'unknown' || !observation) {
+      if ((result.outcome === 'blocked' && observation?.outcome !== 'pending_verification') || result.outcome === 'unknown' || !observation) {
         integrationFailure(result.reasonCode ?? 'integration_pending');
       }
       if(observation?.outcome==='merging' && observation.workspace) {

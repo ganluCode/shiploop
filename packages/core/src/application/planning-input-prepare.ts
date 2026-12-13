@@ -308,6 +308,7 @@ export function buildPlanningInputBodies(
   const templates = input.promptTemplates.forLocale(view.locale ?? input.promptTemplates.locale);
   const snapshot: PlanningInputSnapshot = {
     locale: templates.locale,
+    ...(view.rework === undefined ? {} : { rework: view.rework }),
     ...(view.verificationCatalog === undefined ? {} : { verificationCatalog: view.verificationCatalog }),
     schemaVersion: PLANNING_INPUT_GROUP_SCHEMA_VERSION,
     kind: 'planning-input',
@@ -352,9 +353,11 @@ export function buildPlanningInputBodies(
   const strategyCopy = view.planningTask.executionConfig;
   const PLANNING_FIXED_GUIDANCE = templates.render(PLANNING_FIXED_GUIDANCE_TEMPLATE);
   const moduleIds = ['runtime/reply-language.md', PLANNING_FIXED_GUIDANCE_TEMPLATE, 'planner/complexity.md', 'planner/task-metadata.md', 'planner/candidate-schema.md', 'planner/context.md',
+    ...(snapshot.rework === undefined ? [] : ['planner/rework.md']),
     ...(snapshot.verificationCatalog === undefined ? [] : ['planner/verification-catalog.md']),
     ...(strategyCopy.credentialRef === undefined ? [] : ['planner/credential.md'])];
   const lines = [PLANNING_FIXED_GUIDANCE, templates.render('runtime/reply-language.md'), templates.render('planner/complexity.md'), templates.render('planner/task-metadata.md'),
+    ...(snapshot.rework === undefined ? [] : [templates.render('planner/rework.md', { feedback: stableStringify(snapshot.rework) })]),
     ...(snapshot.verificationCatalog === undefined ? [] : [templates.render('planner/verification-catalog.md', {
       catalog: stableStringify(snapshot.verificationCatalog),
     })]),

@@ -4596,6 +4596,34 @@ ALTER TABLE notification_deliveries ADD COLUMN destination_progress TEXT
     (json_valid(destination_progress) AND json_type(destination_progress)='object' AND length(destination_progress)<=8192));
 `;
 
+export const PLANNING_CONCURRENCY_SQL = `
+DROP INDEX execution_batches_active_phase_unique;
+CREATE UNIQUE INDEX execution_batches_active_phase_unique ON execution_batches (phase_id)
+WHERE status IN ('queued', 'running', 'pausing', 'paused', 'cancelling', 'interrupted')
+  AND json_type(config_snapshot, '$.planning') IS NULL;
+`;
+
+export const FEATURE_REPAIR_RECOVERY_SQL = `
+DROP TRIGGER runs_ended_at_immutable_update;
+CREATE TRIGGER runs_ended_at_immutable_update BEFORE UPDATE ON runs
+WHEN OLD.ended_at IS NOT NULL AND NEW.ended_at IS NOT OLD.ended_at
+  AND NOT (
+    OLD.status='failed' AND OLD.reason='repair_failed' AND NEW.status='queued' AND NEW.ended_at IS NULL
+    AND NEW.revision=OLD.revision+1 AND OLD.pause_requested_at IS NULL
+    AND EXISTS (SELECT 1 FROM feature_closeouts c WHERE c.project_id=OLD.project_id AND c.run_id=OLD.id
+      AND c.stage='pending' AND c.repair_count>0
+      AND c.repair_count=(SELECT COUNT(*) FROM feature_repair_attempts a WHERE a.project_id=c.project_id AND a.run_id=c.run_id)
+      AND NOT EXISTS (SELECT 1 FROM feature_repair_attempts a WHERE a.project_id=c.project_id AND a.run_id=c.run_id
+        AND (a.stop_confirmed<>1 OR a.status NOT IN ('completed','failed','interrupted'))))
+    AND EXISTS (SELECT 1 FROM state_events e WHERE e.project_id=OLD.project_id AND e.aggregate_type='run'
+      AND e.aggregate_id=OLD.id AND e.aggregate_revision=NEW.revision AND e.event_type='execution.run.resumed'
+      AND json_extract(e.payload,'$.recovery.kind')='feature_repair_failed'
+      AND json_extract(e.payload,'$.recovery.priorRevision')=OLD.revision
+      AND json_extract(e.payload,'$.recovery.priorEndedAt')=OLD.ended_at)
+  )
+BEGIN SELECT RAISE(ABORT, 'runs ended_at cannot be rewritten after settlement'); END;
+`;
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -4748,4 +4776,6 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 85, sql: PAUSED_RUN_BUDGET_RECOVERY_SQL, checksum: sha256Hex(PAUSED_RUN_BUDGET_RECOVERY_SQL) },
   { version: 86, sql: RUN_ATTEMPT_CAP_SWITCH_SQL, checksum: sha256Hex(RUN_ATTEMPT_CAP_SWITCH_SQL) },
   { version: 87, sql: NOTIFICATION_DESTINATION_PROGRESS_SQL, checksum: sha256Hex(NOTIFICATION_DESTINATION_PROGRESS_SQL) },
+  { version: 88, sql: PLANNING_CONCURRENCY_SQL, checksum: sha256Hex(PLANNING_CONCURRENCY_SQL) },
+  { version: 89, sql: FEATURE_REPAIR_RECOVERY_SQL, checksum: sha256Hex(FEATURE_REPAIR_RECOVERY_SQL) },
 ];

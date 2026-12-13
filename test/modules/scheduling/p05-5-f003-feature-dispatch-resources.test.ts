@@ -22,11 +22,13 @@ describe('P05-5 F-003 Feature dispatch resource admission', () => {
     ]);
   });
 
-  it('[case:planning-exclusive-resource] gives planning runs the planning resource and rejects scope drift', () => {
+  it('[case:planning-feature-resource] isolates each Planner workspace and rejects scope drift', () => {
     expect(deriveFeatureDispatchResourceSet({
       projectId: 'project-1', featureId: 'feature-1', purpose: 'plan',
       batch: { scopeSnapshot: { featureIds: ['feature-1'] }, configSnapshot: {} },
-    }).resources.map(resource => resource.key)).toEqual(['project:project-1:planning']);
+    }).resources.map(resource => resource.key)).toEqual([
+      'project:project-1:feature-code', 'project:project-1:worktree:feature-1',
+    ]);
 
     expect(() => deriveFeatureDispatchResourceSet({
       projectId: 'project-1', featureId: 'feature-3', purpose: 'code',

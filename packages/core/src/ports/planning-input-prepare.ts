@@ -427,6 +427,7 @@ export interface PlanningRunView {
  * planStatus=draft）亦是完整视图，不伪造批准身份。
  */
 export interface PlanningInputPreparationView {
+  readonly rework?: PlanningReworkFeedback;
   readonly verificationCatalog?: PlanningVerificationCatalog;
   readonly locale?: import('./locale.js').WorkflowLocale;
   readonly context: PlanningContextRecord;
@@ -509,6 +510,7 @@ export interface PlanningVerificationCatalog {
 }
 
 export interface PlanningInputSnapshot {
+  readonly rework?: PlanningReworkFeedback;
   readonly verificationCatalog?: PlanningVerificationCatalog;
   readonly locale?: import('./locale.js').WorkflowLocale;
   readonly schemaVersion: typeof PLANNING_INPUT_GROUP_SCHEMA_VERSION;
@@ -587,6 +589,27 @@ export interface PreparedPlanningInputGroup {
 }
 
 /** 已发布规划 snapshot 正文读取侧校验（读回已发布制品时使用；非法形态拒绝）。 */
+export interface PlanningReworkFeedback {
+  readonly previousAttemptId: string;
+  readonly reason: string;
+  readonly field?: string;
+  readonly evidenceRef: string;
+}
+
+function validatePlanningRework(value: unknown, context: ValidationContext): PlanningReworkFeedback {
+  const object = requirePlainObject(value, context, 'snapshot.rework');
+  rejectUnknownKeys(object, ['previousAttemptId', 'reason', 'field', 'evidenceRef'], context, 'snapshot.rework');
+  for (const key of ['reason', 'field'] as const) {
+    if (key === 'field' && object[key] === undefined) continue;
+    if (typeof object[key] !== 'string' || object[key].length > 200 || !/^[A-Za-z0-9_.:\[\]-]+$/.test(object[key])) {
+      throw validationError(context, `snapshot.rework.${key}`, 'invalid_rework_feedback');
+    }
+  }
+  return { previousAttemptId: validateStableId(object.previousAttemptId, context, 'snapshot.rework.previousAttemptId'),
+    evidenceRef: validateStableId(object.evidenceRef, context, 'snapshot.rework.evidenceRef'), reason: object.reason as string,
+    ...(object.field === undefined ? {} : { field: object.field as string }) };
+}
+
 export function validatePlanningInputSnapshot(value: unknown, operation: string): PlanningInputSnapshot {
   const context: ValidationContext = { operation, entity: { type: 'planning_context' } };
   const object = requirePlainObject(value, context, 'snapshot');
@@ -594,7 +617,7 @@ export function validatePlanningInputSnapshot(value: unknown, operation: string)
     object,
     [
       'locale', 'schemaVersion', 'kind', 'projectId', 'phaseId', 'featureId', 'runId', 'planningTaskId',
-      'candidateId', 'request', 'target', 'codeBaseline', 'purposeStrategy', 'permissions', 'requiredInputs', 'verificationCatalog',
+      'candidateId', 'request', 'target', 'codeBaseline', 'purposeStrategy', 'permissions', 'requiredInputs', 'verificationCatalog', 'rework',
     ],
     context,
     'snapshot',
@@ -630,6 +653,7 @@ export function validatePlanningInputSnapshot(value: unknown, operation: string)
   return {
     schemaVersion: PLANNING_INPUT_GROUP_SCHEMA_VERSION,
     kind: 'planning-input',
+    ...(object.rework === undefined ? {} : { rework: validatePlanningRework(object.rework, context) }),
     ...(object.verificationCatalog === undefined ? {} : {
       verificationCatalog: validatePlanningVerificationCatalog(object.verificationCatalog, context),
     }),

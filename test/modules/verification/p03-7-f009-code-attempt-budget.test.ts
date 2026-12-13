@@ -101,11 +101,11 @@ describe('F-009 persistent attempt settlement', () => {
         .toEqual({ input_snapshot: before });
     } finally { f.box.close(); }
   });
-  it('permits at most two repairs; repeated or multiple failures never double charge', async () => {
+  it('permits five default attempts; repeated settlements preserve counters across reopen', async () => {
     const h = await openBudgetFixture(generous);
     try {
       const seed = await h.start();
-      for (let n = 1; n <= 3; n++) {
+      for (let n = 1; n <= 5; n++) {
         const identity = { ...seed, attemptKey: `a${n}` };
         h.services.atomic.transact('reserve', tx => tx.reserveTaskAttempt(identity));
         const first = observation();
@@ -116,14 +116,14 @@ describe('F-009 persistent attempt settlement', () => {
         }) : first;
         const settle = () => h.services.atomic.transact('settle', tx => settleCodeAttemptInTransaction(tx, identity, input,
           { ...code, integration: 'code' }));
-        expect(settle()).toMatchObject({ outcome: 'code_failure', codeRetryEligible: n < 3 });
+        expect(settle()).toMatchObject({ outcome: 'code_failure', codeRetryEligible: n < 5 });
         expect(settle()).toMatchObject({ counters: { attemptCounter: n, codeAttemptsUsed: n } });
       }
-      expect(() => h.services.atomic.transact('reserve', tx => tx.reserveTaskAttempt({ ...seed, attemptKey: 'a4' })))
+      expect(() => h.services.atomic.transact('reserve', tx => tx.reserveTaskAttempt({ ...seed, attemptKey: 'a6' })))
         .toThrowError(expect.objectContaining({ details: expect.objectContaining({ reason: 'budget_exhausted' }) }));
       h.reopen();
       expect(h.services.atomic.transact('read', tx => tx.getTaskExecutionCounters(seed.projectId, seed.taskId)))
-        .toMatchObject({ attemptCounter: 3, codeAttemptsUsed: 3 });
+        .toMatchObject({ attemptCounter: 5, codeAttemptsUsed: 5 });
     } finally { h.close(); }
   });
   it('refunds only code quota, survives reopen, and still exhausts parent total attempts', async () => {

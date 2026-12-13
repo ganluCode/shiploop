@@ -4,7 +4,7 @@
  * 设计依据：core-design/04 §6.1（分层预算：Batch maxRuns/maxTotalAttempts/
  * maxRuntimeStarts/maxNoProgressRuns/固定绝对 deadline；Run maxAttempts 与时间上限；
  * Task maxCodeAttempts 与有效输入版本；计数与对象创建同事务、重启不从进程变量清零）、
- * §6（默认 maxCodeAttempts=3 即首次+最多两次修复；费用未知时不能用 0 证明未超预算）、
+ * §6（代码尝试计数含首次；费用未知时不能用 0 证明未超预算）、
  * core-design/11 §3.2（budget_snapshot 至少含 schemaVersion、四个计数上限及可选
  * token/cost 限额；必需计数上限为有限正整数；不得用空 JSON 表示无限预算）。
  *
@@ -20,7 +20,7 @@
  *   （不虚构 0 限额）；
  * - 判定覆盖临界值：used == limit 恰好耗尽（拒绝新预占）、used == limit-1 恰余
  *   一次、now == deadline 恰好到达即耗尽；
- * - maxCodeAttempts 默认含首次共三次（DEFAULT_TASK_MAX_CODE_ATTEMPTS=3）；
+ * - maxCodeAttempts 默认含首次共五次（DEFAULT_TASK_MAX_CODE_ATTEMPTS=5）；
  *   maxAttemptsPerTask 保持**总 Attempt 上限**语义（不是代码尝试上限），两者同时
  *   生效按 min 解析并显式标记绑定方，旧字段不被重解释。
  *
@@ -42,11 +42,11 @@ export const EXECUTION_BUDGET_VALIDATION_OPERATION = 'ExecutionBudget.validate';
 export const BUDGET_SNAPSHOT_SCHEMA_VERSION = 1;
 
 /**
- * Task 代码尝试上限缺省：含首次共三次（首次代码执行 + 最多两次代码修复）。
- * 这是新策略定义（core-design/04 §6），不套用旧 rework_count，也不改写
+ * Task 代码尝试上限缺省：含首次共五次（首次代码执行 + 最多四次代码修复）。
+ * 显式策略副本优先，不套用旧 rework_count，也不改写
  * maxAttemptsPerTask 的总 Attempt 上限语义。
  */
-export const DEFAULT_TASK_MAX_CODE_ATTEMPTS = 3;
+export const DEFAULT_TASK_MAX_CODE_ATTEMPTS = 5;
 
 /* ----------------------------- 数值范围（实施契约值） ----------------------------- */
 
@@ -556,7 +556,7 @@ const TASK_CAPS_KEYS = ['maxCodeAttempts', 'maxAttemptsPerTask'] as const;
 
 /**
  * Task 尝试上限解析（纯函数）：
- * - maxCodeAttempts 缺省 = DEFAULT_TASK_MAX_CODE_ATTEMPTS（含首次共三次）；
+ * - maxCodeAttempts 缺省 = DEFAULT_TASK_MAX_CODE_ATTEMPTS（含首次共五次）；
  * - maxAttemptsPerTask 保持总 Attempt 上限语义（null = 未配置），绝不被重解释为
  *   代码尝试上限；
  * - 两者同时生效按 min 解析出 effectiveMaxCodeAttempts（代码尝试是总 Attempt 的

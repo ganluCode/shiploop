@@ -533,12 +533,25 @@ export async function ensureHostRunning(options: EnsureHostOptions): Promise<Ens
           createIfMissing: true,
         },
   );
-  const connect = (): Promise<HostClient> =>
-    connectToHost({
+  const connect = async (): Promise<HostClient> => {
+    const client = await connectToHost({
       canonicalRoot,
       platform: resolved.platform,
       ...(resolved.timeouts !== undefined ? { timeouts: resolved.timeouts } : {}),
     });
+    // A Host that has entered maintenance/quiesce is reachable, but it is not
+    // an eligible writer for automatic reuse or a second launch attempt.
+    // Return a structured busy error so the old instance and a new candidate
+    // cannot race over the same data root.
+    if (client.handshake.lifecycleState === 'quiescing' || client.handshake.lifecycleState === 'stopping') {
+      const lifecycleState = client.handshake.lifecycleState;
+      client.close();
+      throw new HostProtocolError('resource_busy', OPERATION, 'Host 正在维护收尾，暂不接受新的写入者', {
+        details: { reason: 'host_maintenance_in_progress', lifecycleState },
+      });
+    }
+    return client;
+  };
 
   // §12.4 第 1 步：先发现→握手；成功即同一实例，不启动新进程。
   try {

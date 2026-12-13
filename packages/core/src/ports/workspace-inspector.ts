@@ -11,7 +11,8 @@ export class WorkspaceInspectionError extends Error {
   readonly reason: WorkspaceInspectionReason;
   readonly exitCode: number | null;
   readonly signal: string | null;
-  constructor(reason: WorkspaceInspectionReason, exitCode: number | null = null, signal: string | null = null) {
+  constructor(reason: WorkspaceInspectionReason, exitCode: number | null = null, signal: string | null = null,
+    readonly diagnostic?: { readonly phase: string; readonly path?: string }) {
     super(`Workspace.inspect: ${reason}`);
     this.name = 'WorkspaceInspectionError'; this.reason = reason;
     this.exitCode = exitCode; this.signal = signal;

@@ -60,7 +60,7 @@ describe('P03-3 / F-001 执行预算契约文档', () => {
 
   it('分层词汇与数值范围和实现常量一致', () => {
     const doc = readContractDoc();
-    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(3);
+    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(5);
     expect(BUDGET_SNAPSHOT_SCHEMA_VERSION).toBe(1);
     expect(doc).toContain(`maxRuns\` 1..1 000`);
     expect(doc).toContain(`${BATCH_MAX_TOTAL_ATTEMPTS_MAX / 1000} 000`);
@@ -83,18 +83,18 @@ describe('P03-3 / F-001 执行预算契约文档', () => {
     expect(() => validateExecutionBudgetSnapshot({ ...valid, schemaVersion: 2 }, CONTEXT)).toThrow(StorageError);
   });
 
-  it('maxCodeAttempts 兼容规则词汇与实现一致（默认含首次共三次；min 解析与 rule 标记）', () => {
+  it('maxCodeAttempts 兼容规则词汇与实现一致（默认含首次共五次；min 解析与 rule 标记）', () => {
     const doc = readContractDoc();
-    expect(doc).toContain('含首次共三次');
+    expect(doc).toContain('含首次共五次');
     expect(doc).toContain('总 Attempt 上限');
     for (const rule of ['code_cap_only', 'total_cap_binds', 'code_cap_binds', 'equal'] as const) {
       expect(doc).toContain(rule);
       expect(resolveTaskAttemptCaps({ maxCodeAttempts: 2, maxAttemptsPerTask: 2 }, CONTEXT).rule).toBeTruthy();
     }
     expect(resolveTaskAttemptCaps({}, CONTEXT)).toMatchObject({
-      maxCodeAttempts: 3,
+      maxCodeAttempts: 5,
       maxAttemptsPerTask: null,
-      effectiveMaxCodeAttempts: 3,
+      effectiveMaxCodeAttempts: 5,
     });
     expect(resolveTaskAttemptCaps({ maxAttemptsPerTask: 2 }, CONTEXT).effectiveMaxCodeAttempts).toBe(2);
   });

@@ -1,7 +1,7 @@
 import { constants, closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { connectToHost, resolveConnectDataRoot } from 'shiploop-host';
+import { connectToHost, resolveConnectDataRoot, DEFAULT_TASK_MAX_CODE_ATTEMPTS } from 'shiploop-host';
 import type { HostClient } from 'shiploop-host';
 
 const HELP = `shiploop project documents --project <id> [--json]
@@ -12,7 +12,7 @@ shiploop planning retire <featureId> --project <id> --context <id> --candidate <
 shiploop planning migration-preview <featureId> --project <id> [--command-id <id>] [--json]
 shiploop planning migration-confirm <featureId> --project <id> --context <id> --candidate <id> --run <id> --revision <n> --target-role <planning|coding> --workspace-id <id> --workspace-revision <n> --head-commit <sha> --preview-digest <sha256> [--command-id <id>] [--json]
 All paths are relative to the project managed documents directory. No model request on create.
-Planning defaults: one Run, 3 Attempts/starts, 7 days, no token/cost cap; --budget overrides.
+Planning defaults: one Run, ${DEFAULT_TASK_MAX_CODE_ATTEMPTS} Attempts/starts, 7 days, no token/cost cap; --budget overrides.
 All commands accept --data-root; create/start accept --command-id for receipt replay.
 `;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -144,8 +144,10 @@ export async function runManagedWorkflow(options: { args: readonly string[]; use
               || value('--revision') && Number(value('--revision')) !== saved.context.targetRevision) throw new Error('managed_workflow_receipt_conflict');
             const actual = { batch: saved.budget.batch.budget.batch, run: saved.budget.batch.budget.run };
             if (budget ? !isDeepStrictEqual(actual, budget)
-              : actual.run.runTimeLimitMs !== 604800000 || actual.batch.maxRuns !== 1 || actual.batch.maxTotalAttempts !== 3
-                || actual.batch.maxRuntimeStarts !== 3 || actual.batch.maxNoProgressRuns !== 1
+              : actual.run.runTimeLimitMs !== 604800000 || actual.batch.maxRuns !== 1
+                || !Number.isInteger(actual.run.maxAttemptsPerRun) || actual.run.maxAttemptsPerRun < 1 || actual.run.maxAttemptsPerRun > 100
+                || actual.batch.maxTotalAttempts !== actual.run.maxAttemptsPerRun
+                || actual.batch.maxRuntimeStarts !== actual.run.maxAttemptsPerRun || actual.batch.maxNoProgressRuns !== 1
                 || actual.batch.maxTokenTotal !== undefined || actual.batch.maxCostTotal !== undefined) throw new Error('managed_workflow_receipt_conflict');
           }
           options.io.stdout(JSON.stringify({ ok: true, command, result: existing, replayed: true }) + '\n');
@@ -164,12 +166,13 @@ export async function runManagedWorkflow(options: { args: readonly string[]; use
         if (feature.projectId !== projectId || value('--phase') && value('--phase') !== feature.phaseId
           || value('--revision') && Number(value('--revision')) !== feature.revision) throw new Error('managed_workflow_target_changed');
         const time = 604800000;
+        const attempts = budget ? undefined : (await client.getEffectiveSettings(projectId)).policies.executionLimits?.value.maxCodeAttempts ?? DEFAULT_TASK_MAX_CODE_ATTEMPTS;
         result = await client.startPlanning({ projectId, featureId: feature.id, phaseId: feature.phaseId, expectedRevision: feature.revision,
           commandId, managedDocuments: true, requirementRefs: [], constraints: [],
           acceptance: { criteria: ['Implement the requirements and observable acceptance criteria in the associated PRD and design documents.'] },
           strategy: { approvalMode: 'manual', taskLimit: null },
-          budget: budget ?? { batch: { maxRuns: 1, maxTotalAttempts: 3, maxRuntimeStarts: 3, maxNoProgressRuns: 1, deadlineUtcMs: Date.now() + time },
-            run: { maxAttemptsPerRun: 3, runTimeLimitMs: time } } });
+          budget: budget ?? { batch: { maxRuns: 1, maxTotalAttempts: attempts!, maxRuntimeStarts: attempts!, maxNoProgressRuns: 1, deadlineUtcMs: Date.now() + time },
+            run: { maxAttemptsPerRun: attempts!, runTimeLimitMs: time } } });
       }
     }
     const rejected = result && typeof result === 'object' && 'status' in result && result.status === 'rejected';

@@ -9,7 +9,7 @@ it('keeps public conflict details and the generated command identity in JSON err
   const stdout: string[] = [], stderr: string[] = [];
   const result = await runManagedWorkflow({
     args: ['planning', 'start', 'feature-1', '--project', '11111111-1111-4111-8111-111111111111', '--json'],
-    connect: async () => ({ close() {}, async getFeature() {
+    connect: async () => ({ close() {}, async getEffectiveSettings() { return { policies: {} }; }, async getFeature() {
       return { feature: { id: 'feature-1', phaseId: 'phase-1', projectId: '11111111-1111-4111-8111-111111111111', revision: 1 } };
     }, async startPlanning(input: { commandId: string }) {
       submittedId = input.commandId;
@@ -83,13 +83,14 @@ it('exposes the actual managed root through HostClient and persists safe drafts 
   expect(changed.output).toContain('receipt_conflict');
 }));
 
-it('starts planning without a request file and replays its frozen scope and budget', async () => {
+it.each([undefined, 5, 2])('starts planning with effective cap %s and replays its frozen budget', async cap => {
   const projectId = '11111111-1111-4111-8111-111111111111', commandId = randomUUID();
   let request: Record<string, unknown> | undefined;
   let starts = 0, closes = 0;
   const accepted = { schemaVersion: 7, status: 'accepted', operation: 'planning.start', scope: { kind: 'project', projectId },
     candidateId: 'candidate-1', runId: 'run-1' };
   const client = {
+    async getEffectiveSettings() { return { policies: cap === undefined ? {} : { executionLimits: { value: { maxCodeAttempts: request ? 1 : cap } } } }; },
     async getReceipt() { if (!request) throw Object.assign(new Error('missing'), { code: 'not_found' }); return accepted; },
     async getFeature() { return { feature: { id: 'feature-1', projectId, phaseId: 'phase-1', revision: 2 } }; },
     async startPlanning(input: Record<string, unknown>) { starts++; request = input; return accepted; },
@@ -107,7 +108,8 @@ it('starts planning without a request file and replays its frozen scope and budg
   const first = await run(args);
   expect(first.exitCode, first.output).toBe(0);
   expect(request).toMatchObject({ projectId, featureId: 'feature-1', phaseId: 'phase-1', expectedRevision: 2,
-    managedDocuments: true, requirementRefs: [], strategy: { approvalMode: 'manual', taskLimit: null } });
+    managedDocuments: true, requirementRefs: [], strategy: { approvalMode: 'manual', taskLimit: null },
+    budget: { batch: { maxTotalAttempts: cap ?? 5, maxRuntimeStarts: cap ?? 5 }, run: { maxAttemptsPerRun: cap ?? 5 } } });
   expect((await run(args)).exitCode).toBe(0);
   expect(starts).toBe(1);
   expect((await run(args.map(value => value === 'feature-1' ? 'feature-2' : value))).exitCode).toBe(1);

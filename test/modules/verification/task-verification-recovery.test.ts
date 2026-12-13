@@ -81,7 +81,7 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
       tasks: db.prepare('SELECT status,manual_block,execution_version FROM tasks').all(),
       batches: db.prepare('SELECT attempt_id,task_id,run_id,execution_version FROM verification_batches').all(),
     })).toBeDefined();
-    if (scenario === 'online' || settled) {
+    if (scenario === 'online') {
       const rejected = async (revision = run.revision) => {
         expect(await core.executionResume.prepareExecutionResume(fixture.projectId,
           { runId: fixture.runId, batchId: null, recoveryOnly: true }, revision)).toMatchObject({ kind: 'not_resumable' });
@@ -126,11 +126,11 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
         events.push(...debug.records);
       }
       expect(resumed, JSON.stringify(events.filter(row => row.event.includes('recovery') || row.event.includes('backlog')).slice(-12))).toMatchObject({ status: 'completed' });
-      expect(fault.checks).toBe(sourceChanged ? 1 : 2);
+      expect(fault.checks).toBe(2);
       expect(db.prepare('SELECT status,error_kind,diagnostic_ref,code_ref FROM attempts').get()).toEqual(historicalAttempt);
       if (sourceChanged) expect(db.prepare('SELECT * FROM task_attempt_reservations').all()).toEqual(reservations);
       expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases').get()).toEqual({ n: 0 });
-      expect(db.prepare("SELECT status FROM tasks WHERE id='t-1'").get()).toEqual({ status: 'pending' });
+      expect(db.prepare("SELECT status FROM tasks WHERE id='t-1'").get()).toEqual({ status: sourceChanged ? 'passed' : 'pending' });
       expect(db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get()).toEqual(starts);
       return;
     }

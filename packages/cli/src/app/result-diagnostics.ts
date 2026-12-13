@@ -70,11 +70,21 @@ function formatScope(facts: ResultDiagnosticsDisplay['parentFacts']): string {
 }
 
 function formatRecord(row: ResultDiagnosticsRecord): string {
+  const reworkProgress = row.rework === null
+    ? 'none'
+    : `previousCode=${known(row.rework.previousCodeDigest)} currentCode=${known(row.rework.currentCodeDigest)} ` +
+      `codeChanged=${row.rework.previousCodeDigest === null || row.rework.currentCodeDigest === null
+        ? 'unknown' : String(row.rework.previousCodeDigest !== row.rework.currentCodeDigest)} ` +
+      `sameFailure=${known(row.rework.sameFailureFingerprint)} ` +
+      `repeatedChecks=${row.rework.repeatedCheckKeys.length === 0 ? 'none' : row.rework.repeatedCheckKeys.join(',')} ` +
+      `previousVerification=${known(row.rework.previousVerificationBatchId)} ` +
+      `currentVerification=${known(row.rework.currentVerificationBatchId)}`;
   const lines = [
     `  attempt=${row.attemptId}#${row.number} task=${row.taskId} feature=${row.featureId} ` +
       `run=${row.runId} batch=${row.batchId} stage=${row.executionStage} ` +
       `rework=${row.rework === null ? 'none' : row.rework.previousAttemptId} ` +
       `recovery=${row.recovery === null ? 'none' : `${row.recovery.selection}(${known(row.recovery.sourceAttemptId)})`}`,
+    `    rework-progress: ${reworkProgress}`,
     `    runtime: status=${row.runtime.attemptStatus} state=${row.runtime.state} ` +
       `session=${known(row.runtime.sessionStatus)} resultKnown=${row.runtime.resultKnown} ` +
       `exit=${known(row.runtime.exitCode)} start=${known(row.runtime.startedAt)} ` +

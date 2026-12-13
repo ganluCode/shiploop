@@ -2570,7 +2570,9 @@ export function validateCommandEnvelope(input: unknown): ValidatedCommandEnvelop
   if (operation === 'feature.verification.continue' || operation === 'git.operation.reconcile') {
     const payload = requireObject(operation, object.payload, 'payload');
     exactKeys(operation, payload, ['featureId', 'runId', 'batchId', 'operationId'], 'payload.');
-    if (!isUuidV4(payload.operationId)) fail(operation, 'invalid_input', 'payload.operationId', '必须是 UUID v4');
+    if (!isUuidV4(payload.operationId) && !(typeof payload.operationId === 'string' && /^[a-f0-9]{64}$/.test(payload.operationId))) {
+      fail(operation, 'invalid_input', 'payload.operationId', '必须是 UUID v4 或集成摘要');
+    }
     return { ...base, operation, scope: scope as { kind: 'project'; projectId: string },
       expectedRevision: expectedRevision as number,
       payload: {

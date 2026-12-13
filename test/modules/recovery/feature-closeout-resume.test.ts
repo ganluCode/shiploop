@@ -11,6 +11,48 @@ import { createSqliteFeatureCloseoutStore } from '../../../packages/core/src/ada
 const check = { checkKey: 'tests', scope: 'task' as const, kind: 'command' as const,
     argv: [process.execPath, '-e', "console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1,targets:['tests']}));"],
     cwdRef: null, environmentRef: null, timeout: 5000, required: true, requirementRefs: [] };
+
+it.each([false, true])('reconciles unknown verification only with unchanged authorization, changed=%s', async changed => {
+  const f = await openDeliveryVertical({ reserveFinalResources: false,
+    verificationPolicy: { checkDefinitions: [check], fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'] } });
+  try {
+    const { projectId, runId, session } = f.fixture;
+    const context = createSqliteFeatureCloseoutContext(session, { resources: f.core.workResources, nowUtcMs: () => BINDING_NOW }).read(projectId, runId);
+    const store = createSqliteFeatureCloseoutStore(session);
+    store.transition(store.transition(store.admit({ ...context.key, inputDigest: changed ? 'f'.repeat(64) : context.key.inputDigest }, 'prior-host-owner', 0), { stage: 'verifying' }),
+      { stage: 'reconcile_required', reason: 'verification_outcome_unknown' });
+    f.db.prepare("UPDATE runs SET status='paused',reason='verification_outcome_unknown',revision=revision+1 WHERE id=?").run(runId);
+    f.db.prepare("UPDATE execution_slot_claims SET state='quarantined',reason='stop_unconfirmed' WHERE run_id=?").run(runId);
+    f.db.prepare("UPDATE run_dispatch_claims SET state='quarantined',reason='stop_unconfirmed',settled_at=MAX(updated_at,acquired_at) WHERE run_id=?").run(runId);
+    const attempts = f.db.prepare('SELECT * FROM attempts ORDER BY id').all();
+    const tasks = f.db.prepare('SELECT id,status,execution_version FROM tasks ORDER BY id').all();
+    const budget = f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all();
+    const calls = f.counts().runtimeCalls;
+    const revision = (f.db.prepare('SELECT revision FROM runs WHERE id=?').get(runId) as { revision: number }).revision;
+    const commandId = randomUUID();
+    await f.core.executionDebug.configure({ enabled: true, projectId });
+    const receipt = await f.core.executionDebug.run({ projectId, runId }, () =>
+      f.submit('execution.resume', { runId, batchId: null }, revision, commandId));
+    await f.core.executionDebug.flush();
+    if (changed) {
+      expect(receipt.status).not.toBe('completed');
+      expect(store.read(projectId, runId)).toMatchObject({ stage: 'reconcile_required' });
+      expect(f.db.prepare('SELECT state FROM run_dispatch_claims WHERE run_id=?').get(runId)).toEqual({ state: 'quarantined' });
+    } else {
+      const diagnostics = (await f.core.executionDebug.read({ runId, limit: 100 })).records.filter(r => r.event === 'resume.recovery.failure');
+      expect(receipt.status, JSON.stringify({ receipt, diagnostics, ledger: store.read(projectId, runId) })).toBe('completed');
+      expect(store.read(projectId, runId)).toMatchObject({ owner: 'prior-host-owner', repairCount: 0 });
+      expect(await f.submit('execution.resume', { runId, batchId: null }, revision, commandId)).toMatchObject({ status: 'completed', replayed: true });
+      await f.core.workExecution.scan();
+      await expect.poll(() => store.read(projectId, runId), { timeout: 30000 }).toMatchObject({ stage: 'completed' });
+      expect(f.db.prepare('SELECT status FROM runs WHERE id=?').get(runId)).toEqual({ status: 'succeeded' });
+    }
+    expect(f.db.prepare('SELECT * FROM attempts ORDER BY id').all()).toEqual(attempts);
+    expect(f.db.prepare('SELECT id,status,execution_version FROM tasks ORDER BY id').all()).toEqual(tasks);
+    expect(f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all()).toEqual(budget);
+    expect(f.counts().runtimeCalls).toBe(calls);
+  } finally { await f.close(); }
+}, 90000);
 it('resumes blocked closeout with its original ledger owner without repeating coding', async () => {
   const f = await openDeliveryVertical({ reserveFinalResources: false,
     verificationPolicy: { checkDefinitions: [check], fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'] } });
@@ -73,6 +115,52 @@ it('reverifies a stopped repair after explicit resume while retaining repair his
     await f.core.workExecution.scan();
     expect(f.db.prepare('SELECT status FROM runs WHERE id=?').get(runId)).toEqual({ status: 'succeeded' });
     expect(f.db.prepare('SELECT * FROM attempts ORDER BY id').all()).toEqual(attempts);
+    expect(f.db.prepare('SELECT * FROM feature_repair_attempts').all()).toEqual(repairs);
+    expect(f.counts().runtimeCalls).toBe(calls);
+  } finally { await f.close(); }
+}, 90000);
+
+it.each([true, false])('recovers failed Feature repair only after confirmed stop, stopped=%s', async stopped => {
+  const f = await openDeliveryVertical({ reserveFinalResources: false,
+    featureAutoFixPolicy: { enabled: true, strategy: { runtime: 'fake', provider: 'test-provider', model: 'fake-model' } },
+    verificationPolicy: { checkDefinitions: [check], fullFallback: { checkRefs: ['tests'] }, featureChecks: ['tests'] } });
+  try {
+    const { projectId, runId, session } = f.fixture;
+    const context = createSqliteFeatureCloseoutContext(session, { resources: f.core.workResources, nowUtcMs: () => BINDING_NOW }).read(projectId, runId);
+    const store = createSqliteFeatureCloseoutStore(session);
+    const repairing = store.transition(store.transition(store.admit(context.key, 'prior-host-owner', 3), { stage: 'verifying' }), { stage: 'repairing' });
+    store.transition(repairing, { stage: 'failed', reason: 'repair_failed' });
+    f.db.prepare(`INSERT INTO feature_repair_attempts
+      (id,project_id,run_id,ordinal,strategy,input_digest,status,token_limit,deadline,stop_confirmed)
+      VALUES (?,?,?,1,?,?,'failed',1000,?,?)`).run(`${runId}:1`, projectId, runId,
+        JSON.stringify({ runtime: 'fake', provider: 'test-provider', model: 'fake-model' }), context.key.inputDigest, BINDING_NOW + 60000, stopped ? 1 : 0);
+    f.db.prepare("UPDATE runs SET status='failed',reason='repair_failed',ended_at=?,revision=revision+1 WHERE id=?").run(BINDING_NOW, runId);
+    const attempts = f.db.prepare('SELECT * FROM attempts ORDER BY id').all();
+    const tasks = f.db.prepare('SELECT id,status,execution_version FROM tasks ORDER BY id').all();
+    const budget = f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all();
+    const repairs = f.db.prepare('SELECT * FROM feature_repair_attempts').all();
+    const calls = f.counts().runtimeCalls;
+    const revision = (f.db.prepare('SELECT revision FROM runs WHERE id=?').get(runId) as { revision: number }).revision;
+    const receipt = await f.submit('execution.resume', { runId, batchId: null }, revision);
+    if (!stopped) {
+      expect(receipt.status).toBe('rejected');
+      expect(store.read(projectId, runId)).toMatchObject({ stage: 'failed', reason: 'repair_failed' });
+      expect(f.db.prepare('SELECT status FROM runs WHERE id=?').get(runId)).toEqual({ status: 'failed' });
+    } else {
+      expect(receipt.status, JSON.stringify(receipt)).toBe('completed');
+      expect(store.read(projectId, runId)).toMatchObject({ stage: 'pending', repairCount: 1, maxRepairs: 3 });
+      expect(f.db.prepare('SELECT ended_at FROM runs WHERE id=?').get(runId)).toEqual({ ended_at: null });
+      const recovery = f.db.prepare("SELECT payload FROM state_events WHERE aggregate_id=? AND event_type='execution.run.resumed' ORDER BY aggregate_revision DESC LIMIT 1")
+        .get(runId) as { payload: string };
+      expect(JSON.parse(recovery.payload)).toMatchObject({ resumed: true,
+        recovery: { kind: 'feature_repair_failed', priorRevision: revision, priorEndedAt: BINDING_NOW } });
+      await f.core.workExecution.scan();
+      await expect.poll(() => store.read(projectId, runId), { timeout: 30000 }).toMatchObject({ stage: 'completed' });
+      expect(f.db.prepare('SELECT status,ended_at FROM runs WHERE id=?').get(runId)).toMatchObject({ status: 'succeeded' });
+    }
+    expect(f.db.prepare('SELECT * FROM attempts ORDER BY id').all()).toEqual(attempts);
+    expect(f.db.prepare('SELECT id,status,execution_version FROM tasks ORDER BY id').all()).toEqual(tasks);
+    expect(f.db.prepare('SELECT attempts_created,runtime_starts,runs_created FROM execution_batches').all()).toEqual(budget);
     expect(f.db.prepare('SELECT * FROM feature_repair_attempts').all()).toEqual(repairs);
     expect(f.counts().runtimeCalls).toBe(calls);
   } finally { await f.close(); }

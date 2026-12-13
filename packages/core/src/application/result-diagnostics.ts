@@ -165,7 +165,7 @@ export function buildResultDiagnosticRecord(
     runId: attempt.runId,
     batchId: row.run.batchId,
     executionStage: attempt.executionStage,
-    rework: rework == null ? null : { previousAttemptId: rework.previousAttemptId },
+    rework: row.reworkComparison,
     recovery: recovery == null ? null : { sourceAttemptId: recovery.sourceAttemptId, selection: recovery.selection.mode },
     runtime: {
       attemptStatus: attempt.status,
@@ -196,6 +196,13 @@ export function buildResultDiagnosticRecord(
       taskStatus: row.plan.taskStatus,
       featureStatus: row.plan.featureStatus,
       featureDeliveryStatus: row.plan.featureDeliveryStatus,
+      runReason: row.run.runReason,
+      rework: row.reworkComparison === null ? null : {
+        sameFailureFingerprint: row.reworkComparison.sameFailureFingerprint,
+        repeatedCheckKeys: row.reworkComparison.repeatedCheckKeys,
+        codeChanged: row.reworkComparison.previousCodeDigest === null || row.reworkComparison.currentCodeDigest === null
+          ? null : row.reworkComparison.previousCodeDigest !== row.reworkComparison.currentCodeDigest,
+      },
     }),
     codeRef: attempt.codeRef,
     diagnosticRef: attempt.diagnosticRef,

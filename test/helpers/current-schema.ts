@@ -23,5 +23,7 @@
 // DAG integration lifecycle and planning retirement extend the current contract through v77.
 // Batch delivery repair reservations and process ownership extend the schema to v79.
 // Run budget and attempt-cap amendments extend the schema through v86.
-export const currentSchemaVersion = 86;
+// Notification destination progress and planning concurrency extend it through v88.
+// Feature repair recovery retains the prior terminal timestamp in an immutable event (v89).
+export const currentSchemaVersion = 89;
 export const currentMigrationVersions = Array.from({ length: currentSchemaVersion }, (_, index) => index + 1);

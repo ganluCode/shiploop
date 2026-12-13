@@ -287,6 +287,24 @@ describe('F-011 新命令参数映射（纯解析，无 I/O）', () => {
       explicitCommandId: COMMAND_ID,
     });
   });
+
+  it('feature finalize 接受 Core 生成的 64 位集成摘要身份', () => {
+    const operationId = 'a'.repeat(64);
+    const parsed = parseAppCliArgs(
+      [
+        'feature', 'finalize', 'f-1', '--project', PROJECT_ID,
+        '--run', RUN_ID, '--batch', BATCH_ID, '--operation', operationId,
+        '--revision', '3', '--confirm', '--command-id', COMMAND_ID,
+      ],
+      {},
+    );
+    expect(parsed).toMatchObject({
+      commandId: 'feature.finalize',
+      operation: 'feature.verification.continue',
+      operationId,
+      confirm: true,
+    });
+  });
 });
 
 describe('F-011 缺确认/非法输入在连接前拒绝（不推进收尾）', () => {
@@ -309,6 +327,9 @@ describe('F-011 缺确认/非法输入在连接前拒绝（不推进收尾）', 
     expect(parseError(['feature', 'finalize', 'f-1', '--project', PROJECT_ID, '--run', RUN_ID, '--batch', 'not-batch', '--operation', OPERATION_ID, '--revision', '1', '--confirm']).reason).toBe('invalid_batch_id');
     expect(parseError(['feature', 'finalize', 'f-1', '--project', PROJECT_ID, '--run', RUN_ID, '--batch', BATCH_ID, '--operation', 'not-op', '--revision', '1', '--confirm']).reason).toBe('invalid_operation_id');
     expect(parseError(['git', 'operation', 'not-an-uuid', '--project', PROJECT_ID]).reason).toBe('invalid_operation_id');
+    expect(parseAppCliArgs(['git', 'operation', 'a'.repeat(64), '--project', PROJECT_ID], {})).toMatchObject({
+      commandId: 'git.operation', operationId: 'a'.repeat(64),
+    });
   });
 
   it('git operations 父级缺失或同现本地拒绝；缺 --project 拒绝', () => {

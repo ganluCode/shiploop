@@ -689,19 +689,19 @@ describe('F-006 验收 2：真实 SQLite 额度临界值与重复身份去重', 
     }
   });
 
-  it('Task maxCodeAttempts：默认 3（含首次），配置值临界生效', async () => {
+  it('Task maxCodeAttempts：默认 5（含首次），配置值临界生效', async () => {
     // 默认上限：execution_config 未捕获 maxCodeAttempts。
     const harness = await openHarness({
       budget: { ...DEFAULT_BUDGET, batch: { ...DEFAULT_BUDGET.batch, maxTotalAttempts: 10 } },
       runMaxAttempts: 10,
     });
     try {
-      for (let index = 1; index <= 3; index += 1) {
+      for (let index = 1; index <= 5; index += 1) {
         expect(() => harness.reserve(reserveInput(harness.seed, `a${index}`)), `第 ${index} 次代码尝试`).not.toThrow();
       }
-      const error = captureError(() => harness.reserve(reserveInput(harness.seed, 'a4')));
+      const error = captureError(() => harness.reserve(reserveInput(harness.seed, 'a6')));
       expectBudgetExhausted(error, [{ layer: 'task', dimension: 'maxCodeAttempts' }]);
-      expect(harness.counters()).toMatchObject({ attemptCounter: 3, codeAttemptsUsed: 3 });
+      expect(harness.counters()).toMatchObject({ attemptCounter: 5, codeAttemptsUsed: 5 });
     } finally {
       harness.close();
     }
@@ -956,8 +956,11 @@ describe('F-006 验收 4：取消/失败/重开/新 Run/换模型不清计数，
       expect(harness.db.prepare('SELECT input_snapshot, config_snapshot FROM runs WHERE id = ?').get(harness.seed.runId)).toEqual(runSnapshotBefore);
       expect(harness.db.prepare('SELECT scope_snapshot, config_snapshot FROM execution_batches WHERE id = ?').get(harness.seed.batchId)).toEqual(batchSnapshotBefore);
       // 换模型后新预占继续受剩余额度约束（不清零）。
-      harness.reserve({ ...reserveInput(harness.seed, 'a3'), runId: secondRun });
-      const error = captureError(() => harness.reserve({ ...reserveInput(harness.seed, 'a4'), runId: secondRun }));
+      for (let index = 3; index <= 5; index += 1) {
+        harness.reserve({ ...reserveInput(harness.seed, `a${index}`), runId: secondRun });
+      }
+      expect(harness.counters()).toMatchObject({ attemptCounter: 5, codeAttemptsUsed: 5 });
+      const error = captureError(() => harness.reserve({ ...reserveInput(harness.seed, 'a6'), runId: secondRun }));
       expectBudgetExhausted(error, [{ layer: 'task', dimension: 'maxCodeAttempts' }]);
     } finally {
       harness.close();

@@ -44,7 +44,13 @@ export function createTaskPushRecovery(deps: {
   async function recover(projectId: string, runId: string, expectedRevision: number) {
     const run = db.prepare('SELECT project_id,revision FROM runs WHERE id=?').get(runId) as { project_id: string; revision: number } | undefined;
     if (run?.project_id !== projectId || run.revision !== expectedRevision) fail('task_push_recovery_stale_revision');
-    const rows = db.prepare('SELECT id FROM attempts WHERE project_id=? AND run_id=? AND status=\'verifying\' LIMIT 2')
+    // A historical push intent may remain attached to a verifying Attempt after
+    // delivery has already completed. It is no longer a recovery candidate once
+    // the Task is passed; otherwise a repeated recovery-only command can replay
+    // the old intent and surface a misleading stale revision.
+    const rows = db.prepare(`SELECT a.id FROM attempts a
+      JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
+      WHERE a.project_id=? AND a.run_id=? AND a.status='verifying' AND t.status='running' LIMIT 2`)
       .all(projectId, runId) as { id: string }[];
     if (rows.length !== 1) return false;
     const pending = readPendingTaskPush(deps.session, projectId, rows[0]!.id);

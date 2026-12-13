@@ -65,7 +65,7 @@ describe('P03-3 / F-006 Task 尝试预算预占契约文档', () => {
     const doc = readContractDoc();
     expect(TASK_ATTEMPT_CLASSIFICATIONS).toEqual(['code', 'infrastructure']);
     expect(TASK_ATTEMPT_CLASSIFIED_BY_CORE).toBe('core');
-    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(3);
+    expect(DEFAULT_TASK_MAX_CODE_ATTEMPTS).toBe(5);
     // Cancellation is authorized control, never client-supplied budget accounting.
     expect(COMMAND_OPERATIONS.filter((operation) => /attempt|reserve|reclassify/i.test(operation)))
       .toEqual(['execution.attempt.cancel']);

@@ -177,7 +177,7 @@ export interface PublicExecutionBudgetTaskView {
     readonly limit: number | null;
     readonly remaining: number | null;
   };
-  /** 代码尝试（含首次；上限来自 Task 策略副本，缺省含首次共三次）。 */
+  /** 代码尝试（含首次；上限来自 Task 策略副本，缺省含首次共五次）。 */
   readonly codeAttempts: {
     readonly used: number;
     readonly limit: number;
