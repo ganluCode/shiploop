@@ -3,6 +3,26 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { readProductionPiConfig, readProductionPiKey, readProductionPiCredential, parseProductionPiConfig } from '../../../packages/host/src/runtime/production-pi-config.js';
+import { configureProductionPiNetwork } from '../../../packages/host/src/runtime/production-pi-network.js';
+
+it('accepts an explicit credential-free deployment proxy and configures the SDK before requests', () => {
+  const base = { schemaVersion: 1, providers: [{ id: 'p', models: ['m'] }] };
+  const proxy = 'http://127.0.0.1:7897';
+  const config = parseProductionPiConfig({ ...base, httpProxy: proxy });
+  let configured = 0;
+  configureProductionPiNetwork(config.httpProxy, options => {
+    expect(options.httpsProxy).toBe(proxy);
+    expect(options.httpProxy).toBe(proxy);
+    expect(options.noProxy).toContain('127.0.0.1');
+    configured++;
+  });
+  expect(configured).toBe(1);
+  for (const invalid of ['socks5://127.0.0.1:7897', 'http://user:secret@127.0.0.1', 'http://proxy/path', 'http://proxy?secret=x', 'http://proxy#x', 123]) {
+    expect(() => parseProductionPiConfig({ ...base, httpProxy: invalid })).toThrow('production_pi_config_invalid');
+  }
+  configureProductionPiNetwork(undefined, () => { configured++; });
+  expect(configured).toBe(1);
+});
 
 it('保留各模型独立的上下文、输出、图片输入、兼容开关和 thinkingLevelMap', () => {
   const config = { schemaVersion: 1, providers: [{ id: 'custom', models: ['small', 'large'], custom: {

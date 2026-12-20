@@ -93,6 +93,11 @@ function nextActionForResumeReason(reason: ExecutionResumeRejectedReason): strin
   }
 }
 
+function isQueuedDependencyRecovery(run: RunRecord): boolean {
+  return run.status === 'queued' && run.attemptsCreated === 0
+    && ['dependency_pending', 'verification_executor_failed', 'integration_pending'].includes(run.reason ?? '');
+}
+
 function recoveryStageForResumeReason(reason: ExecutionResumeRejectedReason): string {
   switch (reason) {
     case 'occupancy_unresolved':
@@ -151,7 +156,7 @@ export interface ExecutionResumeServiceDeps {
   /** Trusted synchronous permissions face reader (same assembly as claim/start). */
   readonly permissions: ExecutionPermissionsReader;
   /** Trusted startup gate, invoked in the committing transaction. */
-  readonly assertCanResume?: () => void;
+  readonly assertCanResume?: (input: { readonly recoveryOnly: boolean }) => void;
   /** P07-1 / F-008：显式 resume 前的受信补回执结算（matched 提交复用副作用
    * 事实；失败保留隔离，由下方门控拒绝）。 */
   readonly recoveryResumption?: {
@@ -323,6 +328,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         }
         if (beforeRun.status === 'cancelling') return { kind: 'not_resumable', reason: 'cancelled_not_resumable', targetKind, targetId };
         if (beforeRun.status !== 'paused' && beforeRun.status !== 'interrupted'
+          && !isQueuedDependencyRecovery(beforeRun)
           && !(beforeRun.status === 'failed' && beforeRun.reason === 'repair_failed')) {
           const reason = beforeRun.status === 'queued' && beforeRun.reason === 'verification_failed' && beforeRun.attemptsCreated === 0
             ? 'integration_reverification_required' : 'not_resumable';
@@ -392,12 +398,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       repairFailedRecovery = run.status === 'failed' && run.reason === 'repair_failed';
       if (isTerminalStatus(run.status) && !repairFailedRecovery) return notResumable('already_terminal');
       if (run.status === 'cancelling') return notResumable('cancelled_not_resumable');
-      if (run.status === 'interrupted') return notResumable('recovery_unsafe');
-      if (run.status === 'pausing') return notResumable('occupancy_unresolved');
-      if (run.status === 'queued' && run.reason === 'verification_failed' && run.attemptsCreated === 0) {
-        return notResumable('integration_reverification_required');
+      if (run.status === 'interrupted' && !(payload.recoveryOnly === true && run.reason === 'restart_recovery')) {
+        return notResumable('recovery_unsafe');
       }
-      if (run.status !== 'paused' && !repairFailedRecovery) return notResumable('not_resumable');
+      if (run.status === 'pausing') return notResumable('occupancy_unresolved');
+      if (run.status !== 'paused' && !repairFailedRecovery && !isQueuedDependencyRecovery(run)) return notResumable('not_resumable');
       // Run 级 resume 允许父 Batch 仍 queued/running；若 Batch 本身已暂停，
       // 同一事务一并解除，避免出现 Batch 暂停但 Run 可调度的矛盾状态。
       if (!['queued', 'running', 'paused'].includes(batch.status)) return notResumable('not_resumable');
@@ -423,7 +428,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       return notResumable('occupancy_unresolved');
     }
     if (payload.recoveryOnly === true && targetKind === 'run') {
-      if (!settled || run.status !== 'paused') return notResumable('not_resumable');
+      if (!settled || !['paused', 'interrupted'].includes(run.status)) return notResumable('not_resumable');
       return { kind: 'recovery_only', projectId, targetKind: 'run', targetId, expectedRevision: run.revision,
         preSettlementRevision: preSettlementRevision ?? run.revision,
         batchId: batch.id, featureId: run.featureId };
@@ -711,11 +716,11 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
         return receipt;
       };
       if (prepared.kind === 'not_resumable') return rejected(prepared.reason);
-      deps.assertCanResume?.();
+      deps.assertCanResume?.({ recoveryOnly: envelope.payload.recoveryOnly === true });
       if (prepared.kind === 'recovery_only') {
         const run = transaction.getExecutionRun(projectId, prepared.targetId);
         if (envelope.payload.recoveryOnly !== true || envelope.payload.runId !== run.id
-          || run.projectId !== projectId || run.status !== 'paused'
+          || run.projectId !== projectId || !['paused', 'interrupted'].includes(run.status)
           || prepared.preSettlementRevision !== envelope.expectedRevision
           || run.revision !== prepared.expectedRevision) return rejected('stale_revision');
         const receipt = createCompletedReceipt({ ...receiptIdentity, resultRef: createResultRef(randomBytes(32)),
@@ -747,8 +752,9 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
       if (isTerminalStatus(currentStatus) && prepared.terminalRecovery !== 'feature_repair_failed') return rejected('already_terminal');
       if (currentStatus === 'cancelling') return rejected('cancelled_not_resumable');
       if (currentStatus === 'interrupted') return rejected('recovery_unsafe');
-      if (currentStatus !== 'paused' && !(prepared.terminalRecovery === 'feature_repair_failed'
-        && currentStatus === 'failed')) return rejected('not_resumable');
+      const currentRun = prepared.targetKind === 'run' ? transaction.getExecutionRun(projectId, prepared.targetId) : null;
+      if (currentStatus !== 'paused' && !(currentRun !== null && isQueuedDependencyRecovery(currentRun))
+        && !(prepared.terminalRecovery === 'feature_repair_failed' && currentStatus === 'failed')) return rejected('not_resumable');
 
       const batch = transaction.getExecutionBatch(projectId, prepared.batchId);
       if (!['queued', 'running', 'paused'].includes(batch.status)) return rejected('not_resumable');
@@ -828,6 +834,7 @@ export function createExecutionResumeService(deps: ExecutionResumeServiceDeps): 
             : { workspaceId: prepared.workspace.workspaceId, revision: prepared.workspace.revision,
               ...(prepared.workspace.uncreatedProof ? { uncreatedProof: prepared.workspace.uncreatedProof } : {}) },
           ...(prepared.terminalRecovery === 'feature_repair_failed' ? { allowRepairFailedRecovery: true as const } : {}),
+          ...(currentRun !== null && isQueuedDependencyRecovery(currentRun) ? { allowQueuedDependencyRecovery: true as const } : {}),
         });
       } catch (error) {
         if (isStorageError(error, 'conflict')) {

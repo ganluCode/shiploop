@@ -285,6 +285,9 @@ const SAFE_DETAIL_KEYS = [
   'expectedRevision',
   'actualRevision',
   'snapshotRoute',
+  'recoveryStage',
+  'nextAction',
+  'blockers',
 ] as const;
 
 function sanitizeDetailValue(value: unknown): unknown {

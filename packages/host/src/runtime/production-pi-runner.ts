@@ -23,6 +23,7 @@ import { productionGitAgentRequest } from './pi-git-agent-adapter.js';
 import { createProjectDocumentTool, parseProjectDocumentSnapshot } from './production-project-documents.js';
 import {createRequiredInputTools} from './production-required-inputs.js';
 import { productionThinkingOptions } from './production-pi-thinking.js';
+import { configureProductionPiNetwork } from './production-pi-network.js';
 
 export { productionFilePath } from './production-pi-tools.js';
 
@@ -89,6 +90,8 @@ export async function runProductionPiRunner(path: string): Promise<void> {
       if (!provider || !provider.models.includes(request.strategy.model)) throw new Error('model_not_allowed');
       if (request.strategy.endpointRef !== undefined && (!provider.custom
         || request.strategy.endpointRef !== `endpoint://pi/${provider.id}`)) throw new Error('endpoint_not_allowed');
+      const sdk = await import('@earendil-works/pi-coding-agent');
+      configureProductionPiNetwork(bootstrap.config.httpProxy);
       customPricing = provider.custom !== undefined;
       const credentials = createProductionCredentialStore(bootstrap.dataRoot, credential => {
         for (const secret of credential.type === 'oauth' ? [credential.access, credential.refresh] : [credential.key]) {
@@ -97,7 +100,6 @@ export async function runProductionPiRunner(path: string): Promise<void> {
       });
       if (!await credentials.read(provider.id, { signal })) throw new Error('production_pi_auth_missing');
       if (provider.id === 'openai-codex') customPricing = true;
-      const sdk = await import('@earendil-works/pi-coding-agent');
       const manifest = JSON.parse(await inputReader.read(request.inputManifest));
       const documentContext = bootstrap.projectDocuments ? JSON.parse(await inputReader.read(bootstrap.projectDocuments)) : undefined;
       if (documentContext && (documentContext.schemaVersion !== 1 || documentContext.projectId !== request.projectId

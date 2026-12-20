@@ -1,5 +1,10 @@
 # 生产 Runtime 政策
 
+私有 `pi/runtime.json` 可配置可选 `httpProxy`（例如 `http://127.0.0.1:7897`），变更后按维护流程重启 Host。
+只接受无账号密码、路径、查询参数或片段的 HTTP(S) 代理 URL；不继承项目或工具的代理环境变量。
+代理仅用于独立生产 Runner，在 OAuth 和模型请求前初始化；localhost/127.0.0.1/::1 保持直连。
+未配置时保持原有直连行为；系统代理可用不代表 Node 直连可用。
+
 所有项目政策放在 schemaVersion: 2 的 policies 下；JSON/YAML 等价，需用 config create/update 或显式 config watch 提交。不要直接修改 SQLite。
 
 Host 停机与业务恢复分别核验：进程停止、记录收尾及失败证据落盘都确认后，历史记录不完整不应阻止 Host 退出，隔离租约仍保留。对 runtime_failed 且已停止、仅用量范围不完整的现场，execution resume 会核验精确结算制品、进程组停止、工作区归属与 CAS，再解除匹配隔离并重试未通过 Task；原 Attempt、缺口和预算累计保留，不允许续接不完整原生会话，不重跑已通过 Task。

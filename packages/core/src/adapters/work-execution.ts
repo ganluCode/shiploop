@@ -650,6 +650,7 @@ export function assembleWorkExecution(options: {
       } },
   });
   const active = new Set<string>();
+  const verifying = new Set<string>();
   const cancelRequested = new Set<string>();
   const planningPreparation = new Map<string, Promise<void>>();
   const pending = () => [...new Set([...active, ...(
@@ -659,6 +660,37 @@ export function assembleWorkExecution(options: {
       WHERE a.host_instance_id = ? AND (s.status IS NULL OR s.status <> 'stopped' OR s.result_ref IS NULL)`)
       .all(hostInstanceId) as { owner_id: string }[]
   ).map(row => row.owner_id)])];
+  async function reconcileCompletedActivities(budgetMs = 1000): Promise<void> {
+    if (!options.shutdownSafeProbe) return;
+    const deadline = performance.now() + budgetMs;
+    const completedIdentity = (attemptId: string): WorkResourceIdentity | null => {
+      if (runtimeCompletions.has(attemptId) || verifying.has(attemptId)) return null;
+      const row = session.database.prepare(`SELECT a.project_id,a.owner_id,a.host_instance_id,a.execution_version FROM attempts a
+        JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
+        JOIN sessions s ON s.project_id=a.project_id AND s.id=a.session_id AND s.attempt_id=a.id
+        WHERE a.id=? AND a.status IN ('succeeded','failed') AND t.status='passed'
+          AND t.execution_version=a.execution_version AND s.status='stopped' AND s.result_ref IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id AND l.owner_id=a.id)`)
+        .get(attemptId) as { project_id: string; owner_id: string; host_instance_id: string; execution_version: number } | undefined;
+      return row ? { projectId: row.project_id, attemptId, owner: row.owner_id,
+        hostInstanceId: row.host_instance_id, executionVersion: row.execution_version } : null;
+    };
+    // Recovery-only closeout may finish after the original consumer retained its
+    // active entry. Reobserve stopped writers; never infer safety from status alone.
+    for (const attemptId of [...active]) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      try {
+        const identity = completedIdentity(attemptId);
+        if (!identity) continue;
+        const context = execution.get(identity.projectId, attemptId);
+        const completion = context?.completion && await observeWithin(context.completion, remaining);
+        if (!completion?.persisted || !completion.stopConfirmed) continue;
+        const safe = await observeWithin(options.shutdownSafeProbe(identity), Math.max(0, deadline - performance.now()));
+        if (safe === true && stableStringify(completedIdentity(attemptId)) === stableStringify(identity)) active.delete(attemptId);
+      } catch { /* An inconclusive probe preserves the original activity and occupancy. */ }
+    }
+  }
   let quiescing = false, closed = false;
   // 仅收尾 Run 不创建编码 Attempt，但不得绕过单槽/项目 Work 门控：读取既有
   // 持久占用事实（只读、短查询），忙时由调度器保留可查询阻塞原因。
@@ -1206,12 +1238,13 @@ export function assembleWorkExecution(options: {
           routes.delete(attempt.id);
           if (result.stopConfirmed && result.persisted && result.error === null
             && attempts.getAttempt(attempt.projectId, attempt.id).status === 'verifying') {
+            verifying.add(attempt.id);
             try { await taskVerification?.execute(attempt.projectId, attempt.id); }
             catch (error) {
               // Runtime stop cannot prove that a failed Verifier/commit writer stopped.
               shutdownSafe = false;
               recordTaskVerificationFailure(session, attempt, error, now());
-            }
+            } finally { verifying.delete(attempt.id); }
           }
           // Verification and code rework still own the Run after Runtime completion.
           // Keep renewing until durable settlement confirms release.
@@ -1353,15 +1386,21 @@ export function assembleWorkExecution(options: {
         settlement: settlementNotes.get(runKey(projectId, runId)) ?? null };
     },
     activeAttemptIds() { return pending(); },
+    reconcileCompletedActivities,
     enterQuiesce() {
       const entry = drain.enterQuiesce();
       const integration = options.integration?.enterQuiesce?.();
       return { accepted: entry.accepted + (integration?.accepted ?? 0) };
     },
     async awaitQuiesce(budgetMs: number) {
+      if (!Number.isFinite(budgetMs) || budgetMs < 0) throw new TypeError('Invalid execution drain budget');
+      const started = performance.now();
+      drain.enterQuiesce();
+      await reconcileCompletedActivities(budgetMs);
       // Keep Runtime, Verifier and heartbeat alive until the accepted Task drains.
-      const [result, integration] = await Promise.all([drain.awaitQuiesce(budgetMs),
-        options.integration?.awaitQuiesce?.(budgetMs) ?? Promise.resolve({ confirmed: true, pending: [] as readonly string[] })]);
+      const remaining = Math.max(0, budgetMs - (performance.now() - started));
+      const [result, integration] = await Promise.all([drain.awaitQuiesce(remaining),
+        options.integration?.awaitQuiesce?.(remaining) ?? Promise.resolve({ confirmed: true, pending: [] as readonly string[] })]);
       return { confirmed: result.confirmed && integration.confirmed, pending: [...result.pending, ...integration.pending] };
     },
     async close() {

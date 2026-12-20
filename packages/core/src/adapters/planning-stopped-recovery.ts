@@ -14,6 +14,7 @@ import type { RepositoryBindingRecord } from '../ports/state-store.js';
 import type { PlanningCodeBaseline } from '../ports/planning-input-prepare.js';
 import type { WorkResourceAccess, WorkResourceStopVerifier } from '../ports/work-resources.js';
 import { assertNoPiWriters } from './planning-pre-release-recovery.js';
+import { debugEvent } from '../application/execution-debug.js';
 
 /** Failed Planner snapshots are detached worktrees, never managed coding workspaces. */
 export function createPlanningStoppedRecovery(options: {
@@ -86,6 +87,93 @@ export function createPlanningStoppedRecovery(options: {
     }
     try {
       const session = snapshot.session;
+      const run = db.prepare('SELECT status,reason FROM runs WHERE project_id=? AND id=?')
+        .get(source.projectId, source.runId) as { status: string; reason: string | null } | undefined;
+      debugEvent('planning.recording-failure-recovery.gate', {
+        runStatus: run?.status ?? null, runReason: run?.reason ?? null,
+        attemptStatus: attempt.status, executionStage: attempt.executionStage,
+        sessionStatus: session?.status ?? null, hasResultRef: session?.resultRef !== null && session?.resultRef !== undefined,
+        leaseCount: snapshot.resources.leases.length,
+        leaseStates: snapshot.resources.leases.map(lease => lease.state),
+        leaseProcessIdentityCount: snapshot.resources.leases.filter(lease => lease.processIdentity !== null).length,
+        processIdentity: snapshot.resources.processIdentity !== null,
+        sourceStopConfirmed: source.stopConfirmed,
+        verificationProcessCount: source.verificationProcesses?.length ?? 0,
+        pendingGit: snapshot.pendingGitOperations.length,
+        pendingWorkspace: snapshot.pendingWorkspaceOperations.length,
+      });
+      const recordingFailedRecovery = run?.status === 'paused'
+        && run.reason === 'recording_failed'
+        && attempt.status === 'interrupted'
+        && ['runtime', 'verification'].includes(attempt.executionStage)
+        && (session?.status === 'ended' || session?.status === 'stopped')
+        && session.resultRef !== null
+        && snapshot.resources.leases.length === 3
+        && snapshot.resources.leases.every(lease => lease.state === 'quarantined')
+        && snapshot.resources.processIdentity !== null
+        && snapshot.resources.leases.every(lease => lease.processIdentity !== null)
+        && source.stopConfirmed
+        && (source.verificationProcesses?.length ?? 0) === 0
+        && (snapshot.resources.verificationProcesses?.length ?? 0) === 0
+        && snapshot.pendingGitOperations.length === 0
+        && snapshot.pendingWorkspaceOperations.length === 0
+        && db.prepare("SELECT id FROM attempts WHERE run_id=? AND status IN ('preparing','executing','verifying') LIMIT 1")
+          .get(source.runId) === undefined;
+      if (recordingFailedRecovery) {
+        const context = db.prepare('SELECT status,planning_task_id,candidate_artifact_id FROM planning_contexts WHERE project_id=? AND run_id=?')
+          .get(source.projectId, source.runId) as { status: string; planning_task_id: string; candidate_artifact_id: string | null } | undefined;
+        if (!context || context.status !== 'open' || context.planning_task_id !== attempt.taskId || context.candidate_artifact_id !== null) {
+          fail('planning_context_changed');
+        }
+        await confirmNoWriters();
+        const workspace = await inspectSnapshot(source.projectId, attempt.featureId, input.codeBaseline!);
+        await confirmNoWriters();
+        // Startup recovery has already persisted stopConfirmed for this exact
+        // process identity. Re-observe absence without sending another signal;
+        // repeated recovery must remain idempotent after Host restart.
+        const stopToken = await options.stopVerifier.verify(snapshot.resources, 'observe');
+        if (stopToken === null) fail('planning_stop_unconfirmed');
+        const fingerprint = seal(attempt.id, attempt.runId, session.id);
+        if (fingerprint !== seal(attempt.id, attempt.runId, session.id)) fail('planning_recovery_facts_changed');
+        const evidenceRef = await options.publish(source.projectId, {
+          schemaVersion: 1, kind: 'planning-recording-failure-recovery',
+          projectId: source.projectId, runId: source.runId, attemptId: attempt.id,
+          status: 'reconciled', stopEvidenceRef: session.resultRef, workspace,
+          recording: { status: 'partial', gaps: session.recordingGaps ?? ['recording_failed'] },
+          taskPassed: false, newAttemptCreated: false, observedAtUtcMs: now(),
+        });
+        await inspectSnapshot(source.projectId, attempt.featureId, input.codeBaseline!);
+        const dispatch = createSqliteDispatchRecovery(options.session, { nowUtcMs: now });
+        options.session.transactWrite('PlanningRecovery.recordingFailure', () => {
+          if (fingerprint !== seal(attempt.id, attempt.runId, session.id)) fail('planning_recovery_facts_changed');
+          const timestamp = now();
+          options.resources.releaseRecoveredStoppedInTransaction({ projectId: attempt.projectId,
+            attemptId: attempt.id, owner: attempt.owner, hostInstanceId: attempt.hostInstanceId,
+            executionVersion: attempt.executionVersion }, stopToken);
+          // Dispatch settlement checks for any remaining workspace lease. The
+          // lease release must therefore precede claim release in this same
+          // transaction, otherwise the current quarantined group is reported
+          // as an occupancy conflict.
+          dispatch.releaseForAttempt({ id: attempt.id, project_id: attempt.projectId,
+            feature_id: attempt.featureId, run_id: attempt.runId, owner_id: attempt.owner,
+            host_instance_id: attempt.hostInstanceId, execution_version: attempt.executionVersion }, timestamp);
+          db.prepare("UPDATE tasks SET status='pending',revision=revision+1,updated_at=? WHERE id=? AND status<>'pending'")
+            .run(timestamp, attempt.taskId);
+          db.prepare('UPDATE attempts SET diagnostic_ref=?,revision=revision+1,updated_at=? WHERE id=?')
+            .run(evidenceRef, timestamp, attempt.id);
+          const observation = { ...source, gaps: [], stopConfirmed: true, stopEvidenceRef: session.resultRef,
+            observedAtUtcMs: timestamp, observationRevision: (source.observationRevision ?? 1) + 1,
+            observationKind: 'reprobe', previousObservationAtUtcMs: source.observedAtUtcMs,
+            phase: 'reprobed', evidenceRef };
+          db.prepare(`INSERT INTO state_events (id,created_at,updated_at,revision,project_id,sequence,event_type,aggregate_type,
+            aggregate_id,aggregate_revision,payload,occurred_at,run_id,attempt_id,execution_stage)
+            VALUES (?,?,?,1,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM state_events),'work.recovery.updated','run',?,
+            (SELECT revision FROM runs WHERE id=?),?,?,?,?,?)`)
+            .run(randomUUID(), timestamp, timestamp, source.projectId, attempt.runId, attempt.runId,
+              JSON.stringify(observation), timestamp, attempt.runId, attempt.id, attempt.executionStage);
+        });
+        return { status: 'reconciled' as const, gaps: [], evidenceRef, alreadyReconciled: false };
+      }
       const unreleased = session?.runtime === 'pi' && attempt.status === 'interrupted'
         && attempt.executionStage === 'runtime'
         && snapshot.resources.processIdentity === null

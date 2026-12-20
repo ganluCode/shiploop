@@ -15,11 +15,19 @@ export function buildHostLock(): void {
     throw new Error('Host lock build requires Node installation headers (node_api.h); no auto-download');
   }
   const target = resolve(repoRoot, 'packages/host/dist/native/writer-lock.node');
+  const sdk = spawnSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], {
+    encoding: 'utf8', maxBuffer: 16 * 1024,
+  });
+  const sdkPath = sdk.status === 0 ? sdk.stdout.trim() : '';
+  if (sdkPath.length === 0 || !existsSync(sdkPath)) {
+    throw new Error('Host lock build requires a usable macOS SDK (xcrun --sdk macosx --show-sdk-path)');
+  }
   mkdirSync(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;
   try {
     const result = spawnSync('/usr/bin/clang', [
       '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2', '-bundle', '-undefined', 'dynamic_lookup',
+      '-isysroot', sdkPath,
       '-DNAPI_VERSION=8', '-DNODE_GYP_MODULE_NAME=writer_lock', '-I', headers,
       resolve(repoRoot, 'packages/host/native/writer-lock.c'), '-o', temporary,
     ], { timeout: 60_000, encoding: 'utf8', maxBuffer: 64 * 1024 });

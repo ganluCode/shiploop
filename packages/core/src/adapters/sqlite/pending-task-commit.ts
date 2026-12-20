@@ -10,7 +10,7 @@ export function readPendingTaskCommit(session: SqliteStorageSession, projectId: 
     JOIN verification_batches b ON b.project_id=a.project_id AND b.attempt_id=a.id
       AND b.run_id=a.run_id AND b.task_id=a.task_id AND b.execution_version=a.execution_version
     WHERE a.project_id=? AND a.run_id=? AND (? IS NULL OR r.revision=?) AND r.status='paused'
-      AND (r.reason GLOB 'task_commit_*' OR (r.reason='task_verification_failed' AND EXISTS (
+      AND (r.reason GLOB 'task_commit_*' OR (r.reason IN ('task_verification_failed','verification_infrastructure_error') AND EXISTS (
         SELECT 1 FROM git_operations g WHERE g.project_id=a.project_id AND g.attempt_id=a.id
           AND g.run_id=a.run_id AND g.execution_version=a.execution_version
           AND g.operation_type='task_commit' AND g.status='pending')))

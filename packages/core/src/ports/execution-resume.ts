@@ -69,6 +69,8 @@ export interface ExecutionResumeInput {
   readonly workspace: { readonly workspaceId: string; readonly revision: number; readonly uncreatedProof?: string } | null;
   /** 受信 prepare 产生的仅收尾资格；不接受来自命令 payload 的设置。 */
   readonly allowRepairFailedRecovery?: true;
+  /** 受信 prepare 产生的依赖恢复资格；仅允许零 Attempt 的 queued Run。 */
+  readonly allowQueuedDependencyRecovery?: true;
 }
 
 export interface ExecutionResumeResult {

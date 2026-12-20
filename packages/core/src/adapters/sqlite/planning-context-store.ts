@@ -739,13 +739,20 @@ export function createSqlitePlanningContextStore(
     const feature = db.prepare<[string, string], { revision: number }>(
       'SELECT revision FROM features WHERE project_id=? AND id=?').get(input.projectId, input.featureId);
     if (feature?.revision !== input.expectedFeatureRevision) refuse('stale_revision');
-    const run = db.prepare<[string, string, string], { status: string; purpose: string }>(
-      'SELECT status,purpose FROM runs WHERE project_id=? AND feature_id=? AND id=?').get(input.projectId, input.featureId, input.runId);
-    if (!run || run.purpose !== 'plan' || !['failed', 'cancelled'].includes(run.status)) refuse('planning_run_not_terminal');
+    const run = db.prepare<[string, string, string], { status: string; purpose: string; reason: string | null }>(
+      'SELECT status,purpose,reason FROM runs WHERE project_id=? AND feature_id=? AND id=?').get(input.projectId, input.featureId, input.runId);
+    const recordingFailedPausedRun = run?.purpose === 'plan' && run.status === 'paused' && run.reason === 'recording_failed';
+    if (!run || run.purpose !== 'plan' || (!['failed', 'cancelled'].includes(run.status) && !recordingFailedPausedRun)) {
+      refuse('planning_run_not_terminal');
+    }
     const attempts = db.prepare<[string], { id: string; project_id: string; feature_id: string; run_id: string;
-      status: string; owner_id: string; host_instance_id: string; execution_version: number;
+      status: string; execution_stage: string; owner_id: string; host_instance_id: string; execution_version: number;
       session_id: string|null; started_at: number|null }>(
       'SELECT * FROM attempts WHERE run_id=?').all(input.runId);
+    const allowedRecordingFailureGap = (value: string): boolean =>
+      value === 'recording_partial' || value === 'evidence_unrecoverable'
+      || value === 'publication_timeout' || value === 'event_publish_failed'
+      || value.startsWith('recording_failed:');
     // Interrupted history can outlive a cancelled Run. Only a stopped Session with
     // fully settled occupancy may be excluded; recording completeness is separate.
     if (db.prepare(`SELECT a.id FROM attempts a JOIN runs r ON r.id=a.run_id
@@ -763,7 +770,13 @@ export function createSqlitePlanningContextStore(
     const preRelease = inspectPlanningPreReleaseProof(session,input,evidence);
     for (const attempt of attempts) {
       if (attempt.project_id !== input.projectId || attempt.feature_id !== input.featureId) refuse('planning_retirement_identity_mismatch');
-      if (!['failed', 'cancelled', 'succeeded'].includes(attempt.status)) refuse('planning_retirement_active_attempt');
+      const recordingFailedInterrupted = recordingFailedPausedRun && attempt.status === 'interrupted'
+        && ['runtime', 'verification'].includes(attempt.execution_stage)
+        && db.prepare("SELECT 1 FROM sessions WHERE attempt_id=? AND status='stopped' AND result_ref IS NOT NULL").get(attempt.id) !== undefined
+        && db.prepare('SELECT 1 FROM workspace_leases WHERE owner_id=? LIMIT 1').get(attempt.id) === undefined;
+      if (!['failed', 'cancelled', 'succeeded'].includes(attempt.status) && !recordingFailedInterrupted) {
+        refuse('planning_retirement_active_attempt');
+      }
       const recording = db.prepare<[string], { status: string; recording_watermark: number | null; recording_gaps: string | null }>(
         'SELECT status,recording_watermark,recording_gaps FROM sessions WHERE attempt_id=?').get(attempt.id);
       // Runtime launch requires an atomic start reservation and Session first.
@@ -772,8 +785,20 @@ export function createSqlitePlanningContextStore(
         && !db.prepare('SELECT id FROM runtime_start_reservations WHERE run_id=? LIMIT 1').get(input.runId)
         && !db.prepare('SELECT id FROM workspace_leases WHERE owner_id=? LIMIT 1').get(attempt.id);
       // Missing PID/start time is not evidence of non-launch. Only Core's stopped recording can release an Attempt.
-      if (!beforeRuntimeReservation && preRelease?.attemptId !== attempt.id && (!recording || recording.status !== 'stopped' || recording.recording_watermark === null
-        || recording.recording_gaps !== '[]')) refuse('planning_retirement_stop_unconfirmed');
+      let recordingFailureGaps = false;
+      if (recording?.recording_gaps !== null && recording?.recording_gaps !== undefined) {
+        try {
+          const parsed = JSON.parse(recording.recording_gaps) as unknown;
+          recordingFailureGaps = Array.isArray(parsed) && parsed.length > 0
+            && parsed.every(item => typeof item === 'string' && allowedRecordingFailureGap(item));
+        } catch { recordingFailureGaps = false; }
+      }
+      const recordingFailedStop = recordingFailedPausedRun && recordingFailedInterrupted
+        && recording?.status === 'stopped' && recording.recording_watermark !== null
+        && recordingFailureGaps;
+      if (!beforeRuntimeReservation && preRelease?.attemptId !== attempt.id && !recordingFailedStop
+        && (!recording || recording.status !== 'stopped' || recording.recording_watermark === null
+          || recording.recording_gaps !== '[]')) refuse('planning_retirement_stop_unconfirmed');
       if (dispatch.link(attempt).gaps.length > 0) refuse('planning_retirement_dispatch_owner_mismatch');
       const leases = db.prepare<[string], { project_id: string; host_instance_id: string; execution_version: number; process_identity:string|null; state:string }>(
         'SELECT project_id,host_instance_id,execution_version,process_identity,state FROM workspace_leases WHERE owner_id=?').all(attempt.id);

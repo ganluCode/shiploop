@@ -13,10 +13,10 @@ export function readPendingTaskVerification(session: SqliteStorageSession, proje
       AND r.status='paused' AND r.pause_requested_at IS NULL
       AND p.status IN ('queued','running') AND p.pause_requested_at IS NULL
       AND a.execution_stage='verification' AND a.exit_code=0 AND a.diagnostic_ref IS NOT NULL
-      AND ((r.reason='task_verification_failed' AND a.status='verifying' AND a.code_ref IS NULL AND t.status='running')
-        OR (r.reason='infrastructure_error' AND a.status='failed' AND a.error_kind='non_code_failure'
+      AND ((r.reason IN ('task_verification_failed','verification_infrastructure_error') AND a.status='verifying' AND a.code_ref IS NULL AND t.status='running')
+        OR (r.reason IN ('infrastructure_error','verification_infrastructure_error') AND a.status='failed' AND a.error_kind='non_code_failure'
           AND a.code_ref IS NOT NULL AND t.status='pending'
-          AND (b.operation<>'TaskVerification.settledRecovery' OR b.status='inconclusive')
+          AND (b.operation<>'TaskVerification.settledRecovery' OR b.status IN ('inconclusive','error'))
           AND EXISTS (SELECT 1 FROM workspace_leases l WHERE l.project_id=a.project_id AND l.owner_id=a.id)))
       AND t.manual_block=0 AND t.execution_version=a.execution_version
       AND s.status='stopped' AND s.result_ref=a.diagnostic_ref

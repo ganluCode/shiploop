@@ -44,7 +44,8 @@
     "@opentelemetry/otlp-transformer": "0.208.0",
     "@opentelemetry/resources": "2.2.0",
     "@opentelemetry/sdk-trace-base": "2.2.0",
-    "shiploop-core": "0.0.0"
+    "shiploop-core": "0.0.0",
+    "undici": "8.12.3"
   },
   "scripts": {
     "build": "node ../../scripts/build-host-lock.ts && tsc -b tsconfig.json"

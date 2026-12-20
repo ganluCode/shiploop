@@ -50,7 +50,7 @@ describe('production Task verification consumer', () => {
     expect(taskVerificationFailureReason(new WorkspaceInspectionError('scan_timeout'))).toBe('workspace_inspection_scan_timeout');
     expect(taskVerificationFailureReason(new PublicError('resource_busy', 'test', undefined, { details: { reason: 'git_metadata_queue_timeout' } }))).toBe('git_metadata_queue_timeout');
     expect(taskVerificationFailureReason(new StorageError('conflict', 'test', 'private text', { details: { reason: 'source_changed' } }))).toBe('source_changed');
-    expect(taskVerificationFailureReason(new Error('private text'))).toBe('task_verification_failed');
+    expect(taskVerificationFailureReason(new Error('private text'))).toBe('verification_infrastructure_error');
   });
   it('excludes every Feature-only check and selects only the current Task checks', () => {
     const check = { kind: 'command', argv: ['/usr/bin/true'], cwdRef: null,

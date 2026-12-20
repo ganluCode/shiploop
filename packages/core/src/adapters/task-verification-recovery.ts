@@ -47,7 +47,7 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       owner_id: attempt.owner, host_instance_id: attempt.hostInstanceId, execution_version: attempt.executionVersion };
     const dispatch = createSqliteDispatchRecovery(deps.session);
     if (dispatch.link(dispatchIdentity).gaps.length) fail('verification_dispatch_unresolved');
-    const resources = deps.resources.read(identity);
+    const resources = deps.resources.readForRecovery(identity);
     const stop = resources.leases.length === 3 && await deps.stopVerifier.verify(resources, 'observe');
     if (!stop) fail('verification_stop_unconfirmed');
     const batch = verification.getVerificationBatch(projectId, saved.batchId);
@@ -97,7 +97,8 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       const current = attempts.getAttempt(projectId, attempt.id);
       const approval = verifyFeaturePlanApprovalInTransaction(tx, projectId, attempt.featureId);
       if (tx.getProject(projectId).status !== 'active' || run.status !== 'paused' || run.revision !== expectedRevision
-        || run.reason !== (settled ? 'infrastructure_error' : 'task_verification_failed') || run.pauseRequestedAtUtcMs !== null
+        || ![settled ? 'infrastructure_error' : 'task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '')
+        || run.pauseRequestedAtUtcMs !== null
         || !['queued', 'running'].includes(parent.status) || parent.pauseRequestedAtUtcMs !== null
         || task.status !== (settled ? 'pending' : 'running') || task.manual_block !== 0 || task.execution_version !== attempt.executionVersion
         || current.status !== attempt.status || current.owner !== attempt.owner || current.hostInstanceId !== attempt.hostInstanceId
@@ -120,13 +121,16 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
     const deadline = assertCurrent();
     atomic.transact('TaskVerification.holdStoppedResources', tx => {
       assertCurrent(tx);
-      if (!sameWorkResourceWriter(deps.resources.read(identity), resources)
+      if (!sameWorkResourceWriter(deps.resources.readForRecovery(identity), resources)
         || !isDeepStrictEqual(deps.stopVerifier.inspect(stop), resources)) fail('verification_resources_changed');
-      db.prepare(`UPDATE workspace_leases SET state='held',lease_until=MAX(lease_until,?),revision=revision+1,
+      const timestamp = now();
+      const leaseUntil = Math.max(timestamp + 300_000, attempt.leaseUntilUtcMs,
+        ...resources.leases.map(lease => lease.leaseUntilUtcMs));
+      db.prepare(`UPDATE workspace_leases SET state='held',lease_until=?,revision=revision+1,
         updated_at=MAX(updated_at,?) WHERE project_id=? AND owner_id=? AND host_instance_id=? AND execution_version=?
-        AND state IN ('held','quarantined')`).run(now() + 300_000, now(), projectId, attempt.id, attempt.hostInstanceId, attempt.executionVersion);
-      db.prepare(`UPDATE attempts SET lease_until=MAX(lease_until,?),revision=revision+1,updated_at=MAX(updated_at,?)
-        WHERE project_id=? AND id=? AND status=?`).run(now() + 300_000, now(), projectId, attempt.id, attempt.status);
+        AND state IN ('held','quarantined')`).run(leaseUntil, timestamp, projectId, attempt.id, attempt.hostInstanceId, attempt.executionVersion);
+      db.prepare(`UPDATE attempts SET lease_until=?,revision=revision+1,updated_at=MAX(updated_at,?)
+        WHERE project_id=? AND id=? AND status=?`).run(leaseUntil, timestamp, projectId, attempt.id, attempt.status);
     });
     admitted = true;
     try {

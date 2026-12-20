@@ -193,9 +193,10 @@ export function createSqliteTaskCommitter(deps: {
         commitAuthorized: !!run && ['queued', 'running', 'pausing', 'paused'].includes(run.status)
           && (run.status !== 'paused' || recovering
             || (input.commitRecovery === true && input.assertCurrent !== undefined && (run.reason?.startsWith('task_commit_')
-              || (run.reason === 'task_verification_failed' && previous?.status === 'pending')))
-            || (input.verificationRecovery === true && input.assertCurrent !== undefined && run.reason === 'task_verification_failed')
-            || (settledRecovery && run.reason === 'infrastructure_error')
+              || (['task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '') && previous?.status === 'pending')))
+            || (input.verificationRecovery === true && input.assertCurrent !== undefined
+              && ['task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? ''))
+            || (settledRecovery && ['infrastructure_error', 'verification_infrastructure_error'].includes(run.reason ?? ''))
             || ['verification_not_assembled', 'approval', 'user_pause', 'task_commit_required'].includes(run.reason ?? ''))
           && !!batchState && batchState.deadline_at > now()
           && runDeadlineUtcMs(run, now()) > now()

@@ -59,7 +59,7 @@ describe('F-003 live request retry integration', () => {
     }
   });
 
-  it.each(['ECONNRESET', 'Request timed out.'])('[case:F003-PI-STREAM] retries the same request without repeating tools: %s', async errorMessage => {
+  it.each(['ECONNRESET', 'Request timed out.', 'terminated', 'Codex SSE response headers timed out after 300000ms'])('[case:F003-PI-STREAM] retries the same request without repeating tools: %s', async errorMessage => {
     let calls = 0;
     const contexts: unknown[] = [];
     const usage: AssistantMessage[] = [];
@@ -69,11 +69,15 @@ describe('F-003 live request retry integration', () => {
       expect(options?.maxRetries).toBe(0);
       const out = createAssistantMessageEventStream();
       const message = { ...failed(), errorMessage };
-      if (calls === 1) out.push({ type: 'error', reason: 'error', error: message });
+      if (calls === 1) {
+        if (errorMessage === 'terminated') out.push({ type: 'start', partial: message });
+        out.push({ type: 'error', reason: 'error', error: message });
+      }
       else out.push({ type: 'done', reason: 'stop', message: { ...message, stopReason: 'stop', errorMessage: undefined } });
       return out;
     }, controller(), message => usage.push(message));
-    const out = await stream(getModel('anthropic', 'claude-sonnet-4-5'), context, {});
+    const model = getModel('anthropic', 'claude-sonnet-4-5');
+    const out = await stream(errorMessage.startsWith('Codex SSE') ? { ...model, api: 'openai-codex-responses' } : model, context, {});
     const events = [];
     for await (const event of out) events.push(event);
     expect(events.map(event => event.type)).toEqual(['done']);
@@ -84,7 +88,11 @@ describe('F-003 live request retry integration', () => {
     expect(usage).toHaveLength(1);
   });
 
-  it.each(['ECONNRESET', 'Request timed out.'])('[case:F003-PI-PARTIAL] preserves partial output without replay: %s', async errorMessage => {
+  it.each([
+    ['anthropic-messages', 'ECONNRESET'], ['anthropic-messages', 'Request timed out.'],
+    ['openai-codex-responses', 'fetch failed'],
+    ['openai-codex-responses', 'terminated'],
+  ] as const)('[case:F003-PI-PARTIAL] preserves partial output without replay: %s %s', async (api, errorMessage) => {
     let calls = 0;
     const stream = wrapPiRequestStream(() => {
       calls++;
@@ -95,7 +103,7 @@ describe('F-003 live request retry integration', () => {
       out.push({ type: 'error', reason: 'error', error: message });
       return out;
     }, controller(), () => {});
-    const out = await stream(getModel('anthropic', 'claude-sonnet-4-5'), normalizeContext({ messages: [] }), {});
+    const out = await stream({ ...getModel('anthropic', 'claude-sonnet-4-5'), api }, normalizeContext({ messages: [] }), { transport: 'sse' });
     const events = [];
     for await (const event of out) events.push(event);
     expect(calls).toBe(1);

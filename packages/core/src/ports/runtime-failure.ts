@@ -249,15 +249,18 @@ export function classifyRuntimeFailure(input: RuntimeFailureInput): RuntimeFailu
     || /\b(invalid_json|malformed|protocol|schema|runner_missing_terminal|result_watermark|unknown_event)\b/.test(`${code} ${text}`);
   // A provider request timeout is retryable transport failure, not the outer Run deadline.
   const requestTimeout = (input.errorChain ?? []).some(item => (item.source === 'sdk' || item.source === 'transport')
-    && /^request\s+(?:timed\s+out|timeout)[.!]?$/i.test(item.message?.trim() ?? ''));
+    && /^(?:request\s+(?:timed\s+out|timeout)[.!]?|Codex SSE response headers timed out after [1-9]\d*ms)$/i.test(item.message?.trim() ?? ''));
   const fetchFailed = (input.errorChain ?? []).some(item => (item.source === 'sdk' || item.source === 'transport')
     && /^fetch failed[.!]?$/i.test(item.message?.trim() ?? ''));
+  // Fetch body termination may reach the SDK without its underlying socket cause.
+  const streamTerminated = input.stream === 'interrupted' && (input.errorChain ?? []).some(item =>
+    (item.source === 'sdk' || item.source === 'transport') && /^terminated$/i.test(item.message?.trim() ?? ''));
   const trustedTransportText = (input.errorChain ?? [])
     .filter(item => item.source === 'sdk' || item.source === 'transport')
     .map(item => `${item.code ?? ''} ${item.name ?? ''} ${item.message ?? ''}`)
     .join(' ')
     .toLowerCase();
-  const connection = requestTimeout || fetchFailed
+  const connection = requestTimeout || fetchFailed || streamTerminated
     || /\b(econnreset|econnrefused|enotfound|eai_again|socket|network|connection|disconnected|stream_(?:closed|interrupted)|broken_pipe)\b/.test(trustedTransportText);
   const server = (typeof httpStatus === 'number' && httpStatus >= 500 && httpStatus <= 599)
     || /\b(service_unavailable|server_error|overloaded|upstream_failure|bad_gateway|gateway_timeout)\b/.test(`${code} ${text}`);

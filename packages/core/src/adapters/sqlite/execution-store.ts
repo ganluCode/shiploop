@@ -2086,7 +2086,7 @@ export function createSqliteExecutionAccess(
     assertOpen(operation);
     assertInTransaction(operation);
     const raw = requirePlainObject(input, { operation }, 'input');
-    rejectUnknownKeys(raw, ['projectId', 'targetKind', 'targetId', 'expectedRevision', 'workspace', 'allowRepairFailedRecovery'], { operation }, 'input');
+    rejectUnknownKeys(raw, ['projectId', 'targetKind', 'targetId', 'expectedRevision', 'workspace', 'allowRepairFailedRecovery', 'allowQueuedDependencyRecovery'], { operation }, 'input');
     const projectId = validateStableId(raw.projectId, { operation }, 'projectId');
     const targetId = validateStableId(raw.targetId, { operation }, 'targetId');
     if (raw.targetKind !== 'run' && raw.targetKind !== 'batch' && raw.targetKind !== 'feature') {
@@ -2193,11 +2193,16 @@ export function createSqliteExecutionAccess(
       const run = getExecutionRunInTransaction(projectId, targetId);
       const batch = getExecutionBatchInTransaction(projectId, run.batchId);
       const repairFailedRecovery = raw.allowRepairFailedRecovery === true && run.status === 'failed' && run.reason === 'repair_failed';
+      const queuedDependencyRecovery = raw.allowQueuedDependencyRecovery === true
+        && run.status === 'queued'
+        && run.attemptsCreated === 0
+        && ['dependency_pending', 'verification_executor_failed', 'integration_pending'].includes(run.reason ?? '');
       if (isExecutionTerminalStatus(run.status) && !repairFailedRecovery) {
         return { outcome: 'already_terminal', targetKind, targetId, batchId: batch.id, featureId: run.featureId,
           status: run.status, revision: run.revision, runIds: [], eventId: null };
       }
-      if ((run.status !== 'paused' && !repairFailedRecovery) || !['queued', 'running', 'paused'].includes(batch.status)) {
+      if ((run.status !== 'paused' && !repairFailedRecovery && !queuedDependencyRecovery)
+        || !['queued', 'running', 'paused'].includes(batch.status)) {
         conflict('not_resumable', { runStatus: run.status, batchStatus: batch.status });
       }
       if (run.revision !== expectedRevision) {
@@ -2227,7 +2232,9 @@ export function createSqliteExecutionAccess(
       const changed = session.database.prepare(`UPDATE runs SET status = 'queued', reason = NULL,
         pause_requested_at = NULL, ended_at = NULL, revision = revision + 1, updated_at = ?
         WHERE project_id = ? AND id = ? AND revision = ?
-          AND (status = 'paused' OR (status = 'failed' AND reason = 'repair_failed'))`)
+          AND (status = 'paused' OR (status = 'failed' AND reason = 'repair_failed')
+            OR (status = 'queued' AND attempts_created = 0
+              AND reason IN ('dependency_pending', 'verification_executor_failed', 'integration_pending')))`)
         .run(timestamp, projectId, run.id, expectedRevision);
       if (changed.changes !== 1) conflict('stale_revision', { expectedRevision, actualRevision: run.revision });
       const eventId = recoveryEventId ?? appendExecutionEventInTransaction({ projectId, eventType: EXECUTION_RUN_RESUMED_EVENT_TYPE,

@@ -157,6 +157,11 @@ export function buildResultDiagnosticRecord(
     endedAt: row.verification.endedAtUtcMs === null ? null : new Date(row.verification.endedAtUtcMs).toISOString(),
     checks: row.verification.checks.map(check => ({ checkKey: check.checkKey, status: check.status, outputArtifactId: check.outputArtifactId })),
   };
+  if (verification?.status === 'failed') issues.push('verification_failed');
+  if (verification?.status === 'error') issues.push('verification_infrastructure_error');
+  if (row.run.runReason === 'recording_failed' || row.run.runReason?.startsWith('recording_failed:')) {
+    issues.push('recording_failed');
+  }
   const record: PublicResultDiagnosticRecord = {
     attemptId: attempt.id,
     number: attempt.number,

@@ -178,6 +178,7 @@ export const RECEIPT_ERROR_DETAILS_KEYS = [
   'entityType',
   'recoveryStage',
   'nextAction',
+  'blockers',
 ] as const;
 
 /* ------------------------------------------------------------------ *

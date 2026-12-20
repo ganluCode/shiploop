@@ -21,11 +21,13 @@ import type { AttemptRecord } from '../ports/attempt-store.js';
 import type { SqliteStorageSession } from './sqlite/session.js';
 import type { assembleFeatureCloseout } from './feature-closeout.js';
 import { debugEvent } from '../application/execution-debug.js';
+import { isWorkEvidenceRecordingError } from '../application/work-evidence-recorder.js';
 
 type Dependencies = Parameters<typeof assembleFeatureCloseout>[0];
 
 /** Persist bounded reason codes, never arbitrary process output or exception text. */
 export function taskVerificationFailureReason(error: unknown): string {
+  if (isWorkEvidenceRecordingError(error)) return 'recording_failed';
   if (error instanceof StorageError && error.details?.reason === 'auto_push_failed_or_unknown') {
     const { stage, causeReason } = error.details;
     if (typeof stage === 'string' && ['remote_before', 'push', 'remote_after'].includes(stage)
@@ -37,7 +39,7 @@ export function taskVerificationFailureReason(error: unknown): string {
     && typeof error.details?.reason === 'string' && /^[a-z][a-z0-9_]{0,127}$/.test(error.details.reason)) return error.details.reason;
   if (error instanceof GitCommitProcessError && /^[a-z][a-z0-9_]{0,100}$/.test(error.reason)) return `task_commit_${error.reason}`;
   if (error instanceof WorkspaceInspectionError) return `workspace_inspection_${error.reason}`;
-  return 'task_verification_failed';
+  return 'verification_infrastructure_error';
 }
 
 /** Keep stopped verification evidence and occupancy; publish the abnormal pause atomically. */

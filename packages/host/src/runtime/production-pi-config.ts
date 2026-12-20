@@ -26,6 +26,8 @@ export interface ProductionPiProvider {
 export interface ProductionPiConfig {
   readonly schemaVersion: 1;
   readonly providers: readonly ProductionPiProvider[];
+  /** Trusted deployment transport, never inherited from project/tool environment. */
+  readonly httpProxy?: string;
   readonly notifications?: { readonly feishu?: { readonly enabled?: boolean;
     readonly botIds?: readonly string[];
     readonly notify?: Partial<Record<'run_started' | 'task_started' | 'task_completed' | 'feature_completed' | 'rate_limited' | 'model_fallback' | 'error_stopped' | 'human_blocked', boolean>> } };
@@ -85,7 +87,14 @@ function modelOptions(value: unknown): ProductionPiModelOptions {
     ...(m.compat === undefined ? {} : { compat: compatibility(m.compat) }) };
 }
 export function parseProductionPiConfig(value: unknown): ProductionPiConfig {
-  const raw = record(value, ['schemaVersion', 'providers', 'pi_agent', 'execution', 'notifications']);
+  const raw = record(value, ['schemaVersion', 'providers', 'pi_agent', 'execution', 'notifications', 'httpProxy']);
+  if (raw.httpProxy !== undefined) {
+    if (typeof raw.httpProxy !== 'string' || raw.httpProxy.length > 2048 || /[\s\0]/.test(raw.httpProxy)) reject();
+    let proxy: URL;
+    try { proxy = new URL(raw.httpProxy); } catch { return reject(); }
+    if (!['http:', 'https:'].includes(proxy.protocol) || proxy.username || proxy.password
+      || proxy.pathname !== '/' || proxy.search || proxy.hash) reject();
+  }
   if (raw.schemaVersion !== 1 || !Array.isArray(raw.providers) || raw.providers.length < 1 || raw.providers.length > 32) reject();
   const providers = raw.providers.map(value => {
     const p = record(value, ['id', 'models', 'custom']);
@@ -154,7 +163,8 @@ export function parseProductionPiConfig(value: unknown): ProductionPiConfig {
     }
     notifications = n;
   }
-  return { schemaVersion: 1, providers, ...(notifications === undefined ? {} : { notifications }), ...(pi_agent === undefined ? {} : { pi_agent }),
+  return { schemaVersion: 1, providers, ...(raw.httpProxy === undefined ? {} : { httpProxy: raw.httpProxy as string }),
+    ...(notifications === undefined ? {} : { notifications }), ...(pi_agent === undefined ? {} : { pi_agent }),
     ...(execution === undefined ? {} : { execution }) };
 }
 

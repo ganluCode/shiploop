@@ -147,7 +147,9 @@ export function createSqliteDagIntegrationContext(session: SqliteStorageSession,
         || db.prepare('SELECT 1 FROM integration_repair_attempts WHERE project_id=? AND operation_id=? AND stopped_at IS NULL LIMIT 1')
           .get(projectId, operationId)) integrationFailure('integration_stop_unconfirmed');
       const owner = { ownerId: row.owner_id, ownerVersion: row.owner_version };
-      const owned = resources.listOwnerInTransaction(projectId, owner);
+      // The same Host owner can have released leases from earlier integrations.
+      // Historical receipts are not live occupancy and must not fail this fence.
+      const owned = resources.listOwnerInTransaction(projectId, owner).filter(lease => lease.state !== 'released');
       if (!owned.length || owned.some(lease => !resourceSet.resources.some(resource => isDeepStrictEqual(resource, lease.resource))
         || (lease.state === 'quarantined' && lease.waitingReason?.code !== 'lease_expired_unverified'))) integrationFailure('workspace_not_held');
       if (resourceSet.resources.some(resource => !owned.some(lease => isDeepStrictEqual(resource, lease.resource)

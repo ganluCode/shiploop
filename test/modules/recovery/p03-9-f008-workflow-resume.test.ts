@@ -302,6 +302,18 @@ describe('P03-9 / F-008 显式工作流 resume', () => {
     }
   });
 
+  it('rechecks a queued dependency Run after the predecessor is delivered without creating an Attempt', async () => {
+    const f = await openClaimFixture();
+    try {
+      f.box.session.database.prepare("UPDATE runs SET reason='verification_executor_failed' WHERE id=?").run(f.ids.runId);
+      const before = readRun(f, f.ids.runId);
+      const receipt = await submit(f, 'execution.resume', { runId: f.ids.runId, batchId: null }, before.revision);
+      expect(receipt).toMatchObject({ status: 'completed', result: { resumed: true, attemptsCreated: 0, runtimeStarts: 0 } });
+      expect(readRun(f, f.ids.runId)).toMatchObject({ status: 'queued', reason: null });
+      expect(f.box.session.database.prepare('SELECT COUNT(*) AS n FROM attempts').get()).toEqual({ n: 0 });
+    } finally { f.box.close(); }
+  });
+
   it('暂停中的 Run 重新授权后解除暂停、写事件/回执并唤醒；resume 本身不创建 Attempt/worktree', async () => {
     const f = await openClaimFixture();
     try {

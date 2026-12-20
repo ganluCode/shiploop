@@ -20,6 +20,7 @@
  * packages/cli/src/index.ts 公共入口不 re-export 本模块（显式入口 bin.ts 专用）。
  */
 import { homedir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   acquireWriterLock,
@@ -398,11 +399,49 @@ async function runStop(
       canonicalRoot: root.canonicalRoot,
       platform,
     }).readTrustedDiscovery();
-    const client = await connectToHost({
-      canonicalRoot: root.canonicalRoot,
-      platform,
-      ...(options.timeouts !== undefined ? { timeouts: options.timeouts } : {}),
-    });
+    let client: Awaited<ReturnType<typeof connectToHost>>;
+    try {
+      client = await connectToHost({
+        canonicalRoot: root.canonicalRoot,
+        platform,
+        ...(options.timeouts !== undefined ? { timeouts: options.timeouts } : {}),
+      });
+    } catch (error) {
+      // Host 崩溃后可能留下 discovery 与 writer.lock。只有 discovery 中的
+      // PID 已由 OS 明确报告 ESRCH，且 CLI 能重新取得真实 writer lock，
+      // 才允许按实例清理 discovery/auth；锁本身永不删除。
+      if (isHostProtocolError(error, 'unreachable') || isHostProtocolError(error, 'host_not_found')) {
+        let processExited = false;
+        try {
+          process.kill(discovery.pid, 0);
+        } catch (probeError) {
+          processExited = (probeError as NodeJS.ErrnoException).code === 'ESRCH';
+        }
+        if (processExited) {
+          try {
+            const lock = await acquireWriterLock({ canonicalRoot: root.canonicalRoot, timeoutMs: 0, platform });
+            try {
+              const cleanup = createHostFileStore({ canonicalRoot: root.canonicalRoot, platform })
+                .cleanupInstanceFiles(discovery.hostInstanceId);
+              if (cleanup.outcome === 'cleaned') {
+                return {
+                  commandId: parsed.stopCommandId ?? randomUUID(),
+                  status: 'stopped',
+                  hostInstanceId: discovery.hostInstanceId,
+                  replayed: false,
+                  evidence: { processExit: 'confirmed', lock: 'acquirable', discovery: 'removed' },
+                };
+              }
+            } finally {
+              lock.releaseAfterWritesClosed();
+            }
+          } catch {
+            // 任何锁/清理核验失败都保留现场，继续返回原始连接错误。
+          }
+        }
+      }
+      throw error;
+    }
     let view: Awaited<ReturnType<typeof client.stop>>;
     try {
       // 省略 commandId 时由 HostClient 生成 UUID v4（解析层不生成）。

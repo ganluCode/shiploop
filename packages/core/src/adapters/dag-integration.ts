@@ -1,7 +1,7 @@
 import { selectTrustedGitAdapters } from './fs/git-adapter-selection.js';
 import type { TrustedGitAdapters } from './fs/git-adapter-selection.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, lstat, realpath, readFile } from 'node:fs/promises';
+import { mkdir, lstat, realpath, readFile, readdir } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { stableStringify } from '../ports/feature-plan.js';
@@ -223,10 +223,26 @@ export function assembleDagIntegration(options: {
   }
   async function prepareCheckEnvironment(projectId: string, operationId: string) {
     const initial = readAuth(projectId, operationId);
+    const projectRoot = join(options.dataRoot, 'projects', projectId);
+    const dependencyCandidates: string[] = [];
+    for (const root of [join(projectRoot, 'integrations'), join(projectRoot, 'dependency-cache')]) {
+      try {
+        const groups = await readdir(root, { withFileTypes: true });
+        for (const group of groups) {
+          if (!group.isDirectory()) continue;
+          const groupPath = join(root, group.name);
+          dependencyCandidates.push(groupPath);
+          if (root.endsWith('/dependency-cache')) {
+            const entries = await readdir(groupPath, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) if (entry.isDirectory()) dependencyCandidates.push(join(groupPath, entry.name));
+          }
+        }
+      } catch { /* Missing cache roots are handled by the dependency preparer. */ }
+    }
     await debugSpan('integration.dependencies.prepare', () => prepareIntegrationDependencies({
       workspace: initial.intent.worktreePath, stagingRoot: join(options.dataRoot, 'dependency-staging'),
       checkKeys: initial.current.policy.selectedCheckKeys,
-      candidates: [initial.current.binding.canonicalPath, ...initial.current.predecessors.map(parent => parent.operation.intent.worktreePath)],
+      candidates: [initial.current.binding.canonicalPath, ...initial.current.predecessors.map(parent => parent.operation.intent.worktreePath), ...dependencyCandidates],
       assertCurrent: async () => {
         const live = readAuth(projectId, operationId);
         if (integrationContextDigest(live.current) !== integrationContextDigest(initial.current)) integrationFailure('authorization_changed');
@@ -632,6 +648,14 @@ export function assembleDagIntegration(options: {
         }
         if (resolution!.retryVerification) {
           if (!await stopped(projectId, operationId)) integrationFailure('stop_unconfirmed');
+          atomic.transact('DagIntegration.reauthorizeStoppedVerification', tx => {
+            const claim = context.claim(projectId, operationId);
+            if (claim.row.verification_result === null && tx.getGitOperation(projectId, operationId).status === 'pending') {
+              context.reauthorizeStopped(tx, projectId, operationId);
+              db.prepare("UPDATE integration_execution_claims SET reason='verification_retry_authorized',revision=revision+1 WHERE project_id=? AND operation_id=? AND verification_result IS NULL")
+                .run(projectId, operationId);
+            }
+          });
           atomic.transact('DagIntegration.recoverReverificationEvidence', tx => {
             const auth = context.authorize(tx, projectId, operationId);
             const op = tx.getGitOperation(projectId, operationId);

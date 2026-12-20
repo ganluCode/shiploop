@@ -365,8 +365,17 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
         && attempt.executionStage === 'runtime' && session?.status === 'ended'
         && (snapshot.runStatus === 'paused' || snapshot.runStatus === 'interrupted')
         && source.stopConfirmed && snapshot.resources.leases.length === 3;
+      const recordingFailureRecovery = snapshot.failedVerificationRetryEligible === true
+        && attempt.status === 'interrupted'
+        && session?.status === 'stopped'
+        && recordingGaps.length > 0
+        && recordingGaps.every(gap => gap === 'recording_partial'
+          || gap === 'evidence_unrecoverable'
+          || gap === 'publication_timeout'
+          || gap === 'event_publish_failed'
+          || gap.startsWith('recording_failed:'));
       const recordingDiagnostics: string[] = [];
-      const recordingIssues = endedSessionRecovery ? recordingDiagnostics : gaps;
+      const recordingIssues = endedSessionRecovery || recordingFailureRecovery ? recordingDiagnostics : gaps;
       const launched = snapshot.resources.invocationId !== null;
       const processIdentity = snapshot.resources.processIdentity !== null
         ? 'confirmed' as const : (neverStarted || stoppedWithoutProcess) ? 'not_applicable' as const : 'missing' as const;
@@ -391,7 +400,7 @@ export function createWorkRecoveryReconciler(options: WorkRecoveryReconcilerOpti
           addGap(gaps, 'last_activity_after_stop');
         }
       }
-      if (recordingGaps.length > 0 && !retryFailedRuntime) addGap(recordingIssues, 'recording_gaps_present');
+      if (recordingGaps.length > 0 && !retryFailedRuntime && !recordingFailureRecovery) addGap(recordingIssues, 'recording_gaps_present');
 
       const artifactIds = [...new Set(snapshot.artifacts.map(artifact => artifact.id))].slice(0, ARTIFACT_CHECK_MAX);
       const verifiedArtifacts = new Set<string>();

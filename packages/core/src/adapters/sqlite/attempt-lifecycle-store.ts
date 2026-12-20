@@ -641,7 +641,7 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
     //（apply 的 runtime_settled 分支写入）；验证汇总提交必须被接受。其余暂停
     // 原因仍拒绝，不额外放行。
     const settledRecovery = attempt.status === 'failed' && attempt.execution_stage === 'verification'
-      && task.status === 'pending' && run.status === 'paused' && run.reason === 'infrastructure_error'
+      && task.status === 'pending' && run.status === 'paused' && ['infrastructure_error', 'verification_infrastructure_error'].includes(run.reason ?? '')
       && valid.outcome === 'passed' && db.prepare(`SELECT b.id FROM verification_batches b
         JOIN attempts a ON a.id=b.attempt_id AND a.project_id=b.project_id
         JOIN runs r ON r.id=b.run_id AND r.project_id=b.project_id
@@ -653,14 +653,14 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
     if (!settledRecovery && (attempt.status !== 'verifying' || attempt.execution_stage !== 'verification' || task.status !== 'running'
       || !['queued', 'running', 'pausing', 'paused'].includes(run.status)
       || (run.status === 'paused' && !['approval', 'verification_not_assembled', 'user_pause'].includes(run.reason ?? '')
-        && !(run.reason === 'task_verification_failed' && db.prepare(`SELECT b.id FROM verification_batches b
+        && !(['task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '') && db.prepare(`SELECT b.id FROM verification_batches b
           JOIN execution_batches p ON p.id=? AND p.project_id=b.project_id
           JOIN runs r ON r.id=b.run_id AND r.project_id=b.project_id
           WHERE b.project_id=? AND b.id=? AND b.attempt_id=? AND b.run_id=?
             AND b.operation='TaskVerification.recovery' AND p.status IN ('queued','running')
             AND p.pause_requested_at IS NULL AND r.pause_requested_at IS NULL`)
           .get(run.batch_id, valid.projectId, valid.verificationBatchId, valid.attemptId, valid.runId))
-        && !((run.reason?.startsWith('task_commit_') || run.reason === 'task_verification_failed') && valid.outcome === 'passed'
+        && !((run.reason?.startsWith('task_commit_') || ['task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '')) && valid.outcome === 'passed'
           && db.prepare(`SELECT id FROM git_operations WHERE project_id=? AND attempt_id=? AND run_id=?
             AND operation_type='task_commit' AND status IN ('succeeded','no_change')
             AND execution_version=? AND code_digest=? AND actual_commit IS NOT NULL AND actual_tree=candidate_tree LIMIT 1`)

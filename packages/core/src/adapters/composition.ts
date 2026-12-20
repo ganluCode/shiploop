@@ -1532,14 +1532,27 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       async inspectorFor(projectId: string) {
         return workspaceInspectorForCall(projectId);
       },
-      assertCanResume() {
-        if (startupRecovery.blocked()) throw new PublicError('resource_busy', 'execution.resume', undefined,
-          { details: { reason: 'startup_recovery' } });
+      assertCanResume({ recoveryOnly }) {
+        // Explicit resume revalidates the target Run's own Attempt, leases,
+        // workspace and authorization in execution-resume. A stale global
+        // startup-recovery flag must not block an already reconciled Run;
+        // it remains a gate for automatic dispatch and new claims.
+        void recoveryOnly;
       },
       recoveryResumption: { async settleReceiptBacklog(input) {
+        // Prefer finishing the original verification/commit over generic occupancy
+        // settlement, which can return a stopped Task to pending for a new Attempt.
         if (input.targetKind === 'run' && input.expectedRevision !== undefined) {
           if (await recoverRunBacklog(input.projectId, input.targetId, input.expectedRevision)) {
+            await workExecution.reconcileCompletedActivities();
             if (startupRecovery.blocked()) await startupRecovery.retry();
+            return { settled: true };
+          }
+        }
+        if (input.recoveryOnly === true) {
+          const settled = (await startupRecovery.recoverFailedVerification?.(input))?.settled ?? false;
+          if (settled) {
+            await workExecution.reconcileCompletedActivities();
             return { settled: true };
           }
         }
@@ -1816,6 +1829,20 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     const workExecution = executionDebug.instrument('dispatch', assembleWorkExecution({ session,
       shutdownSafeProbe: async identity => {
         const snapshot = workResources.readForRecovery(identity);
+        if (snapshot.leases.length === 0) {
+          // A recovered, passed Task has already settled the whole resource group.
+          // Reobserve its retained verifier processes without minting a release token.
+          const passed = session.database.prepare(`SELECT a.id FROM attempts a
+            JOIN tasks t ON t.project_id=a.project_id AND t.id=a.task_id
+            JOIN sessions s ON s.project_id=a.project_id AND s.id=a.session_id AND s.attempt_id=a.id
+            WHERE a.project_id=? AND a.id=? AND a.status IN ('succeeded','failed')
+              AND t.status='passed' AND t.execution_version=a.execution_version AND s.status='stopped'
+              AND s.result_ref IS NOT NULL`).get(identity.projectId, identity.attemptId);
+          if (!passed) return false;
+          const stopped = await Promise.all((snapshot.verificationProcesses ?? []).map(process => observeCommandProcessStopped(process)));
+          return stopped.every(result => result.confirmed === true)
+            && isDeepStrictEqual(snapshot, workResources.readForRecovery(identity));
+        }
         const token = await workspaceStopVerifier.verify(snapshot, 'observe');
         return token !== null && isDeepStrictEqual(workspaceStopVerifier.inspect(token), workResources.readForRecovery(identity));
       },

@@ -50,7 +50,10 @@ export function createSqliteWorkResourceAccess(session: SqliteStorageSession, op
     return readSnapshot(identity, attempt);
   }
   function readSnapshot(identity: WorkResourceIdentity,
-    attempt: ReturnType<typeof current>): WorkResourceSnapshot {
+    attempt: ReturnType<typeof current>, recovering = false): WorkResourceSnapshot {
+    // Old verification recovery sampled separate clocks for the Attempt and
+    // lease group. Only recovery may inspect that quarantined historical group;
+    // stop verification and authorization must precede its synchronized renewal.
     const leases = attempts.listWorkspaceLeases(identity.projectId).filter(lease => lease.owner === identity.attemptId);
     if (leases.some(lease => lease.hostInstanceId !== identity.hostInstanceId || lease.executionVersion !== identity.executionVersion)) {
       return fail('ownership', 'stale_lease_identity');
@@ -58,7 +61,9 @@ export function createSqliteWorkResourceAccess(session: SqliteStorageSession, op
     if (leases.length !== 0 && (leases.length !== 3 || leases[0]?.resourceKey !== 'global:execution'
       || leases[0]?.resourceKind !== 'global' || leases[1]?.resourceKey !== `project:${identity.projectId}:work`
       || leases[1]?.resourceKind !== 'project' || leases[2]?.resourceKind !== 'workspace'
-      || leases[0]!.leaseUntilUtcMs !== attempt.leaseUntilUtcMs
+      || (leases[0]!.leaseUntilUtcMs !== attempt.leaseUntilUtcMs
+        && !(recovering && attempt.status === 'failed' && canRecoverFailedVerification(session, attempt)
+          && leases.every(lease => lease.state === 'quarantined')))
       || leases.some(lease => lease.state !== leases[0]!.state || lease.leaseUntilUtcMs !== leases[0]!.leaseUntilUtcMs
         || !isDeepStrictEqual(lease.processIdentity, leases[0]!.processIdentity)))) {
       return fail('corrupt', 'incomplete_resource_group');
@@ -75,7 +80,7 @@ export function createSqliteWorkResourceAccess(session: SqliteStorageSession, op
     const attempt = attempts.getAttempt(identity.projectId, identity.attemptId);
     if (attempt.owner !== identity.owner || attempt.hostInstanceId !== identity.hostInstanceId
       || attempt.executionVersion !== identity.executionVersion) return fail('ownership', 'stale_execution_identity');
-    return readSnapshot(identity, attempt);
+    return readSnapshot(identity, attempt, true);
   }
   function occupied(identity: WorkResourceIdentity): WorkResourceSnapshot {
     const result = snapshot(identity);

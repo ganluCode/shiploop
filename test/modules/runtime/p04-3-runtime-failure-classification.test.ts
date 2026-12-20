@@ -33,14 +33,18 @@ describe('P04-3 Runtime failure classification', () => {
     expect(category({ errorChain: [{ message: 'fetch failed' }] }).category).toBe('unknown');
     expect(category({ errorChain: [{ source: 'sdk', message: 'validation failed' }] }).category).toBe('unknown');
   });
-  it('treats SDK request timeouts as transient connections while preserving execution deadlines', () => {
-    const errorChain = [{ source: 'sdk' as const, message: 'Request timed out.' }];
+  it.each(['Request timed out.', 'Codex SSE response headers timed out after 300000ms'])('treats SDK request timeouts as transient connections while preserving execution deadlines: %s', message => {
+    const errorChain = [{ source: 'sdk' as const, message }];
     expect(category({ terminal: 'failed', terminalObserved: true, errorChain }))
       .toMatchObject({ category: 'transient_connection', reason: 'connection_interrupted' });
     expect(category({ terminal: 'failed', terminalObserved: true, errorChain, timeoutObserved: true }))
       .toMatchObject({ category: 'timeout', reason: 'runtime_timeout' });
     expect(category({ errorChain, lastStage: 'tool:shell' }).category).toBe('tool_failure');
     expect(category({ errorChain: [{ source: 'tool', message: 'Request timed out.' }] }).category).toBe('unknown');
+    expect(category({ errorChain: [{ source: 'tool', message }] }).category).toBe('unknown');
+    expect(category({ errorChain: [{ message }] }).category).toBe('unknown');
+    expect(category({ errorChain, cancelRequested: true }).category).toBe('cancelled');
+    expect(category({ errorChain, http: { status: 401 } }).category).toBe('authentication');
   });
   it('distinguishes model length truncation from an interrupted connection', () => {
     const result = category({ terminal: 'failed', terminalObserved: true, stream: 'interrupted',
@@ -50,12 +54,28 @@ describe('P04-3 Runtime failure classification', () => {
     expect(classifyRuntimeExecutionResult({ schemaVersion: 1, terminal: 'failed', reason: 'model_output_truncated',
       exitCode: 0, signal: null, durationMs: 1, usage: null, lastEventSequence: 1 })).toMatchObject({ reason: 'model_output_truncated' });
   });
+  it('recognizes a trusted terminated stream without reclassifying tools or control failures', () => {
+    for (const source of ['sdk', 'transport'] as const) {
+      const input = { terminal: 'failed', terminalObserved: true, stream: 'interrupted' as const,
+        errorChain: [{ source, message: 'terminated' }] };
+      expect(category(input)).toMatchObject({ category: 'transient_connection', reason: 'connection_interrupted' });
+      expect(category({ ...input, cancelRequested: true }).category).toBe('cancelled');
+      expect(category({ ...input, http: { status: 401 } }).category).toBe('authentication');
+      expect(category({ ...input, lastStage: 'tool:shell' }).category).toBe('tool_failure');
+      expect(category({ ...input, stream: undefined }).category).toBe('unknown');
+    }
+    for (const source of ['tool', 'unknown'] as const) {
+      expect(category({ stream: 'interrupted', errorChain: [{ source, message: 'terminated' }] }).category).toBe('unknown');
+    }
+    expect(category({ stream: 'interrupted', errorChain: [{ source: 'sdk', message: 'validation terminated' }] }).category).toBe('unknown');
+  });
   it('[case:f001-ten-categories] classifies deterministic SDK, transport, HTTP, tool, timeout, cancel and unknown facts', () => {
     expect(category({ errorChain: [{ code: 'invalid_api_key', message: 'bad credential' }] }).category).toBe('authentication');
     expect(category({ errorChain: [{ code: 'model_not_found', message: 'unsupported model' }] }).category).toBe('configuration');
     expect(category({ http: { status: 402, body: 'insufficient_quota' } }).category).toBe('quota_blocked');
     expect(category({ http: { status: 429 } }).category).toBe('quota_blocked');
-    expect(category({ errorChain: [{ code: 'ECONNRESET', message: 'socket reset' }] }).category).toBe('transient_connection');
+    expect(category({ errorChain: [{ source: 'transport', code: 'ECONNRESET', message: 'socket reset' }] }).category).toBe('transient_connection');
+    expect(category({ errorChain: [{ code: 'ECONNRESET', message: 'socket reset' }] }).category).toBe('unknown');
     expect(category({ http: { status: 503, body: 'overloaded' } }).category).toBe('transient_server');
     expect(category({ protocolIssue: 'invalid_json' }).category).toBe('protocol');
     expect(category({ lastStage: 'tool:read', exitCode: 2 }).category).toBe('tool_failure');

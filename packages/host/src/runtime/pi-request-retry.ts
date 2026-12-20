@@ -30,9 +30,11 @@ export function wrapPiRequestStream(
   onFailure?: (failure: RuntimeFailureClassification | null) => void,
 ): StreamFn {
   return (model, context, options) => {
-    // Pi 1.0.4 explicitly disables native SDK retries and honors maxRetries for
-    // these APIs. Bedrock ignores maxRetries; other APIs need separate evidence.
-    const controlsProviderRetries = ['anthropic-messages', 'openai-completions', 'openai-responses'].includes(model.api);
+    // Installed Pi 1.5.0 honors maxRetries for these APIs. Codex is pinned to SSE
+    // below, matching production; WebSocket recovery has independent retry loops.
+    // Bedrock ignores maxRetries; other APIs need separate evidence.
+    const codexSse = model.api === 'openai-codex-responses';
+    const controlsProviderRetries = codexSse || ['anthropic-messages', 'openai-completions', 'openai-responses'].includes(model.api);
     const output = createAssistantMessageEventStream();
     const empty = (): AssistantMessage => {
       // SDK requires numeric usage on its internal terminal. Mark this synthetic
@@ -59,7 +61,8 @@ export function wrapPiRequestStream(
         try {
           // Disable Pi's provider retry loop where supported. AgentSession retry
           // is disabled by the adapter; unverified APIs get no outer replay.
-          const source = await original(model, context, { ...options, maxRetries: 0 });
+          const source = await original(model, context, { ...options, maxRetries: 0,
+            ...(codexSse ? { transport: 'sse' as const } : {}) });
           for await (const event of source) {
             if (event.type === 'done' || event.type === 'error') { ended = event; break; }
             partial = event.partial;

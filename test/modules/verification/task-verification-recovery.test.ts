@@ -9,8 +9,17 @@ import { createStaticRuntimeCapabilityCatalog } from '../../../packages/core/src
 import { createCommandProcessAdapter } from '../../../packages/core/src/adapters/process/command-process.ts';
 import { createLocalOwnerPrincipal } from '../../../packages/core/src/ports/authorization.ts';
 import { readPendingTaskVerification } from '../../../packages/core/src/adapters/sqlite/pending-task-verification.ts';
+import { createSqliteVerificationStore } from '../../../packages/core/src/adapters/sqlite/verification-store.ts';
 
-const fault = vi.hoisted(() => ({ enabled: true, checks: 0, stopUnknown: false, passiveProbes: 0 }));
+const fault = vi.hoisted(() => ({ enabled: true, checks: 0, stopUnknown: false, passiveProbes: 0,
+  shutdownUnknown: false, testShutdown: false }));
+vi.mock('../../../packages/core/src/adapters/work-execution.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../../packages/core/src/adapters/work-execution.ts')>();
+  return { ...actual, assembleWorkExecution(input: Parameters<typeof actual.assembleWorkExecution>[0]) {
+    return actual.assembleWorkExecution({ ...input, shutdownSafeProbe: async identity =>
+      fault.shutdownUnknown ? false : await input.shutdownSafeProbe?.(identity) === true });
+  } };
+});
 vi.mock('../../../packages/core/src/adapters/process/command-process.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../packages/core/src/adapters/process/command-process.ts')>();
   return { ...actual, async observeCommandProcessStopped(...args: Parameters<typeof actual.observeCommandProcessStopped>) {
@@ -25,17 +34,20 @@ vi.mock('../../../packages/core/src/application/node-task-verification.js', asyn
     return { ...executor, async start(input: Parameters<typeof executor.start>[0]) {
       const result = await executor.start(input);
       fault.checks++;
+      if (fault.testShutdown && fault.checks === 2) fault.shutdownUnknown = true;
       if (fault.enabled) throw new Error('interrupted after collecting checks');
       return result;
     } };
   } };
 });
 
-it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusive', 'settled-source-changed'])('resume recovers verification (%s)', async scenario => {
+it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusive', 'settled-source-changed',
+  'settled-lease-skew', 'settled-recovery-error'])('resume recovers verification (%s)', async scenario => {
   const settled = scenario.startsWith('settled');
   const inconclusive = scenario === 'settled-inconclusive';
   const sourceChanged = scenario === 'settled-source-changed';
   fault.enabled = !settled; fault.checks = 0; fault.stopUnknown = false; fault.passiveProbes = 0;
+  fault.shutdownUnknown = false; fault.testShutdown = scenario === 'online';
   const marker = join(process.env.TMPDIR ?? '/tmp', `shiploop-check-${randomUUID()}`);
   const fixture = await openBindingFixture({ confirmProjectProfile: true,
     verificationPolicy: { checkDefinitions: [{ checkKey: 'local', scope: 'task', kind: 'command',
@@ -45,7 +57,9 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     deliveryPolicy: { commitMode: 'task_and_feature',
       gitIdentity: { name: 'Verified User', email: 'verified@example.test', confirmed: true } },
   });
-  const options = { dataRoot: fixture.box.dataRoot, nowUtcMs: () => BINDING_NOW,
+  let clockTick = 0;
+  const options = { dataRoot: fixture.box.dataRoot,
+    nowUtcMs: () => BINDING_NOW + (scenario === 'settled-lease-skew' ? clockTick++ : 0),
     capabilityCatalog: createStaticRuntimeCapabilityCatalog([{ runtimeId: 'fake', providers: [{ providerId: 'test-provider', models: ['fake-model'] }] }]),
     workRuntimeFactory: createFakeWorkRuntimeFactory({ providers: [{ providerId: 'test-provider', models: ['fake-model'] }],
       commandProcess: createCommandProcessAdapter({ stopGraceMs: 500, stopConfirmMs: 1000 }),
@@ -61,7 +75,7 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     await core.executionDebug.configure({ enabled: true, projectId: fixture.projectId });
     await core.workExecution.scan();
     await expect.poll(() => db.prepare('SELECT status,reason FROM runs WHERE id=?').get(fixture.runId),
-      { timeout: 60000 }).toMatchObject({ status: 'paused', reason: settled ? 'infrastructure_error' : 'task_verification_failed' });
+      { timeout: 60000 }).toMatchObject({ status: 'paused', reason: settled ? 'infrastructure_error' : 'verification_infrastructure_error' });
     if (settled && !inconclusive) writeFileSync(marker, 'ready');
     const starts = db.prepare('SELECT COUNT(*) AS n FROM runtime_start_reservations').get();
     const attempts = db.prepare('SELECT id,execution_version FROM attempts').all();
@@ -69,6 +83,21 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     const historicalAttempt = db.prepare('SELECT status,error_kind,diagnostic_ref,code_ref FROM attempts').get();
     const reservations = db.prepare('SELECT * FROM task_attempt_reservations').all();
     expect(history).toHaveLength(1);
+    if (scenario === 'settled-lease-skew') {
+      db.prepare(`UPDATE workspace_leases SET state='quarantined',
+        lease_until=(SELECT a.lease_until-1 FROM attempts a WHERE a.id=workspace_leases.owner_id)`).run();
+    }
+    if (scenario === 'settled-recovery-error') {
+      const store = createSqliteVerificationStore(fixture.session, { nowUtcMs: () => BINDING_NOW + 1 });
+      const original = store.getVerificationBatch(fixture.projectId, (history[0] as { id: string }).id);
+      const { id: _id, createdAtUtcMs: _created, updatedAtUtcMs: _updated,
+        revision: _revision, status: _status, endedAtUtcMs: _ended, ...identity } = original;
+      const batchId = randomUUID();
+      const created = store.createVerificationBatch({ ...identity, batchId, operation: 'TaskVerification.settledRecovery' }).batch;
+      store.finalizeVerificationBatch({ projectId: fixture.projectId, batchId,
+        expectedRevision: created.revision, status: 'error', endedAtUtcMs: BINDING_NOW + 1 });
+      expect(readPendingTaskVerification(fixture.session, fixture.projectId, fixture.runId)?.batchId).toBe(batchId);
+    }
     if (scenario.endsWith('restart')) {
       await core.workExecution.close(); await core.close();
       core = await openCoreApplication({ ...options, workStartupRecoveryRequired: true });
@@ -160,6 +189,13 @@ it.each(['online', 'restart', 'settled', 'settled-restart', 'settled-inconclusiv
     expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_leases').get()).toEqual({ n: 0 });
     expect(await core.commandService.submit(createLocalOwnerPrincipal(), command)).toMatchObject({ replayed: true });
     expect(fault.checks).toBe(2);
+    if (scenario === 'online') {
+      expect(core.workExecution.activeAttemptIds()).not.toEqual([]);
+      expect(await core.workExecution.awaitQuiesce(100)).toMatchObject({ confirmed: false });
+      fault.shutdownUnknown = false;
+      expect(await core.workExecution.awaitQuiesce(1000)).toEqual({ confirmed: true, pending: [] });
+      expect(core.workExecution.activeAttemptIds()).toEqual([]);
+    }
     if (settled) {
       const current = db.prepare('SELECT revision FROM runs WHERE id=?').get(fixture.runId) as { revision: number };
       const resumed = await core.commandService.submit(createLocalOwnerPrincipal(), { ...command,

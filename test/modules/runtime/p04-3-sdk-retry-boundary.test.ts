@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { getModel } from '@earendil-works/pi-ai/compat';
 import { stream } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { stream as codexStream } from '@earendil-works/pi-ai/api/openai-codex-responses';
 import { createRuntimeRequestRetryController } from '../../../packages/core/src/application/runtime-request-retry.ts';
 import { wrapPiRequestStream } from '../../../packages/host/src/runtime/pi-request-retry.ts';
 
@@ -9,6 +10,28 @@ const model = getModel('anthropic', 'claude-sonnet-4-5');
 const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: 1 }] });
 
 describe('F-007 installed provider SDK retry boundary', () => {
+  it('[case:codex-sse-boundary] bounds actual Codex fetch retries without replaying a Runner or tools', async () => {
+    let fetches = 0;
+    const retry = createRuntimeRequestRetryController({ policy: { maxRetries: 2, maxTotalRetries: 2,
+      baseBackoffMs: 0, maxBackoffMs: 0 }, deadlineUtcMs: Date.now() + 60_000,
+      nowUtcMs: Date.now, runnerAlive: () => true, wait: async () => {} });
+    const codex = { ...model, api: 'openai-codex-responses' as const, provider: 'openai-codex' };
+    const payload = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'isolated-test' } })).toString('base64');
+    const selected = wrapPiRequestStream((_model, input, options) => {
+      expect(options?.transport).toBe('sse');
+      expect(options?.maxRetries).toBe(0);
+      return codexStream(codex, input, options);
+    }, retry, () => {});
+    const result = await selected(codex, context, { apiKey: `test.${payload}.test`, fetch: async () => {
+      fetches++;
+      throw new TypeError('fetch failed');
+    } });
+    for await (const _event of result) { /* No real credentials or network requests. */ }
+    expect((await result.result()).stopReason).toBe('error');
+    expect(fetches).toBe(3);
+    expect(retry.counters()).toMatchObject({ requestCount: 3, retryCount: 2, runtimeStarts: 1 });
+  });
+
   it.each([
     ['wlb API error (503): {"code":"gateway_draining"}', 'transient_server', 3],
     ['wlb API error (429): rate limited', 'quota_blocked', 1],

@@ -43,10 +43,40 @@ it.each(['clean', 'changed_snapshot', 'corrupt_settlement'] as const)('checks un
   finally { await restarted.workExecution.close(); restarted.close(); }
 }, 30000);
 
-it('does not let a verified stopped old Planner Attempt block a newer successful Run on restart', async () => {
+it.each([true, false])('does not let a verified stopped old Planner Attempt block a newer successful Run on restart (stop ref: %s)', async hasStopRef => {
   const f = await failedPlanner();
   expect(await f.core.workExecution.recover()).toEqual({ status: 'complete', reason: null });
-  const old = f.query('SELECT * FROM attempts WHERE task_id=?', f.planningTaskId);
+  let old = f.query('SELECT * FROM attempts WHERE task_id=?', f.planningTaskId);
+  if (!hasStopRef) {
+    // Seed an independent legacy Attempt; never rewrite set-once stopped facts.
+    const session = f.query('SELECT * FROM sessions WHERE attempt_id=?', old.id);
+    const claim = f.query('SELECT * FROM task_claim_receipts WHERE attempt_id=?', old.id);
+    const event = f.query("SELECT * FROM state_events WHERE attempt_id=? AND json_extract(payload,'$.phase') IN ('recorded','reprobed') ORDER BY sequence DESC LIMIT 1", old.id);
+    const attemptId = randomUUID();
+    const sessionId = randomUUID();
+    const receipt = JSON.parse(claim.receipt as string);
+    receipt.attempt.id = attemptId;
+    receipt.claimKey = randomUUID();
+    const payload = JSON.parse(event.payload as string);
+    payload.attemptId = attemptId;
+    delete payload.stopEvidenceRef;
+    payload.processIdentity = { launchId: randomUUID(), pid: 12345, processGroupId: 12345,
+      startTime: new Date(F007_NOW_BASE).toISOString() };
+    old = { ...old, id: attemptId, session_id: sessionId, invocation_id: randomUUID(), number: Number(old.number) + 1 };
+    f.session.transactWrite('test.legacy-ended-history', () => {
+      const rows = {
+        attempts: old,
+        sessions: { ...session, id: sessionId, attempt_id: attemptId, status: 'ended', stopped_at: null },
+        task_claim_receipts: { ...claim, id: receipt.claimKey, attempt_id: attemptId, receipt: JSON.stringify(receipt) },
+        state_events: { ...event, id: randomUUID(), sequence: Number(f.query('SELECT MAX(sequence) AS n FROM state_events').n) + 1,
+          attempt_id: attemptId, payload: JSON.stringify(payload) },
+      };
+      for (const [table, row] of Object.entries(rows)) {
+        const keys = Object.keys(row);
+        f.session.database.prepare(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...Object.values(row));
+      }
+    });
+  }
   const store = createSqliteWorkStartupRecoveryStore(f.session);
   expect(store.planningCompletionFinalized!(old.id as string)).toBe(false);
   f.session.transactWrite('test.newer-success', () => {
