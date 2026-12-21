@@ -13,7 +13,7 @@ import { findMatchingUpgradeBackup } from './upgrade-backup-reuse.js';
 import { matchesSupervisorIdentity, type StopEscalationProbe } from '../process/stop-escalation.js';
 import { createBackupPackageService } from './backup-package.js';
 import { inspectSqliteSchema, migrateSqliteStorage, SqliteMigrationError } from './migrator.js';
-import { FEATURE_REPAIR_RECOVERY_SQL, PLANNING_CONCURRENCY_SQL, NOTIFICATION_DESTINATION_PROGRESS_SQL, PAUSED_RUN_BUDGET_RECOVERY_SQL, RUN_ATTEMPT_CAP_SWITCH_SQL, RUN_BUDGET_AMENDMENT_SQL, RUN_DEADLINE_AMENDMENT_SQL, SQLITE_MIGRATIONS, type SqliteMigration } from './migrations.js';
+import { DOCUMENT_DECISIONS_SQL, FEATURE_REPAIR_RECOVERY_SQL, PLANNING_CONCURRENCY_SQL, NOTIFICATION_DESTINATION_PROGRESS_SQL, PAUSED_RUN_BUDGET_RECOVERY_SQL, RUN_ATTEMPT_CAP_SWITCH_SQL, RUN_BUDGET_AMENDMENT_SQL, RUN_DEADLINE_AMENDMENT_SQL, SQLITE_MIGRATIONS, type SqliteMigration } from './migrations.js';
 import { openSqliteStorageSession, type SqliteStorageSession, type SqliteStorageSessionOptions } from './session.js';
 
 type Row = Record<string, unknown>;
@@ -46,6 +46,7 @@ export function requiresUpgradeArtifactBackup(pending: readonly SqliteMigration[
       && migration.sql !== NOTIFICATION_DESTINATION_PROGRESS_SQL
       && migration.sql !== PLANNING_CONCURRENCY_SQL
       && migration.sql !== FEATURE_REPAIR_RECOVERY_SQL
+      && migration.sql !== DOCUMENT_DECISIONS_SQL
       && !index.test(migration.sql)));
 }
 function blocked(reason: string, details: Record<string, unknown> = {}): never {

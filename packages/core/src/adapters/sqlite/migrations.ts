@@ -4624,7 +4624,7 @@ WHEN OLD.ended_at IS NOT NULL AND NEW.ended_at IS NOT OLD.ended_at
 BEGIN SELECT RAISE(ABORT, 'runs ended_at cannot be rewritten after settlement'); END;
 `;
 
-const DOCUMENT_DECISIONS_SQL = `
+export const DOCUMENT_DECISIONS_SQL = `
 CREATE TABLE document_decisions (
   id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
   feature_id TEXT NOT NULL, plan_digest TEXT NOT NULL, snapshot_digest TEXT NOT NULL,

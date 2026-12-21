@@ -39,6 +39,7 @@ it('uses the verified SQLite rollback snapshot for an additive index without cop
     [84, 85, 'runs_budget_amendment_guard'],
     [87, 88, 'execution_batches_active_phase_unique'],
     [88, 89, 'runs_ended_at_immutable_update'],
+    [89, 90, 'document_decisions'],
   ] as const) {
     await fixture(async root => {
       const path = join(root, 'core.sqlite');
@@ -54,6 +55,13 @@ it('uses the verified SQLite rollback snapshot for an additive index without cop
       } finally { upgraded.close(); }
     });
   }
+});
+
+it('keeps modified document migrations on the full-backup path', () => {
+  const migration = SQLITE_MIGRATIONS[89]!;
+  expect(requiresUpgradeArtifactBackup([migration])).toBe(false);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, sql: migration.sql + ' DELETE FROM artifacts;' }])).toBe(true);
+  expect(requiresUpgradeArtifactBackup([{ ...migration, foreignKeysOff: true }])).toBe(true);
 });
 
 it('keeps data-changing Feature recovery migrations on the full-backup path', () => {
