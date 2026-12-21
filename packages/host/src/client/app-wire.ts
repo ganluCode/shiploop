@@ -3683,8 +3683,10 @@ function validateExecutionPreviewBlockerWire(operation: HostOperation, value: un
   if (row.kind === 'verification_policy' && row.taskId !== undefined) requireStableId(operation, row.taskId);
   if (row.kind === 'execution_preflight') {
     if (row.taskId !== undefined) requireStableId(operation, row.taskId);
-    if (row.inputPath !== undefined && (row.stage !== 'input' && !(row.stage === 'verification' && row.reason === 'task_test_target_not_bound')
-      || row.taskId === undefined
+    const documentIssue = row.stage === 'documents' && ['managed_documents_changed', 'managed_document_dependency_missing',
+      'managed_document_dependency_unreadable'].includes(String(row.reason));
+    if (row.inputPath !== undefined && (!documentIssue && (row.stage !== 'input' && !(row.stage === 'verification' && row.reason === 'task_test_target_not_bound')
+      || row.taskId === undefined)
       || typeof row.inputPath !== 'string' || row.inputPath.length > 1024
       || /^[~]|^[A-Za-z]:|[\\\x00-\x1f\x7f]/.test(row.inputPath)
       || row.inputPath.split('/').some(part => !part || part === '.' || part === '..'))) {

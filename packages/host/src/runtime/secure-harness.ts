@@ -7,6 +7,7 @@ import type { HarnessAdapter, HarnessCapabilities, HarnessPreparedExecution, Har
 import { createProcessBackedHarness } from 'shiploop-core/assembly';
 import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
 import { createClaudePreToolUse } from './claude-pretooluse.js';
+import { claudeDocuments, prepareNativeDocuments } from './native-documents.js';
 import { createNativeSecurityProjection } from './native-security.js';
 import type { NativeSecurityCapabilities, NativeSecurityConfiguration, NativeCommandRestriction } from './native-security.js';
 
@@ -39,7 +40,7 @@ export interface SecureHarnessFactoryOptions {
   readonly capabilities: HarnessCapabilities;
   readonly eventIdentityPrefix: (request: RuntimeExecutionRequest) => string;
   /** Host closure using existing workspace/grant/resource services; never deserialized config. */
-  readonly forRequest: (request: RuntimeExecutionRequest) => Promise<SecureHarnessRegistration>;
+  readonly forRequest: (request: RuntimeExecutionRequest, tools?: import('./native-documents.js').NativePlanningTools) => Promise<SecureHarnessRegistration>;
 }
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
@@ -76,7 +77,9 @@ export function createSecureHarnessWorkRuntimeFactory(options: SecureHarnessFact
           || request.permissions.grants.some(grant => !descriptor.permissionGrants.includes(grant))) reject();
         assertHarnessRequirements(request, capabilities);
         let registration!: SecureHarnessRegistration;
-        try { registration = await configure(request); validate(registration); } catch { reject(); }
+        const documents = request.strategy.runtime === 'claude-cli'
+          ? await prepareNativeDocuments(request, context.reader?.(request), context.bindPlanningTool) : undefined;
+        try { registration = await configure(request, documents?.tools); validate(registration); } catch { documents?.close(); reject(); }
         const { connect, toolStart } = registration;
         const commands = { ...registration.commands, policy: freeze(structuredClone(registration.commands.policy)),
           audit: { ...registration.commands.audit, protectedValues: Object.freeze([...registration.commands.audit.protectedValues]) } };
@@ -123,9 +126,17 @@ export function createSecureHarnessWorkRuntimeFactory(options: SecureHarnessFact
               return handle;
             }) });
           let handle: HarnessHandle;
-          try { handle = await connect(prepared, privateContext, launch, beforeTool, tools); }
+          if (documents) claudeDocuments.set(privateContext, documents);
+          if (documents && Buffer.byteLength(privateContext.prompt + documents.suffix) > 65536)
+            throw new RuntimeError('configuration', 'claude_process_input_limit');
+          const guardedLaunch: typeof launch = documents ? { start(input) {
+            if (!input.stdin || !Buffer.from(input.stdin).equals(Buffer.from(privateContext.prompt + documents.suffix)))
+              throw new RuntimeError('configuration', 'native_document_delivery_missing');
+            return launch.start(input);
+          } } : launch;
+          try { handle = await connect(prepared, privateContext, guardedLaunch, beforeTool, tools); }
           catch { lifetime.abort(); throw new RuntimeError('process', 'harness_protocol_connect_failed'); }
-          void handle.result.then(() => lifetime.abort(), () => lifetime.abort());
+          void handle.result.finally(() => { documents?.close(); lifetime.abort(); }).catch(() => undefined);
           void handle.stopped.then(() => lifetime.abort(), () => lifetime.abort());
           return { ...handle, send: () => handle.send(), cancel: () => { lifetime.abort(); return handle.cancel(); },
             stop: () => { lifetime.abort(); return handle.stop(); }, usage: () => handle.usage(),

@@ -68,6 +68,8 @@ const KNOWN_PROJECT_TABLES: Readonly<Record<string, { readonly cursorColumn: str
   documents: { cursorColumn: 'id', disposition: 'delete' },
   entity_display_codes: { cursorColumn: 'id', disposition: 'delete' },
   managed_document_sources: { cursorColumn: 'id', disposition: 'delete' },
+  document_decisions: { cursorColumn: 'id', disposition: 'delete' },
+  document_catalogs: { cursorColumn: 'id', disposition: 'delete' },
   feature_document_sources: { cursorColumn: 'id', disposition: 'delete' },
   execution_batch_members: { cursorColumn: 'id', disposition: 'delete' },
   execution_batches: { cursorColumn: 'id', disposition: 'delete' },

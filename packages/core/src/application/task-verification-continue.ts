@@ -37,11 +37,15 @@ export interface TaskVerificationContinueDeps {
 export function assertVerificationReuseIdentity(
   saved: { codeDigest: string; environmentSummary: Readonly<Record<string, unknown>> },
   currentCodeDigest: string | null,
+  rechecking = false,
 ): void {
   const env = saved.environmentSummary;
   if (currentCodeDigest !== saved.codeDigest || env.runner !== 'node'
     || env.nodeVersion !== process.version || env.platform !== process.platform
-    || Object.keys(env).some(key => !['runner', 'nodeVersion', 'platform'].includes(key))) {
+    || (env.designFailures !== undefined && (!Array.isArray(env.designFailures) || (!rechecking && env.designFailures.length)
+      || !Number.isSafeInteger(env.designCriteriaCount) || Number(env.designCriteriaCount) < 1))
+    || Object.keys(env).some(key => !['runner', 'nodeVersion', 'platform', 'designFailures', 'designCriteriaCount',
+      'designTestIds', 'missingReviews', 'missingReads'].includes(key))) {
     throw new PublicError('conflict', TASK_VERIFICATION_CONTINUE_OPERATION, undefined,
       { details: { reason: 'verification_evidence_stale' } });
   }

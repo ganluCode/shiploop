@@ -10,6 +10,13 @@ export function createWorkToolClient(options: { readonly port: number; readonly 
     throw new HostProtocolError('invalid_input', 'work.tools.invoke');
   }
   return Object.freeze({
+    async documents(input: unknown) {
+      const response = await requestLoopbackJson({ port, token, method: 'POST', path: '/v1/work/documents',
+        operation: 'work.tools.invoke', body: input, connectTimeoutMs: 1000, overallTimeoutMs: 10_000,
+        maxResponseBytes: MAX_APP_BODY_BYTES });
+      if (response.statusCode !== 200) throw new Error('planning_document_unavailable');
+      return response.json;
+    },
     async invoke(input: unknown): Promise<CommandReceipt | WorkTaskResult> {
       let envelope;
       try { envelope = validateCommandEnvelopeFields(input, WORK_TOOL_OPERATION_SPECS); }

@@ -60,7 +60,7 @@ const generous = { batch: { ...BUDGET.batch, maxTotalAttempts: 8, maxRuntimeStar
   run: { ...BUDGET.run, maxAttemptsPerRun: 8 } };
 
 describe('F-009 persistent attempt settlement', () => {
-  it('binds finalized F-002 evidence to the reserved Attempt and preserves its input snapshot', async () => {
+  it.each([false, true])('binds finalized failure to the reserved Attempt, design failure=%s', async designFailure => {
     const f = await openClaimFixture();
     try {
       const attempt = f.store().claimTask(f.input()).receipt.attempt;
@@ -81,15 +81,15 @@ describe('F-009 persistent attempt settlement', () => {
           batchId: input.batchId, projectId: h.projectId, featureId: h.featureId, runId: f.ids.runId, taskId: f.ids.taskId,
           attemptId: attempt.id, executionVersion: attempt.executionVersion, operation: 'task.verify.checks',
           codeDigest: checkIdentity.codeDigest, policyDigest: checkIdentity.executionDigest,
-          environmentSummary: {}, checkSnapshot: [{ checkKey: 'unit', scope: 'task', kind: 'command',
+          environmentSummary: designFailure ? { designFailures: [1], designCriteriaCount: 1 } : {}, checkSnapshot: [{ checkKey: 'unit', scope: 'task', kind: 'command',
             argv: ['node', 'test.js'], cwdRef: null, environmentRef: null, timeout: 1000, required: true, requirementRefs: [] }],
           selection: { schemaVersion: 1, mode: 'full_fallback', reason: 'full checks', selectedCheckKeys: ['unit'] }, startedAtUtcMs: NOW,
         });
         store.saveCheckResultInTransaction(tx, { resultId: 'check-1', projectId: h.projectId, batchId: input.batchId,
-          checkKey: 'unit', status: 'failed', exitCode: 1, signal: null, timedOut: false, outputArtifactId: 'output',
-          outputTail: 'failed assertion', startedAtUtcMs: NOW, endedAtUtcMs: NOW });
+          checkKey: 'unit', status: designFailure ? 'passed' : 'failed', exitCode: designFailure ? 0 : 1, signal: null, timedOut: false, outputArtifactId: 'output',
+          outputTail: designFailure ? 'tests passed' : 'failed assertion', startedAtUtcMs: NOW, endedAtUtcMs: NOW });
       });
-      const settle = () => h.services.atomic.transact('settle', tx => settleStoredCodeAttemptInTransaction(tx, store, identity, input, code));
+      const settle = () => h.services.atomic.transact('settle', tx => settleStoredCodeAttemptInTransaction(tx, store, identity, input, designFailure ? {} : code));
       expect(settle).toThrow(); // an in-flight batch cannot settle quota
       h.services.atomic.transact('finalize', tx => store.finalizeVerificationBatchInTransaction(tx,
         { projectId: h.projectId, batchId: input.batchId, expectedRevision: 1, status: 'failed', endedAtUtcMs: NOW }));

@@ -47,7 +47,8 @@ it('returns all offline configuration gaps once, with zero execution or model si
     let calls=0;
     const preflight=createExecutionPreflight({session:f.session,profileStore:createSqliteProjectProfileStore(f.session),
       inspect:async input=>{calls++;return [{stage:'runtime',reason:'model_not_registered',taskId:input.strategies[0].taskId},
-        {stage:'authentication',reason:'credential_missing'},{stage:'tools',reason:'rg_unavailable'}];}});
+        {stage:'authentication',reason:'credential_missing'},{stage:'tools',reason:'rg_unavailable'},
+        {stage:'documents',reason:'managed_documents_changed',inputPath:'phases/p07/设计.md'}];}});
     const before=f.snapshot();
     const issues=await preflight(f.projectId,[f.featureId]);
     expect(issues.map(i=>i.reason)).toEqual(expect.arrayContaining(['profile_not_confirmed','feature_check_scope_missing',
@@ -60,6 +61,8 @@ it('returns all offline configuration gaps once, with zero execution or model si
     expect(result.blocked.filter(i=>i.kind==='execution_preflight').length).toBeGreaterThanOrEqual(7);
     const parsed=validateExecutionPreviewResultWire(result);
     const text=formatExecutionPreviewView(buildExecutionPreviewView('command-test',false,parsed));
+    expect(text).toContain('managed_documents_changed');
+    expect(text).toContain('phases/p07/设计.md');
     expect(text).toContain('profile_not_confirmed');expect(text).toContain('credential_missing');
     expect(f.snapshot()).toEqual(before);
   }finally{f.close();}

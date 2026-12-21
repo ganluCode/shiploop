@@ -242,6 +242,8 @@ export interface CommandServiceOptions {
   readonly preparePlanningMigrationConfirm?: (input: PlanningMigrationConfirmPayload & { readonly projectId: string; readonly expectedFeatureRevision: number }) => Promise<object | undefined>;
   readonly preparePlanningRetirement?: (input: import('../ports/planning-retire.js').PlanningRetireInput) => Promise<object | undefined>;
   readonly afterPlanningRetirement?: () => Promise<void>;
+  readonly hasManagedPrd?: (projectId: string, featureId: string) => boolean;
+  readonly verifyManagedApproval?: (projectId: string, featureId: string, planDigest: string) => Promise<void>;
   readonly prepareManagedPlanning?: (principal: TrustedPrincipal, projectId: string,
     request: import('../ports/planning-candidates.js').ValidatedPlanningRequest) => Promise<import('../ports/planning-candidates.js').ValidatedPlanningRequest>;
   readonly prepareFeatureDocuments?: (principal: TrustedPrincipal, projectId: string,
@@ -1262,6 +1264,11 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
         // 模型 I/O，仅对新命令执行）；短写事务内重核并原子提交 Batch/Run/
         // planning Task/上下文/派发意图/事件/回执。
         let planningStartPrepared: PreparedPlanningStart | undefined;
+        if (envelope.operation === FEATURE_PLAN_DECIDE_OPERATION && existing === undefined
+          && envelope.payload.decision === 'approve' && options.hasManagedPrd?.(envelope.scope.projectId, envelope.payload.featureId)) {
+          if (!options.verifyManagedApproval) throw new PublicError('unsupported', FEATURE_PLAN_DECIDE_OPERATION);
+          await options.verifyManagedApproval(envelope.scope.projectId, envelope.payload.featureId, envelope.payload.planDigest);
+        }
         let refreshedFeaturePlan: unknown;
         if (envelope.operation === FEATURE_PLAN_REVISE_OPERATION && existing === undefined && envelope.payload.managedDocuments) {
           if (!options.refreshFeatureDocuments) throw new PublicError('unsupported', FEATURE_PLAN_REVISE_OPERATION);
@@ -1279,7 +1286,8 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
           await options.prepareFeatureDocuments(principal, envelope.scope.projectId, envelope.payload.documents);
         }
         if (envelope.operation === PLANNING_START_OPERATION && existing === undefined) {
-          const payload = envelope.payload.managedDocuments ? { ...envelope.payload,
+          const managed = envelope.payload.managedDocuments || options.hasManagedPrd?.(envelope.scope.projectId, envelope.payload.request.featureId);
+          const payload = managed ? { ...envelope.payload, managedDocuments: true as const,
             request: options.prepareManagedPlanning
               ? await options.prepareManagedPlanning(principal, envelope.scope.projectId, envelope.payload.request)
               : (() => { throw new PublicError('unsupported', PLANNING_START_OPERATION); })() } : envelope.payload;
@@ -1902,6 +1910,12 @@ export function createCommandService(options: CommandServiceOptions): CommandSer
             catch (error) { mapProjectLookupError(error, envelope.operation); }
             const result = transaction.retireFailedPlanning({ ...envelope.payload,
               projectId: envelope.scope.projectId, expectedFeatureRevision: envelope.expectedRevision },planningRetirementEvidence);
+            const run = transaction.getExecutionRun(envelope.scope.projectId, envelope.payload.runId);
+            if (run.status === 'paused') {
+              transaction.settleExecutionRunOutcome({ projectId: envelope.scope.projectId, batchId: run.batchId,
+                runId: run.id, runRevision: run.revision, resultKey: 'planning:' + run.id, outcome: 'failed',
+                reason: run.reason ?? 'planning_retired' });
+            }
             const receipt = createCompletedReceipt({ principalId: principal.principalId, commandId: envelope.commandId,
               operation: envelope.operation, scope: envelope.scope, requestDigest: digest, issuedAt: envelope.issuedAt,
               completedAt: new Date(now).toISOString(), resultRef: createResultRef(randomBytes(32)), result });

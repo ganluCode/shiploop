@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { connectToHost, resolveConnectDataRoot, DEFAULT_TASK_MAX_CODE_ATTEMPTS } from 'shiploop-host';
 import type { HostClient } from 'shiploop-host';
 
-const HELP = `shiploop project documents --project <id> [--json]
+const HELP = `shiploop project documents --project <id> [--feature <id>] [--json]
+shiploop document keep-frozen --project <id> --feature <id> --digest <decisionDigest> [--json]
 shiploop document write --project <id> --path <relative.md> --input <file.md> [--expected-hash <sha256>] [--json]
 shiploop feature create --project <id> --phase <id> --title <title> --prd <relative.md> [--design <relative.md>] [--json]
 shiploop planning start <featureId> --project <id> [--budget <budget.json>] [--json]
@@ -38,7 +39,8 @@ export function isManagedWorkflow(args: readonly string[]): boolean {
 export function parseManagedWorkflow(args: readonly string[]) {
   const command = args.slice(0, 2).join('.');
   const allowed: Record<string, readonly string[]> = {
-    'project.documents': ['--project', '--data-root', '--json'],
+    'project.documents': ['--project', '--feature', '--data-root', '--json'],
+    'document.keep-frozen': ['--project', '--feature', '--digest', '--data-root', '--json'],
     'document.write': ['--project', '--path', '--input', '--expected-hash', '--data-root', '--json'],
     'feature.create': ['--project', '--phase', '--title', '--prd', '--design', '--command-id', '--data-root', '--json'],
     'planning.start': ['--project', '--phase', '--revision', '--budget', '--command-id', '--data-root', '--json'],
@@ -76,6 +78,8 @@ export function parseManagedWorkflow(args: readonly string[]) {
     }
   }
   if (command === 'feature.create') { required('--phase'); required('--title'); required('--prd'); }
+  if (command === 'document.keep-frozen' && (!ID.test(required('--feature')) || !/^[a-f0-9]{64}$/.test(required('--digest'))))
+    throw new Error('managed_workflow_invalid_input');
   if (command === 'document.write') { required('--path'); required('--input'); }
   return { command, projectId, featureId, value, json: flags.has('--json') };
 }
@@ -102,7 +106,8 @@ export async function runManagedWorkflow(options: { args: readonly string[]; use
       : options.userHomeDir ? { userHomeDir: options.userHomeDir } : {});
     client = await (options.connect ? options.connect(canonicalRoot) : connectToHost({ canonicalRoot }));
     let result: unknown;
-    if (command === 'project.documents') result = await client.getProjectDocuments(projectId);
+    if (command === 'project.documents') result = await client.getProjectDocuments(projectId, value('--feature'), Boolean(value('--feature')));
+    else if (command === 'document.keep-frozen') result = await client.keepFrozenDocuments(projectId, value('--feature')!, value('--digest')!);
     else if (command === 'document.write') result = await client.writeProjectDocument(projectId,
       { path: value('--path')!, content: text!, ...(value('--expected-hash') ? { expectedHash: value('--expected-hash')! } : {}) });
     else if (command === 'planning.migration-preview') {
@@ -187,6 +192,8 @@ export async function runManagedWorkflow(options: { args: readonly string[]; use
     const raw = error && typeof error === 'object' && 'details' in error && error.details && typeof error.details === 'object'
       ? error.details as Record<string, unknown> : {};
     const details = Object.fromEntries(Object.entries(raw).filter(([key, entry]) =>
+      (['source', 'target'].includes(key) && String(raw.reason).startsWith('managed_document_dependency_')
+        && typeof entry === 'string' && entry.length <= 512 && !/^(?:\/|~)|[\\\x00-\x1f]|(?:^|\/)\.\.(?:\/|$)/.test(entry)) ||
       ['reason', 'field', 'commandId', 'projectId', 'featureId', 'contextId', 'candidateId', 'runId', 'constraint', 'status', 'httpStatus', 'expectedRevision', 'actualRevision'].includes(key)
       && (typeof entry === 'number' || typeof entry === 'boolean' || typeof entry === 'string' && /^[A-Za-z0-9._:/-]{1,256}$/.test(entry))));
     if (parsed.json) options.io.stdout(JSON.stringify({ ok: false, command, commandId, error: { code: reason, details } }) + '\n');

@@ -182,7 +182,15 @@ export function superviseExecution(input: {
       const recordingBlocked = recording === null || (recordingRequiresStop(recording)
         && !(recording.status === 'rejected' && recording.reason instanceof WorkEvidenceRecordingError
           && recording.reason.reason === 'aborted' && !recording.reason.safeStopRequired));
-      const releaseConfirmed = cleanupConfirmed && !recordingBlocked;
+      // A drained planning recorder with a coverage gap has no remaining writer.
+      // Keep the failed recording and paused Run even after releasing occupancy.
+      const stoppedPlanningGap = input.request.prompt.kind === 'planning-prompt' && drainedAndClean
+        && recording?.status === 'rejected' && recording.reason instanceof WorkEvidenceRecordingError
+        && recording.reason.reason === 'recording_scope_incomplete';
+      const drainedBackpressure = drainedAndClean && recording?.status === 'rejected'
+        && recording.reason instanceof WorkEvidenceRecordingError && recording.reason.reason === 'event_queue_backpressure'
+        && recording.reason.manifestArtifactId !== null;
+      const releaseConfirmed = cleanupConfirmed && (!recordingBlocked || stoppedPlanningGap || drainedBackpressure);
       if (!releaseConfirmed) input.quarantine();
       const recordingFlushed = recording?.status === 'fulfilled';
       // The controller's reason augments raw observations, preserving known usage and unknown fields.
@@ -225,7 +233,7 @@ export function superviseExecution(input: {
         retained = true;
       }
       return { stopConfirmed: confirmed, persisted: true, retained,
-        error: !cleanupConfirmed ? 'cleanup_unconfirmed' : recordingBlocked ? 'recording_incomplete' : null, shutdownSafe: drainedAndClean,
+        error: !cleanupConfirmed ? 'cleanup_unconfirmed' : recordingBlocked && !drainedBackpressure ? 'recording_incomplete' : null, shutdownSafe: drainedAndClean,
         recordingFlushed: !recordingBlocked && (recordingFlushed || persisted),
         exitCode: observedExit, signal: observedSignal, forced: observedForced };
     } catch {

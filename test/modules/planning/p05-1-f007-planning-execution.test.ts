@@ -12,11 +12,11 @@
  *   Run succeeded、预算 settle、占用经 retention 释放、派发归属/槽位 released；
  *   候选处于可审阅状态，Feature 仍无获准编码计划，不自动创建编码 Run；
  * - 缺候选/无效候选：Runtime 正常结束但无有效提交（或仅有被拒绝的诊断回执）
- *   → 不伪造成功，Attempt/Task/Run failed（planning_candidate_missing），占用隔离；
+ *   → 内容返工，预算用尽暂停，保留失败证据；
  * - 记录 required 失败（事件缺口→manifest partial）：失败结算，不因正文声称
  *   完成放行；停止未确认：interrupted + Run 暂停，占用隔离；
  * - 启动预检失败：Runtime 启动抛错 → preparation_failed 结算（Attempt/Task/Run
- *   failed、runtime_starts 保守保留、未启动释放占用）；
+ *   failed、runtime_starts 保守保留、停止未确认时隔离占用）；
  * - 重复 result/事件与重复唤醒：终态后迟到/重复通知被围栏拒绝（diagnostics
  *   留痕、零重复结算），重复扫描不再调用 Runtime；
  * - 受控 Pi Runner 工具桥：真实 Pi 适配器/Runner 协议子进程经 resolveSubmissionTools
@@ -129,7 +129,7 @@ describe('P05-1 / F-007 生产组合根 planning 执行', () => {
     expect(Number((f.query('SELECT COUNT(*) AS n FROM attempts WHERE task_id = ?', f.planningTaskId) as { n: number }).n)).toBe(1);
   }, 120_000);
 
-  it('[case:planning-candidate-missing] Runtime 正常结束但无有效提交：不伪造成功，Run failed 且占用隔离', async () => {
+  it('[case:planning-candidate-missing] 无候选消耗一次内容返工，预算耗尽后暂停', async () => {
     const f = await openF007Fixture({ prefix: 'shiploop-p051-f007-miss-', steps: standardSteps });
     fixtures.push(f);
     await f.core.workExecution.scan();
@@ -137,14 +137,12 @@ describe('P05-1 / F-007 生产组合根 planning 执行', () => {
     f.gate.release();
     await expect.poll(() => f.query('SELECT status, error_kind FROM attempts WHERE task_id = ?', f.planningTaskId),
       { timeout: 15_000 }).toMatchObject({ status: 'failed' });
-    expect(f.query('SELECT status FROM tasks WHERE id = ?', f.planningTaskId)).toMatchObject({ status: 'failed' });
+    expect(f.query('SELECT status,code_attempts_used FROM tasks WHERE id = ?', f.planningTaskId))
+      .toMatchObject({ status: 'pending', code_attempts_used: 1 });
     expect(f.query('SELECT status, reason FROM runs WHERE id = ?', f.planningRunId))
-      .toMatchObject({ status: 'failed', reason: 'planning_candidate_missing' });
-    /* 规划失败不消耗代码返工次数；预算按 non_code_failure 结算。 */
+      .toMatchObject({ status: 'paused', reason: 'budget_exhausted' });
     expect(String(f.query('SELECT reason FROM task_attempt_reservations WHERE task_id = ?', f.planningTaskId).reason))
-      .toContain('"outcome":"non_code_failure"');
-    expect(f.query('SELECT classification FROM task_attempt_reservations WHERE task_id = ?', f.planningTaskId))
-      .toMatchObject({ classification: 'infrastructure' });
+      .toContain('"outcome":"code_failure"');
     /* 失败现场不伪造成功：停止证据经 retention 核验后释放占用（ leases 归零
      * 与 workspace 置 retained 同一事务），现场保留供诊断、不直接重分配；
      * 候选上下文保持 open（可再次人工决策路径另由后续任务承担）。 */
@@ -158,7 +156,7 @@ describe('P05-1 / F-007 生产组合根 planning 执行', () => {
     expect(f.runtimeStarts()).toBe(1);
   }, 120_000);
 
-  it('[case:planning-candidate-invalid] 非法候选只产生诊断回执：Run 结束仍按缺候选失败', async () => {
+  it('[case:planning-candidate-invalid] 非法候选保留诊断，预算用尽时暂停且不再派发', async () => {
     const f = await openF007Fixture({ prefix: 'shiploop-p051-f007-inval-', steps: standardSteps });
     fixtures.push(f);
     await f.core.workExecution.scan();
@@ -169,16 +167,17 @@ describe('P05-1 / F-007 生产组合根 planning 执行', () => {
     expect(f.query('SELECT status, candidate_artifact_id FROM planning_contexts WHERE run_id = ?', f.planningRunId))
       .toMatchObject({ status: 'open', candidate_artifact_id: null });
     f.gate.release();
-    await expect.poll(() => f.query('SELECT status FROM runs WHERE id = ?', f.planningRunId),
-      { timeout: 15_000 }).toMatchObject({ status: 'failed' });
-    expect(f.query('SELECT reason FROM runs WHERE id = ?', f.planningRunId))
-      .toMatchObject({ reason: 'planning_candidate_missing' });
+    await expect.poll(() => f.query('SELECT status,reason FROM runs WHERE id = ?', f.planningRunId),
+      { timeout: 15_000 }).toMatchObject({ status: 'paused', reason: 'budget_exhausted' });
+    await expect.poll(() => f.query('SELECT COUNT(*) AS n FROM workspace_leases').n).toBe(0);
+    await f.core.workExecution.scan();
+    expect(f.runtimeStarts()).toBe(1);
     expect(f.query('SELECT status FROM attempts WHERE task_id = ?', f.planningTaskId))
       .toMatchObject({ status: 'failed' });
   }, 120_000);
 
   it('[case:planning-recording-required-failure] 事件缺口使 required 记录不完整：失败结算不放行', async () => {
-    const f = await openF007Fixture({ prefix: 'shiploop-p051-f007-rec-', steps: standardSteps,
+    const f = await openF007Fixture({ prefix: 'shiploop-p051-f007-rec-', steps: standardSteps, skipSeedWorkspace: true,
       lifecycle: { events: { drop: [2] } } });
     fixtures.push(f);
     await f.core.workExecution.scan();
@@ -195,6 +194,14 @@ describe('P05-1 / F-007 生产组合根 planning 执行', () => {
      * 终态，避免与 retention 完成时机竞态。 */
     await expect.poll(() => Number((f.query('SELECT COUNT(*) AS n FROM workspace_leases') as { n: number }).n),
       { timeout: 15_000 }).toBe(0);
+    const context = f.query('SELECT id FROM planning_contexts WHERE run_id=?', f.planningRunId);
+    const retired = await f.core.commandService.submit(f.box.localOwner(), { schemaVersion: 5, commandId: randomUUID(),
+      issuedAt: new Date(NOW_BASE).toISOString(), operation: 'planning.retire', scope: { kind: 'project', projectId: f.projectId },
+      expectedRevision: 1, payload: { featureId: f.featureId, contextId: context.id, candidateId: f.candidateId,
+        runId: f.planningRunId, workspaceRevision: null } });
+    expect(retired.status).toBe('completed');
+    expect(f.query('SELECT status FROM runs WHERE id=?', f.planningRunId)).toEqual({ status: 'failed' });
+    expect(f.runtimeStarts()).toBe(1);
   }, 120_000);
 
   it('[case:planning-stop-unconfirmed] 停止未确认：Attempt interrupted、Run 暂停且不终结', async () => {

@@ -62,7 +62,7 @@ const reject = (reason: string): never => { throw new RuntimeError('configuratio
  * Call command immediately before passing its private result to the supervised launcher.
  * This preparation object owns no processes/resources and never reports stop or release.
  */
-export function createCodexPreparation(options: CodexPreparationOptions) {
+export function createCodexPreparation(options: CodexPreparationOptions, supplement = '') {
   const executable = options.executable, executableIdentity = options.executableIdentity;
   if (typeof executable !== 'string' || !isAbsolute(executable) || normalize(executable) !== executable
     || executable.includes('\0') || executable.length > 4096 || typeof executableIdentity !== 'string'
@@ -93,7 +93,7 @@ export function createCodexPreparation(options: CodexPreparationOptions) {
       : [executable, 'exec', '--json', '--ignore-user-config', ...(version === '0.172.0' ? ['--ignore-rules'] : []), '--sandbox',
         r.permissions.isolation === 'read_only' ? 'read-only' : 'workspace-write', '--model', r.strategy.model, '-C', context.cwd, '-']);
     const environment = Object.freeze({ ...context.environment });
-    const stdin = new TextEncoder().encode(context.prompt);
+    const stdin = new TextEncoder().encode(context.prompt + supplement);
     if (Buffer.byteLength(JSON.stringify({ argv, cwd: context.cwd, environment })) + stdin.byteLength > 65536) reject('codex_process_input_limit');
     if (r.limits.maxOutputBytes > 8388608 || r.limits.timeoutMs > 86400000) reject('codex_process_limit');
     return Object.freeze({ argv, cwd: context.cwd, environment, stdin, timeoutMs: r.limits.timeoutMs,

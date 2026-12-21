@@ -99,8 +99,8 @@ export function createClaudeHarnessWorkRuntimeFactory(options: SecureHarnessFact
   const capabilities: HarnessCapabilities = { ...options.capabilities, usage: 'unverified',
     recovery: { conversation: 'unverified', checkpoint: 'unsupported' } };
   const factory = createSecureHarnessWorkRuntimeFactory({ ...options, descriptor, capabilities,
-    async forRequest(request) {
-      const registration = await configure(request);
+    async forRequest(request, tools) {
+      const registration = await configure(request, tools);
       if (registration.native?.kind !== 'claude') reject('configuration', 'claude_probe_configuration_mismatch');
       return registration;
     } });

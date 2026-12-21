@@ -10,14 +10,15 @@ import { createClaudeHarnessWorkRuntimeFactory } from './claude-cli-contract.js'
 import { createProductionHarnessFactory, productionHarnessLaunchSettings } from './production-harness.js';
 import type { ProductionHarnessRoute, ProductionHarnessLaunchSettings } from './production-harness.js';
 import type { HarnessCredentialDiagnostics } from './harness-credentials.js';
+import type { NativePlanningTools } from './native-documents.js';
 
 export interface ProductionHarnessInstallation {
   readonly credentials: HarnessCredentialDiagnostics;
   readonly codex?: Omit<CodexWorkRuntimeFactoryOptions, 'forRequest'> & {
-    readonly forRequest: (request: Parameters<CodexWorkRuntimeFactoryOptions['forRequest']>[0], launch: ProductionHarnessLaunchSettings | undefined) => ReturnType<CodexWorkRuntimeFactoryOptions['forRequest']>;
+    readonly forRequest: (request: Parameters<CodexWorkRuntimeFactoryOptions['forRequest']>[0], launch: ProductionHarnessLaunchSettings | undefined, tools?: NativePlanningTools) => ReturnType<CodexWorkRuntimeFactoryOptions['forRequest']>;
   };
   readonly claude?: Omit<Parameters<typeof createClaudeHarnessWorkRuntimeFactory>[0], 'forRequest'> & {
-    readonly forRequest: (request: Parameters<CodexWorkRuntimeFactoryOptions['forRequest']>[0], launch: ProductionHarnessLaunchSettings | undefined) => ReturnType<Parameters<typeof createClaudeHarnessWorkRuntimeFactory>[0]['forRequest']>;
+    readonly forRequest: (request: Parameters<CodexWorkRuntimeFactoryOptions['forRequest']>[0], launch: ProductionHarnessLaunchSettings | undefined, tools?: NativePlanningTools) => ReturnType<Parameters<typeof createClaudeHarnessWorkRuntimeFactory>[0]['forRequest']>;
   };
   readonly authorization?: ProductionHarnessRoute['authorization'];
   /** Existing readiness service for each installed native route; no inference/login. */
@@ -52,13 +53,13 @@ export async function productionHarnessOptions(dataRoot: string, installation?: 
   if (installation.codex) {
     const codex = installation.codex;
     routes.push({ runtimeId: 'codex', factory: context => createCodexWorkRuntimeFactory({ ...codex,
-      forRequest: request => codex.forRequest(request, productionHarnessLaunchSettings(context, request)) })(context), authorization: installation.authorization });
+      forRequest: (request, tools) => codex.forRequest(request, productionHarnessLaunchSettings(context, request), tools) })(context), authorization: installation.authorization });
     descriptors.push(codex.descriptor);
   }
   if (installation.claude) {
     const claude = installation.claude;
     routes.push({ runtimeId: 'claude-cli', factory: context => createClaudeHarnessWorkRuntimeFactory({ ...claude,
-      forRequest: request => claude.forRequest(request, productionHarnessLaunchSettings(context, request)) })(context), authorization: installation.authorization });
+      forRequest: (request, tools) => claude.forRequest(request, productionHarnessLaunchSettings(context, request), tools) })(context), authorization: installation.authorization });
     descriptors.push(claude.descriptor);
   }
   if (!routes.length) throw new RuntimeError('configuration', 'production_harness_routes_missing');

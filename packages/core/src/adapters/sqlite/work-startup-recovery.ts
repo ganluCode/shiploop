@@ -359,9 +359,9 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
         let limited = census.limited || rows.length > LIMIT || runs.length > LIMIT;
         const targets: WorkStartupRecoveryTarget[] = [];
         for (const row of rows.slice(0, LIMIT)) {
-          if (readPendingTaskPush(session, row.project_id, row.id)
+          if (!options?.isolatedRestore && (readPendingTaskPush(session, row.project_id, row.id)
             || readPendingTaskCommit(session, row.project_id, row.run_id)?.id === row.id
-            || readPendingTaskVerification(session, row.project_id, row.run_id)?.id === row.id) {
+            || readPendingTaskVerification(session, row.project_id, row.run_id)?.id === row.id)) {
             // Keep the stopped verification identity for an explicit delivery retry.
             // Quarantine still blocks dispatch; only the trusted resume path may
             // prove stop/source/approval, push, and finalize this same Attempt.
@@ -445,8 +445,9 @@ export function createSqliteWorkStartupRecoveryStore(session: SqliteStorageSessi
               revision = revision + 1, updated_at = ? WHERE project_id = ? AND id = ? AND execution_version = ?
                 AND execution_version < ${Number.MAX_SAFE_INTEGER}`)
               .run(timestamp, row.project_id, row.task_id, row.execution_version);
-            const historical = attempts.getAttempt(row.project_id, row.id);
-            if (terminal && !canRecoverFailedVerification(session, historical) && !canRecoverFailedRuntime(session, historical)) {
+            // Isolated restores only fence legacy attempts. No local execution or delivery may be authorized.
+            const historical = options?.isolatedRestore ? undefined : attempts.getAttempt(row.project_id, row.id);
+            if (terminal && (!historical || (!canRecoverFailedVerification(session, historical) && !canRecoverFailedRuntime(session, historical)))) {
               gaps.push('terminal_attempt_reconciliation_required');
             }
             else if (!terminal && changed.changes === 0) gaps.push('task_version_mismatch');

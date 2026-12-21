@@ -97,6 +97,9 @@ export class ClaudeStreamMapper {
     if (!Number.isSafeInteger(this.maxOutputBytes) || this.maxOutputBytes < 1 || this.maxOutputBytes > CLAUDE_STREAM_MAX_OUTPUT_BYTES) throw protocol('claude_output_limit_invalid');
   }
   get watermark(): number { return this.sequence; }
+  documentEvidence(item: { code: string; message: string }) {
+    return this.event('diagnostic', { kind: 'diagnostic', code: item.code, message: item.message });
+  }
   get failure(): RuntimeError | null { return this.firstError; }
   get usage(): RuntimeUsageReport | null {
     return normalizeClaudeUsage({ sessionId: this.nativeSessionId ?? this.request.sessionId,

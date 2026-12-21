@@ -75,6 +75,10 @@ it('exposes the actual managed root through HostClient and persists safe drafts 
   };
   const feature = await run(args);
   expect(feature.exitCode, feature.output).toBe(0);
+  const featureId = JSON.parse(feature.output).result.result.feature.id;
+  const audit = await run(['project', 'documents', '--project', f.projectId, '--feature', featureId, '--data-root', f.root, '--json']);
+  expect(audit.exitCode, audit.output).toBe(0);
+  expect(JSON.parse(audit.output).result).toMatchObject({ featureId, documents: [{ path: 'prd/test.md', role: 'prd' }], snapshots: [] });
   const repeated = await run(args);
   expect(repeated.exitCode, repeated.output).toBe(0);
   expect(JSON.parse(repeated.output).replayed).toBe(true);

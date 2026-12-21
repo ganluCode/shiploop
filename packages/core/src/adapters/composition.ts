@@ -317,6 +317,10 @@ import { createSqliteDocumentStore } from './sqlite/document-store.js';
 import { createDocumentService } from '../application/document-service.js';
 import type { DocumentService } from '../application/document-service.js';
 import { createManagedDocuments, type ManagedDocuments } from './sqlite/managed-documents.js';
+import { bindDesignCriteria } from '../application/design-bindings.js';
+import { checkFrozenDependencies } from '../application/managed-document-dependencies.js';
+import { mergeEffectiveSettings } from '../application/effective-settings.js';
+import { localTaskChecks } from '../ports/task-verification-policy.js';
 import { validatePlanningRequest } from '../ports/planning-candidates.js';
 import { createInputSourceFileReader } from './fs/input-source-files.js';
 import { createSqliteIntegrationPlanStore } from './sqlite/integration-plan-store.js';
@@ -993,6 +997,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       }),
     });
     const managedDocuments = createManagedDocuments({ session, dataRoot: basePathService.dataRoot(), documents: documentService, maintenanceGate,
+      repositoryRoot: async projectId => (await stateStore.getRepositoryBinding(projectId)).canonicalPath,
+      verifier: createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore, limits: { maxReadBytes: 2097152 } }),
       publisher: createArtifactPublisher({ artifacts: artifactStore, files: artifactFileStore,
         limits: { maxSizeBytes: 2097152, timeoutMs: 30000 } }) });
     const knowledgeQueryService = createKnowledgeQueryService({
@@ -1202,6 +1208,7 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 替换为真实权威读取并保持同一重核契约）。
     const executionPreflight = typeof object.executionReadiness === 'function'
       ? observeExecutionPreflight(createExecutionPreflight({ session, profileStore: projectProfileStore,
+        documentChanges: managedDocuments.changes,
         inspect: object.executionReadiness as NonNullable<CoreApplicationOptions['executionReadiness']>,
         readInput: async (projectId, artifactId) => (await createArtifactVerifier({ artifacts: artifactStore,
           files: artifactFileStore, limits: {maxReadBytes:4_000_000,maxReadMs:5000} }).readVerifiedContent(projectId, artifactId)).content,
@@ -1273,6 +1280,8 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
     // 不代表规划完成）。
     const planningStart: PlanningStartPort = executionDebug.instrument('planning', createPlanningStartService({
       assertCanDispatch() {
+        if (startupRecovery.blocked() && startupRecovery.state().reason !== 'workspace_reconciliation_required')
+          throw new PublicError('resource_busy', 'planning.start', undefined, { details: { reason: startupRecovery.state().reason } });
         /* Planner uses an isolated snapshot workspace. Historical interrupted
          * coding Attempts may keep execution recovery blocked, but planning is
          * admitted when the planning claim's own held/quarantined resource
@@ -2121,6 +2130,34 @@ export async function openCoreApplication(options: unknown): Promise<CoreApplica
       preparePlanningRetirement: input => dataRestoreIsolation ? Promise.resolve(undefined) : preparePlanningPreReleaseRecovery({session,input,dataRoot:basePathService.dataRoot(),
         inspect:async(projectId,baseline)=>(await workspaceInspectorForCall(projectId)).inspect(baseline),publish:publishWorkspaceEvidence}),
       afterPlanningRetirement:async()=>{await startupRecovery.retry();workExecution.start();},
+      hasManagedPrd: (projectId, featureId) => Boolean(session.database.prepare(
+        "SELECT 1 FROM feature_document_sources WHERE project_id=? AND feature_id=? AND role='prd'").get(projectId, featureId)),
+      async verifyManagedApproval(projectId, featureId, planDigest) {
+        const view = atomicStore.transact('ManagedDocuments.approve', tx => {
+          const { feature, tasks } = tx.getFeaturePlan(projectId, featureId);
+          if (feature.planDigest !== planDigest || !tasks.length) return;
+          const refs = feature.sourceRefs.filter(ref => tx.getArtifactInputRef(projectId, ref.artifactId)
+            .locator.startsWith('managed-documents/contexts/' + featureId + '/'));
+          const global = tx.getGlobalSettingsOrNull(), project = tx.getProjectSettingsOrNull(projectId);
+          const policy = mergeEffectiveSettings({ global: global && { scopeRevision: global.revision, payload: global.payload },
+            project: project && { scopeRevision: project.revision, payload: project.payload } }).policies.verification?.value;
+          const checks = Object.fromEntries(tasks.map(task => [task.id, localTaskChecks(policy ?? {}, task.id, featureId)
+            .filter(check => check.required).map(check => check.checkKey)]));
+          return { tasks, refs, checks };
+        });
+        if (!view) return;
+        const { tasks, refs, checks } = view;
+        if (refs.length !== 1) throw new PublicError('conflict', 'feature.plan.decide', undefined,
+          { details: { reason: 'managed_document_context_missing' } });
+        const artifact = await createArtifactVerifier({ artifacts: artifactStore, files: artifactFileStore,
+          limits: { maxReadBytes: 2097152 } }).readVerifiedContent(projectId, refs[0]!.artifactId);
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(artifact.content);
+        const data = JSON.parse(text);
+        if (data.featureId !== featureId || data.source !== 'managed-project-documents' || refs[0]!.contentHash !== artifact.contentHash)
+          throw new PublicError('conflict', 'feature.plan.decide', undefined, { details: { reason: 'managed_document_context_invalid' } });
+        await checkFrozenDependencies(text);
+        bindDesignCriteria(data.documents.filter((doc: { required: boolean }) => doc.required), tasks, checks);
+      },
       prepareFeatureDocuments: (principal, projectId, sources) => managedDocuments.checkSources(principal, projectId, sources),
       async refreshFeatureDocuments(principal, projectId, featureId, plan) {
         const captured = await managedDocuments.capture(principal, projectId, featureId);

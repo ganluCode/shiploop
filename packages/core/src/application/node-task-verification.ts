@@ -135,6 +135,7 @@ export interface NodeTaskVerificationResult {
     readonly reason: string | null;
     readonly resultId: string;
     readonly testCount: number | null;
+    readonly coveredDesigns?: readonly string[];
     readonly evidence: BaselineEvidence | null;
     /** Durable output reference retained when replaying a finalized batch. */
     readonly outputArtifactId?: string | null;
@@ -377,12 +378,18 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
         : records.some(item => item.status === 'failed') ? 'failed'
         : records.some(item => item.status !== 'passed') ? 'inconclusive' : 'passed';
       const identityStillCurrent = input.assertCurrentIdentity === undefined || await input.assertCurrentIdentity();
-      const finalStatus = identityStillCurrent ? status : 'inconclusive';
+      const covered = new Set(records.flatMap(item => item.coveredDesigns ?? []));
+      const ids = input.environmentSummary.designTestIds;
+      const uncovered = Array.isArray(ids) && ids.some(id => !covered.has(id));
+      const reviewFailed = status === 'passed' && (uncovered || (Array.isArray(input.environmentSummary.designFailures)
+        && input.environmentSummary.designFailures.length > 0));
+      const finalStatus = !identityStillCurrent ? 'inconclusive' : reviewFailed ? 'failed' : status;
       const reasons = records.map(item => item.reason);
       const reason = reasons.includes('stop_unconfirmed') ? 'stop_unconfirmed'
         : reasons.find(item => item === 'cancelled' || item === 'timed_out' || item?.endsWith('_deadline_reached'))
           ?? (identityStillCurrent ? reasons.find(item => item !== null) ?? null : 'source_changed');
-      const final = finalize(input, batch.revision, finalStatus as VerificationBatchTerminalStatus, reason);
+      const final = finalize(input, batch.revision, finalStatus as VerificationBatchTerminalStatus,
+        identityStillCurrent && reviewFailed ? (uncovered ? 'design_test_missing' : 'design_review_failed') : reason);
       return { batchId: input.batchId, status: final.status as NodeTaskVerificationResult['status'], results: records };
     } finally {
       registration?.complete();
@@ -426,6 +433,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
     let handle: CommandProcessHandle | undefined;
     let identityConfirmed = false;
     let testCount: number | null = null;
+    let coveredDesigns: string[] = [];
     try {
       request = {
         argv: [...check.argv], cwd: await options.resolveCwd(check.cwdRef),
@@ -455,6 +463,10 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       // 报告解析在输出流排空后完成（observeProtocol 的 report 是惰性 getter）：
       // 覆盖计数必须在采集后读取，否则收集到的 testCount 永远丢失。
       testCount = observed.report?.testCount ?? null;
+      if (check.required && observed.report) {
+        const tags = observed.report.targets.filter(target => /^design:[a-f0-9]{16}$/.test(target));
+        if (tags.length <= observed.report.testCount) coveredDesigns = tags.map(tag => tag.slice(7));
+      }
       const resultReason: CommandProcessReason | null = captured.processReason;
       if (!captured.stopConfirmed) reason = 'stop_unconfirmed';
       else if (resultReason === 'missing_command' || resultReason === 'permission_denied' || resultReason === 'spawn_failed') { status = 'error'; reason = resultReason; }
@@ -504,7 +516,7 @@ export function createNodeTaskVerificationExecutor(options: NodeTaskVerification
       stopConfirmed: captured?.stopConfirmed === true, exitCode: captured?.exitCode ?? null, testCount });
     return {
       checkKey: check.checkKey, status: saved.result.status, reason, resultId: saved.result.id,
-      testCount, evidence: captured,
+      testCount, evidence: captured, ...(coveredDesigns.length ? { coveredDesigns } : {}),
     };
   }
   return { start };

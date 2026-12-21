@@ -4624,6 +4624,17 @@ WHEN OLD.ended_at IS NOT NULL AND NEW.ended_at IS NOT OLD.ended_at
 BEGIN SELECT RAISE(ABORT, 'runs ended_at cannot be rewritten after settlement'); END;
 `;
 
+const DOCUMENT_DECISIONS_SQL = `
+CREATE TABLE document_decisions (
+  id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  feature_id TEXT NOT NULL, plan_digest TEXT NOT NULL, snapshot_digest TEXT NOT NULL,
+  principal_id TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE document_catalogs (
+  id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  paths_json TEXT NOT NULL
+);`;
+
 export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   {
     version: 1,
@@ -4778,4 +4789,5 @@ export const SQLITE_MIGRATIONS: readonly SqliteMigration[] = [
   { version: 87, sql: NOTIFICATION_DESTINATION_PROGRESS_SQL, checksum: sha256Hex(NOTIFICATION_DESTINATION_PROGRESS_SQL) },
   { version: 88, sql: PLANNING_CONCURRENCY_SQL, checksum: sha256Hex(PLANNING_CONCURRENCY_SQL) },
   { version: 89, sql: FEATURE_REPAIR_RECOVERY_SQL, checksum: sha256Hex(FEATURE_REPAIR_RECOVERY_SQL) },
+  { version: 90, sql: DOCUMENT_DECISIONS_SQL, checksum: sha256Hex(DOCUMENT_DECISIONS_SQL) },
 ];

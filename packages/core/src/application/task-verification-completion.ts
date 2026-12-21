@@ -156,6 +156,7 @@ export function createTaskVerificationCompletionService(deps: {
           outcome: classified.assessment.outcome,
           reason: classified.assessment.reason,
           failures: input.failures,
+          ...(classified.batch.environmentSummary.designFailures ? { designFailures: classified.batch.environmentSummary.designFailures } : {}),
         },
       }), 'utf8');
       const published = await deps.publisher.publishArtifact({

@@ -7,7 +7,7 @@
  * 测试文件自持 fixtures 列表与 afterEach 清理；本模块不注册任何测试。
  */
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect } from 'vitest';
 import type { CoreApplication } from '../../../packages/core/src/adapters/composition.ts';
@@ -146,6 +146,8 @@ export async function openF007Fixture(options: {
   /** P05-1 / F-010：提升 Run/Batch 尝试与启动上限（显式 resume 的新 Attempt 预算）。 */
   readonly attemptBudget?: number;
   readonly managedPrd?: string;
+  readonly managedDesign?: string;
+  readonly verifyDelivery?: boolean;
   readonly skipSeedWorkspace?: boolean;
   /** Trusted offline Phase route; descriptors remain explicit test substitutes. */
   readonly plannerRoute?: { runtime: string; provider: string; model: string };
@@ -187,6 +189,12 @@ export async function openF007Fixture(options: {
         return receipt;
       };
 
+      if (options.managedDesign !== undefined) {
+        mkdirSync(join(box.repoDirA, 'docs'), { recursive: true });
+        writeFileSync(join(box.repoDirA, 'docs/api.md'), '# API_VERSION');
+        git(['add', 'docs/api.md'], box.repoDirA);
+        git(['commit', '-m', 'fixture: versioned API design'], box.repoDirA);
+      }
       const registered = await submitCommand('project.register', {
         repositoryPath: box.repoDirA, displayName: 'P05-1 F-007', description: null, labels: [],
       }, { scope: { kind: 'registration' } }) as CommandReceipt & { result: { project: { id: string } } };
@@ -203,10 +211,25 @@ export async function openF007Fixture(options: {
         },
         ...(options.executionLimits ? { policies: { executionLimits: options.executionLimits } } : {}),
       }, { scope: { kind: 'global' } });
-      await submitCommand('settings.project.create', { schemaVersion: 2, policies: { verification: planningVerificationPolicy } }, { scope });
+      const verification = options.verifyDelivery ? { ...planningVerificationPolicy, featureChecks: ['unit-core'],
+        checkDefinitions: planningVerificationPolicy.checkDefinitions.map(check => ({ ...check, argv: [process.execPath, '-e',
+          "const coverage=require('./schema.test.cjs');console.log('SHIPLOOP_NODE_CHECK_RESULT='+JSON.stringify({schemaVersion:1,protocol:'shiploop.node-check',collected:true,testCount:1+coverage.length,targets:['unit-core',...coverage]}))"] })) } : planningVerificationPolicy;
+      await submitCommand('settings.project.create', { schemaVersion: 2, policies: { verification,
+        ...(options.verifyDelivery ? { deliveryPolicy: { commitMode: 'task_and_feature',
+          gitIdentity: { name: 'Fixture', email: 'test@example.org', confirmed: true } } } : {}) } }, { scope });
+      if (options.verifyDelivery) {
+        const detected = await submitCommand('project.profile.detect', {}, { scope });
+        if (detected.status !== 'completed') throw new Error('profile detection failed');
+        await submitCommand('project.profile.confirm', { profile: (detected.result as { profile: unknown }).profile },
+          { scope, expectedRevision: 1 });
+      }
       await submitCommand('phase.create', { id: 'phase-1', title: 'P05-1', description: null, labels: [] }, { scope });
       if (options.managedPrd !== undefined) await core.managedDocuments.writeDraft(owner, projectId,
         { path: 'prd/feature.md', content: options.managedPrd });
+      if (options.managedDesign !== undefined) await core.managedDocuments.writeDraft(owner, projectId,
+        { path: 'design.md', content: options.managedDesign });
+      if (options.managedDesign !== undefined) await core.managedDocuments.writeDraft(owner, projectId,
+        { path: 'ui/详情.md', content: '# OPTIONAL_UI' });
       const featureRow = await submitCommand('feature.plan.import', {
         ...(options.managedPrd === undefined ? {} : { documents: [{ path: 'prd/feature.md', role: 'prd' }] }),
         phaseId: 'phase-1', plan: {
@@ -219,7 +242,7 @@ export async function openF007Fixture(options: {
       const attempts = options.attemptBudget ?? 1;
       if (options.deferInitialDispatch) core.workExecution.enterQuiesce();
       const planningReceipt = await submitCommand(PLANNING_START_OPERATION, {
-        ...(options.managedPrd === undefined ? {} : { managedDocuments: true }),
+        ...(options.managedPrd === undefined || options.verifyDelivery ? {} : { managedDocuments: true }),
         schemaVersion: 1, projectId, phaseId: 'phase-1', featureId, requirementRefs: [],
         constraints: ['不改变既有公开接口'],
         acceptance: { criteria: ['候选包含 Task 拆分与验收'] },

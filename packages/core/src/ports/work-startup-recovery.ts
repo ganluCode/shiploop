@@ -34,7 +34,7 @@ export interface WorkStartupRecoveryStore {
   fenceFailedVerificationTargets?(projectId: string, targetKind: 'run' | 'batch' | 'feature',
     targetId: string): readonly WorkStartupRecoveryTarget[];
   /** Short transaction: scan, quarantine and revoke old write eligibility before process I/O. */
-  fence(options?: { readonly recoverUnstartedPlannerStops?: boolean }): { readonly targets: readonly WorkStartupRecoveryTarget[]; readonly limited: boolean;
+  fence(options?: { readonly recoverUnstartedPlannerStops?: boolean; readonly isolatedRestore?: boolean }): { readonly targets: readonly WorkStartupRecoveryTarget[]; readonly limited: boolean;
     readonly retained: boolean; readonly dispatchBlocked?: boolean; readonly reconcilable: readonly WorkStartupRecoveryEvidence[] };
   /** Resume Artifact publication from the durable observation, without repeating stop I/O. */
   readObservation(target: WorkStartupRecoveryTarget): WorkStartupRecoveryEvidence | null;

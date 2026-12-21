@@ -9,7 +9,8 @@ export async function startProductionPlanningBridge(bridge: WorkToolBridge) {
     const auth = request.headers.authorization;
     const expected = Buffer.from(`Bearer ${token}`);
     const supplied = Buffer.from(typeof auth === 'string' ? auth : '');
-    if (request.method !== 'POST' || request.url !== '/v1/work/tools' || supplied.length !== expected.length
+    const documents = request.url === '/v1/work/documents' && !!bridge.documents;
+    if (request.method !== 'POST' || (!documents && request.url !== '/v1/work/tools') || supplied.length !== expected.length
       || !timingSafeEqual(supplied, expected)) { response.writeHead(403).end(); return; }
     try {
       const chunks: Buffer[] = [];
@@ -20,6 +21,11 @@ export async function startProductionPlanningBridge(bridge: WorkToolBridge) {
         chunks.push(bytes);
       }
       const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (documents) {
+        const page = await bridge.documents!(value);
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(page));
+        return;
+      }
       const result = await bridge.invoke(value);
       const status = 'status' in result && result.status === 'rejected'
         ? result.error.code === 'forbidden' ? 403 : result.error.code === 'not_found' ? 404 : result.error.code === 'conflict' ? 409 : 400 : 200;

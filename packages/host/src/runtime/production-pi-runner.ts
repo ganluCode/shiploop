@@ -21,6 +21,8 @@ import { createWorkToolClient } from '../client/work-tool-client.js';
 import { getRuntimePromptTemplates } from './prompt-templates.js';
 import { productionGitAgentRequest } from './pi-git-agent-adapter.js';
 import { createProjectDocumentTool, parseProjectDocumentSnapshot } from './production-project-documents.js';
+import { createProjectDocumentGate } from './project-document-gate.js';
+import { createDesignReview, designReviewInput } from './design-review.js';
 import {createRequiredInputTools} from './production-required-inputs.js';
 import { productionThinkingOptions } from './production-pi-thinking.js';
 import { configureProductionPiNetwork } from './production-pi-network.js';
@@ -107,6 +109,12 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         || !isDeepStrictEqual(documentContext.identity, request.identity))) throw new Error('production_document_context_unbound');
       const documents = documentContext ? parseProjectDocumentSnapshot(JSON.stringify(documentContext.documents), request.featureId) : undefined;
       const gitAgent = productionGitAgentRequest(manifest, request);
+      const cwd = await realpath(bootstrap.cwd);
+      const { criteria, targets } = bootstrap.review ?? designReviewInput(manifest, request.featureId);
+      const review = documents?.source === 'managed-project-documents' && !gitAgent && request.prompt.kind !== 'planning-prompt'
+        && criteria.length ? createDesignReview(cwd, criteria, targets) : undefined;
+      const gate = documents && !gitAgent && (documents.source === 'managed-project-documents' || documents.mapping)
+        ? createProjectDocumentGate(documents, criteria, review) : undefined;
       const codemode = !gitAgent && bootstrap.config.execution?.codemode !== false;
       const locale = manifest.locale ?? manifest.promptTemplates?.locale ?? 'zh-CN';
       const requiredRefs = bootstrap.requiredInputs ?? manifest.requiredInputs ?? [];
@@ -186,7 +194,6 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         }).catch(() => undefined);
         return response;
       };
-      const cwd = await realpath(bootstrap.cwd);
       const agentDir = join(bootstrap.dataRoot, 'pi/sessions', createHash('sha256').update(request.invocationId).digest('hex'));
       await mkdir(agentDir, { recursive: true, mode: 0o700 });
       const settingsManager = sdk.SettingsManager.inMemory({ compaction: { enabled: false }, cacheWarming: 'off',
@@ -217,12 +224,18 @@ export async function runProductionPiRunner(path: string): Promise<void> {
           repositoryHead: documents.repositoryHead,
           mapping: documents.mapping && { path: documents.mapping.path, sha256: documents.mapping.sha256 },
           documents: documents.documents.map(({ content: _content, ...entry }) => entry),
-          missing: documents.missing, omissions: documents.omissions }),
+          missing: documents.missing, omissions: documents.omissions, discoveryTruncated: documents.discoveryTruncated }),
         evidence: JSON.stringify({ artifact: bootstrap.projectDocuments, capturedAtUtcMs: documentContext.capturedAtUtcMs,
           captureStage: documentContext.sourceArtifact ? 'frozen-planning-input' : 'invocation-start',
           ...(documentContext.sourceArtifact ? { sourceArtifact: documentContext.sourceArtifact } : {}),
           taskInputManifest: request.inputManifest.artifactId }),
       }));
+      if (review) projectContext.push((locale === 'zh-CN'
+        ? '最后一次写入或命令执行后，逐条对照冻结设计、实际代码和测试，按 1 开始的序号调用 review_design。每项指出具体行为和边界条件，附实现和断言原文。代码有偏差先修复。漏项、证据不符或再次修改后未复核均触发返工。'
+        : 'After the last write or command call review_design for every item (1-based). Check behavior and edge cases against frozen designs. Cite exact implementation and test assertions. Correct deviations. Missing or stale reviews require rework.')
+        + '\nEach criterion needs a distinct executed test. Include the exact tag in its test title. Custom node-check reporters must include design:<id> in targets for each passing test.\n'
+        + JSON.stringify(review.items.map(criterion => ({ criterion,
+          tag: '[design:' + createHash('sha256').update(criterion).digest('hex').slice(0,16) + ']' }))));
       const resourceLoader = new sdk.DefaultResourceLoader({ cwd, agentDir, settingsManager,
         noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         extensionFactories: codemode ? [sdk.createCodemodeExtension({ models: false })] : [],
@@ -230,6 +243,7 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         appendSystemPrompt: projectContext });
       await resourceLoader.reload();
       const customTools: PiSubmissionToolDefinition[] = [
+        ...(review ? [review.tool] : []),
         ...(gitAgent ? [] : requiredInputs.tools),
         ...(documents ? [createProjectDocumentTool(documents, templates)] : []),
         ...(gitAgent ? createProductionGitAgentTools({ cwd, deadline, signal, promptTemplates: templates, writablePaths: gitAgent.authorization.writablePaths })
@@ -245,8 +259,20 @@ export async function runProductionPiRunner(path: string): Promise<void> {
       if (request.prompt.kind === 'planning-prompt') {
         if (!bootstrap.planningBridge || request.identity.purpose !== 'work') throw new Error('production_planning_bridge_not_assembled');
         const client = createWorkToolClient(bootstrap.planningBridge);
+        if (documents?.source === 'managed-project-documents') {
+          const index = customTools.findIndex(tool => tool.name === 'read_project_document');
+          customTools[index] = createProjectDocumentTool(documents, templates, client.documents);
+          customTools.push({ name: 'search_project_documents', label: '搜索公共文档', executionMode: 'sequential',
+            description: 'Search project Markdown paths and contents. Use an empty query to browse. Continue with the same query and nextCursor even for empty pages until null. Read relevant paths using read_project_document.',
+            parameters: { type: 'object', properties: { query: { type: 'string', maxLength: 128 }, cursor: { type: 'integer', minimum: 0 } },
+              required: ['query'], additionalProperties: false },
+            async execute(_id, input) {
+              const result = await client.documents(input);
+              return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+            } });
+        }
         customTools.splice(0, customTools.length, ...customTools.filter(tool =>
-          ['read_file', 'list_files', 'search_files', 'search_content', 'read_project_instructions', 'read_project_document','read_required_input','report_input_blocked'].includes(tool.name)),
+          ['read_file', 'list_files', 'search_files', 'search_content', 'read_project_instructions', 'read_project_document','search_project_documents','read_required_input','report_input_blocked'].includes(tool.name)),
         createPlanningCandidateSubmitTool({ invoke: client.invoke, identity: request.identity, promptTemplates: templates,
           projectId: request.projectId, invocationId: request.invocationId, executionVersion: request.executionVersion,
           nowIso: () => new Date((bootstrap.hostTimeUtcMs ?? runnerStartedAt) + Date.now() - runnerStartedAt).toISOString() }));
@@ -257,12 +283,17 @@ export async function runProductionPiRunner(path: string): Promise<void> {
         permissionGrants: [], isolationModes: ['trusted_project'],
         requestRetryPolicy: gitAgent ? { ...mappedRetry.policy, maxRetries: 0, maxTotalRetries: 0 } : mappedRetry.policy,
         assembly: { agentDir, resolveWorkingDirectory: () => cwd, inputReader,
+          ...(gate ? { documentGate: gate } : {}),
           extensionTools: codemode ? ['codemode'] : [],
           credentialRef: { kind: 'trusted-resolution', id: `pi:${provider.id}` }, resourceLoader,
           settingsManager, modelRuntime, resolveModel: () => model,
           resolveThinkingLevel: () => clampThinkingLevel(model, bootstrap.config.execution?.thinkingLevel ?? 'off'), resolveSubmissionTools: () => customTools } });
       const handle=await pi.adapter.start(request, signal);
-      return {...handle,result:handle.result.then(result=>requiredInputs.guardResult(validateRuntimeExecutionResult(result)))};
+      return { ...handle, result: handle.result.then(result => {
+        const checked = requiredInputs.guardResult(validateRuntimeExecutionResult(result));
+        return checked.terminal === 'completed' && gate?.missing().length
+          ? { ...checked, terminal: 'failed' as const, reason: 'project_document_read_required', exitCode: 1 } : checked;
+      }) };
     } },
   });
   } finally { await logging.close().catch(() => false); }

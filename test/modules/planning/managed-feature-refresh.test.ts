@@ -21,6 +21,10 @@ it('refreshes only a draft Feature own managed requirements and preserves Task i
     expect(imported.status).toBe('completed');
     const featureId = (imported as { result: { feature: { id: string } } }).result.feature.id;
     const before = f.query('SELECT execution_config FROM tasks WHERE id=?', 'refresh-task');
+    const original = f.query('SELECT plan_digest FROM features WHERE id=?', featureId);
+    await expect(submit('feature.plan.decide', { featureId, planDigest: original.plan_digest,
+      decision: 'approve', reason: 'missing snapshot' }, 1))
+      .rejects.toMatchObject({ details: { reason: 'managed_document_context_missing' } });
     const commandId = randomUUID();
     const payload = { featureId, plan, managedDocuments: true };
     const refreshed = await submit('feature.plan.revise', payload, 1, commandId);

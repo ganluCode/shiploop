@@ -107,7 +107,11 @@ export function classifyStoredCodeAttempt(
       return [check.checkKey, { status: 'incomplete' as const }];
     }
   }));
-  const consistentStatus = batch.status === 'passed'
+  const designFailures = batch.environmentSummary.designFailures;
+  const designFailed = batch.status === 'failed' && Array.isArray(designFailures)
+    && (designFailures.length > 0 || (Array.isArray(batch.environmentSummary.designTestIds) && batch.environmentSummary.designTestIds.length > 0))
+    && results.length > 0 && results.every(check => check.status === 'passed');
+  const consistentStatus = batch.status === 'passed' || designFailed
     ? results.every(check => check.status === 'passed')
     : batch.status === 'failed' && results.some(check => check.status === 'failed');
   const machine = {
@@ -118,10 +122,13 @@ export function classifyStoredCodeAttempt(
       requiredCheckKeys: batch.checkSnapshot.filter(check => check.required).map(check => check.checkKey),
     },
   } satisfies MachineVerificationInput;
-  const assessment = classifyCodeAttempt(machine, failures);
+  const verified = classifyCodeAttempt(machine, failures);
+  const assessment = designFailed && verified.outcome === 'passed'
+    ? { outcome: 'code_failure' as const, reason: designFailures.length ? 'design_review_failed' : 'design_test_missing', failedCheckKeys: [] } : verified;
   const { humanReview: _humanReview, ...observation } = machine;
   const observationDigest = createHash('sha256').update(stableStringify({
     ...observation, results: [...results].sort((a, b) => a.checkKey.localeCompare(b.checkKey)), failures,
+    ...(designFailed ? { designFailures } : {}),
   })).digest('hex');
   return { assessment, observationDigest, batch };
 }

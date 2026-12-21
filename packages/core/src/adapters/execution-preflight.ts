@@ -16,14 +16,18 @@ import { validatePlanningCandidatePayload } from '../ports/planning-candidates.j
 import { bindPlanningTaskIdentities } from '../application/planning-task-identities.js';
 import { createHash } from 'node:crypto';
 import { readUncreatedWorkspaceProof } from './sqlite/uncreated-workspace.js';
+import { checkFrozenDependencies } from '../application/managed-document-dependencies.js';
+import { bindDesignCriteria } from '../application/design-bindings.js';
+import { PublicError } from '../ports/commands.js';
 
 export function createExecutionPreflight(options: { session: SqliteStorageSession; profileStore: ProjectProfileStore;
   inspect: ExecutionReadinessProbe;
+  documentChanges?: import('./sqlite/managed-documents.js').ManagedDocuments['changes'];
   readInput?: (projectId: string, artifactId: string) => Promise<Uint8Array>;
   inspectResources?: (projectId: string) => Promise<unknown> }): ExecutionPreflight {
   const views = createSqlitePlanAccess(options.session, { profileStore: options.profileStore });
   const state = createSqliteStateAccess(options.session);
-  return async (projectId, featureIds) => {
+  return async (projectId, featureIds, context) => {
     const issues: ExecutionPreflightIssue[] = [];
     for (const featureId of [...new Set(featureIds)]) {
       const add = (stage: string, reason: string, taskId?: string, inputPath?: string) => {
@@ -116,12 +120,35 @@ export function createExecutionPreflight(options: { session: SqliteStorageSessio
             if (input.locator.startsWith('managed-documents/contexts/')) {
               if (managedContext !== undefined) add('documents', 'managed_document_context_ambiguous');
               managedContext = new TextDecoder('utf-8', {fatal:true}).decode(content);
+              try {
+                await checkFrozenDependencies(managedContext);
+                const snapshot = JSON.parse(managedContext);
+                if (snapshot.designBindings) {
+                  const bindings = bindDesignCriteria(snapshot.documents, view.tasks, taskCheckBindings(policy ?? {}, featureId) ?? {});
+                  const canonical = (items: typeof bindings) => JSON.stringify([...items].sort((a,b) =>
+                    a.taskId.localeCompare(b.taskId) || a.criterionId.localeCompare(b.criterionId)));
+                  if (canonical(bindings) !== canonical(snapshot.designBindings)) add('documents', 'design_bindings_changed');
+                }
+              }
+              catch (error) {
+                const details = error instanceof PublicError ? error.details : undefined;
+                add('documents', typeof details?.reason === 'string' ? details.reason : 'managed_document_context_invalid',
+                  undefined, typeof details?.target === 'string' ? details.target : undefined);
+              }
+              if (!context?.runId && options.documentChanges) {
+                const diff = await options.documentChanges(projectId, featureId, managedContext);
+                if (diff.pending) add('documents', 'managed_documents_changed', undefined, diff.changes[0]?.path);
+              }
             }
           }
         } catch (error) {
           add('input', 'required_input_unavailable');
           debugEvent('entry.input.failure', { projectId, featureId }, 'error', error);
         }
+      }
+      if (!managedContext && options.readInput && options.session.database.prepare(
+        "SELECT 1 FROM feature_document_sources WHERE project_id=? AND feature_id=? AND role='prd'").get(projectId, featureId)) {
+        add('documents', 'managed_document_context_missing');
       }
       try { await options.inspectResources?.(projectId); } catch { add('resources', 'selected_resources_invalid'); }
       const binding = state.getRepositoryBinding(projectId);

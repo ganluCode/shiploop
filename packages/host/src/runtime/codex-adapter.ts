@@ -7,12 +7,16 @@ import type { HarnessAdapter, HarnessHandle, HarnessPreparedExecution, HarnessSe
 import { createHarnessProcessLauncher } from 'shiploop-core/assembly';
 import type { HarnessProcess } from 'shiploop-core/assembly';
 import { createCodexPreparation } from './codex-preparation.js';
+import { prepareNativeDocuments, type NativeDocuments } from './native-documents.js';
 import type { CodexPreparationOptions } from './codex-preparation.js';
 import { CodexJsonlDecoder, createCodexEventProjector } from './codex-runner-protocol.js';
 import type { CodexDecodedValue, CodexStderrDiagnostic } from './codex-runner-protocol.js';
 import { PiRunnerEventChannel, normalizePiRunnerEvent } from './pi-runner-protocol.js';
 
 export interface CodexAdapterOptions {
+  readonly documents?: NativeDocuments;
+  readonly documentReader?: import('shiploop-core/assembly').WorkRuntimeContext['reader'];
+  readonly bindPlanningTool?: import('shiploop-core/assembly').WorkRuntimeContext['bindPlanningTool'];
   /** Trusted Attempt-scoped security assembly; never deserialized from project/model input. */
   readonly preparation: (request: RuntimeExecutionRequest) => CodexPreparationOptions;
   readonly process: CommandProcessPort;
@@ -28,7 +32,7 @@ const failure = (reason: string) => new RuntimeError('protocol', reason);
 const unknownStop = (): RuntimeStopEvidence => ({ schemaVersion: 1, confirmed: false,
   checkedAtUtc: new Date().toISOString(), detail: 'codex_resources_stop_unknown' });
 type Prepared = { preparation: ReturnType<typeof createCodexPreparation>; digest: string; input: string;
-  executableIdentity: string; deadline: number };
+  executableIdentity: string; deadline: number; documents?: NativeDocuments; cwd: string };
 
 /** No eviction: even failed/unknown launches retain their admission until Core retires
  * this trusted scope. This table provides no cross-Host-restart or commandId guarantee.
@@ -52,11 +56,12 @@ export function createCodexAdapter(options: CodexAdapterOptions): HarnessAdapter
       const deadline = Date.now() + request.limits.timeoutMs;
       const configuration = configure(request);
       const executableIdentity = configuration.executableIdentity;
-      const preparation = createCodexPreparation(configuration);
+      const documents = options.documents ?? await prepareNativeDocuments(request, options.documentReader?.(request), options.bindPlanningTool);
+      const preparation = createCodexPreparation(configuration, documents?.suffix);
       const prepared = await preparation.prepare(request);
       const command = await preparation.command(prepared, prepared.request);
       owned.set(prepared, { preparation, digest: hash([prepared, command, executableIdentity]), input: hash(prepared.request),
-        executableIdentity, deadline });
+        executableIdentity, deadline, documents, cwd: command.cwd });
       return prepared;
     },
     async start(prepared) {
@@ -88,6 +93,7 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
   const resumed = recovery.nativeId !== null;
   const inherited = new Set(recovery.inheritedEventIds);
   const seen = new Map<string, string>();
+  let finalText = '';
   const projector = createCodexEventProjector({ request: r, eventIdentityPrefix: `codex.${r.invocationId}` });
   const decoder = new CodexJsonlDecoder({ maxLineBytes: Math.min(16_384, r.limits.maxOutputBytes),
     maxOutputBytes: r.limits.maxOutputBytes, maxEvents: r.limits.maxEvents, queueSize: r.limits.maxEvents });
@@ -143,6 +149,10 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
           throw failure('codex_event_after_terminal');
         }
         for (const projected of projector.project([value])) {
+          if (state.documents && value.type === 'item.completed') {
+            const item = value.item as { text?: unknown } | undefined;
+            finalText = projected.event.kind === 'message' && typeof item?.text === 'string' ? item.text : '';
+          }
           const projectedEvent = projected.event;
           const event = normalizePiRunnerEvent(resumed && recovery.usageScope === 'unknown' && projectedEvent.payload.kind === 'usage'
             ? { ...projectedEvent, payload: { ...projectedEvent.payload, usage: { ...projectedEvent.payload.usage, coverage: 'unknown' } } }
@@ -170,6 +180,16 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
     if (!issue && (outcome.signal !== null || outcome.exitCode !== 0)) fail('codex_process_exit');
     if (!issue && projector.terminalState() !== 'completed') fail(projector.terminalState() === null ? 'codex_missing_terminal' : 'codex_native_failure');
     if (!issue && projector.gaps().length) fail('codex_recording_gap');
+    if (!issue && state.documents) {
+      for (const payload of await state.documents.evidence(state.cwd, finalText)) {
+        const sequence = (lastEventSequence ?? 0) + 1;
+        if (sequence > r.limits.maxEvents || !channel.push({ schemaVersion: 1, kind: 'diagnostic',
+          sequence, eventId: `codex.${r.invocationId}.${sequence}`, occurredAtUtc: new Date().toISOString(),
+          payload: payload as RuntimeEvent['payload'] })) { fail('codex_event_backpressure'); break; }
+        lastEventSequence = sequence;
+      }
+      finalText = '';
+    }
     terminal = true; channel.close();
     return Object.freeze({ schemaVersion: 1 as const,
       terminal: outcome.reason === 'timed_out' ? 'timed_out' as const : outcome.reason === 'cancelled' ? 'cancelled' as const : issue ? 'failed' as const : 'completed' as const,
@@ -179,7 +199,7 @@ function connect(prepared: HarnessPreparedExecution, state: Prepared, current: (
     terminal = true; channel.close();
     throw error instanceof RuntimeError ? error : new RuntimeError('process', 'codex_process_lost');
   });
-  void result.catch(() => undefined);
+  void result.finally(() => state.documents?.close()).catch(() => undefined);
   // Group exit alone is not proof that all registered native/tool resources have stopped.
   // F-006 adds the existing independent Core resource verifier, never protocol inference.
   const stopped = launchReady.then(async process => { await process.stopped; return unknownStop(); }, unknownStop);

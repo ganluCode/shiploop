@@ -891,8 +891,18 @@ export interface ApprovePhaseDeliveryInput extends Omit<FinalizeBatchInput,'repa
 
 /** HostClient 应用面方法集（connectToHost 返回对象的一部分）。 */
 export interface HostClientApplication {
-  getProjectDocuments(projectId: string, featureId?: string): Promise<{ schemaVersion: 1; projectId: string; workingDirectory: string;
-    featureId?: string; documents?: readonly { path: string; role: string }[] }>;
+  keepFrozenDocuments(projectId: string, featureId: string, decisionDigest: string): Promise<{ featureId: string; decisionDigest: string; keptFrozen: true }>;
+  getProjectDocuments(projectId: string, featureId?: string, includeSnapshots?: boolean): Promise<{ schemaVersion: 1; projectId: string; workingDirectory: string;
+    featureId?: string; documents?: readonly { path: string; role: string }[];
+    snapshots?: readonly { id: string; stage: string; digest: string; readsTruncated: boolean; discoveryTruncated: boolean;
+      drift: null | { pending: boolean; decisionDigest: string; additions: string[]; confirmedAt: number | null;
+        changes: { path: string; previous: string | null; current: string | null }[] };
+      documents: readonly {
+      path: string; role: string; version: number | null; sha256: string; required: boolean; referencedBy: string | null; taskIds: string[];
+      changed: boolean | null; reads: readonly { runId: string; attemptId: string; readAt: number }[];
+      deliveries: readonly { runId: string; attemptId: string; readAt: number }[];
+      bindings: readonly { taskId: string; criterionId: string; criterion: string; checkKeys: string[] }[];
+    }[] }[] }>;
   writeProjectDocument(projectId: string, input: { path: string; content: string; expectedHash?: string }): Promise<{ path: string; sha256: string; status: string }>;
   searchKnowledge(projectId: string, input: KnowledgeSearchInput): Promise<KnowledgeSearchResultSet>;
   readKnowledge(projectId: string, input: Omit<KnowledgeReadInput, 'projectId'>): Promise<KnowledgeReadResult>;
@@ -3078,15 +3088,36 @@ export function createHostClientApplication(context: AppClientContext): HostClie
   }
 
   return {
-    async getProjectDocuments(projectId, featureId) {
+    async getProjectDocuments(projectId, featureId, includeSnapshots = false) {
       const op = 'documents.locations';
       const id = requireProjectId(op, projectId);
-      const value = await getJson(op, `${PROJECTS_ROUTE}/${id}/documents${featureId === undefined ? '' : `?featureId=${encodeURIComponent(requireStableIdInput(op, featureId, 'featureId'))}`}`) as
-        { schemaVersion: 1; projectId: string; workingDirectory: string; featureId?: string; documents?: { path: string; role: string }[] };
+      const query = new URLSearchParams();
+      if (featureId !== undefined || includeSnapshots) query.set('featureId', requireStableIdInput(op, featureId, 'featureId'));
+      if (includeSnapshots) query.set('includeSnapshots', 'true');
+      const value = await getJson(op, `${PROJECTS_ROUTE}/${id}/documents${query.size ? '?' + query : ''}`) as
+        Awaited<ReturnType<HostClientApplication['getProjectDocuments']>>;
       if (!value || value.schemaVersion !== 1 || value.projectId !== id || typeof value.workingDirectory !== 'string'
         || !value.workingDirectory.startsWith('/') || Object.keys(value).sort().join() !== (featureId === undefined
-          ? 'projectId,schemaVersion,workingDirectory' : 'documents,featureId,projectId,schemaVersion,workingDirectory')
+          ? 'projectId,schemaVersion,workingDirectory' : includeSnapshots
+            ? 'documents,featureId,projectId,schemaVersion,snapshots,workingDirectory'
+            : 'documents,featureId,projectId,schemaVersion,workingDirectory')
+        || includeSnapshots && (!Array.isArray(value.snapshots) || value.snapshots.some(snapshot =>
+          !snapshot || !['planner', 'feature'].includes(snapshot.stage) || !/^[a-f0-9]{64}$/.test(snapshot.digest)
+          || !Array.isArray(snapshot.documents) || snapshot.documents.length > 128))
         || featureId !== undefined && (value.featureId !== featureId || !Array.isArray(value.documents))) throw new HostProtocolError('response_malformed', op);
+      return value;
+    },
+    async keepFrozenDocuments(projectId, featureId, decisionDigest) {
+      const op = 'documents.write';
+      context.assertOpen(op);
+      const id = requireProjectId(op, projectId);
+      requireStableIdInput(op, featureId, 'featureId');
+      const response = await requestLoopbackJson({ port, token, method: 'POST', path: `${PROJECTS_ROUTE}/${id}/documents/keep-frozen`,
+        operation: op, body: { featureId, decisionDigest }, connectTimeoutMs: context.connectMs, overallTimeoutMs: requestBudget(), maxResponseBytes: MAX_APP_BODY_BYTES });
+      if (response.statusCode !== 200) throw mapErrorResponse(response.statusCode, response.json, op);
+      const value = response.json as { featureId: string; decisionDigest: string; keptFrozen: true };
+      if (!value || value.featureId !== featureId || value.decisionDigest !== decisionDigest || value.keptFrozen !== true)
+        throw new HostProtocolError('response_malformed', op);
       return value;
     },
     async writeProjectDocument(projectId, input) {

@@ -6,6 +6,7 @@ type HarnessPrivateContext = ConnectionArguments[1];
 type HarnessProcessLauncher = ConnectionArguments[2];
 import { ClaudeStreamDecoder, ClaudeStreamMapper } from './claude-stream-protocol.js';
 import { normalizeClaudeResult } from './claude-result-normalization.js';
+import { claudeDocuments } from './native-documents.js';
 
 export interface ClaudeHarnessConnectionOptions {
   readonly request: RuntimeExecutionRequest; readonly context: HarnessPrivateContext; readonly deadline: number;
@@ -24,6 +25,8 @@ function failure(reason: string, kind: ConstructorParameters<typeof RuntimeError
 /** Claude native connector: start prepares a handle; first send owns the only launch and input delivery. */
 export async function createClaudeHarnessConnection(options: ClaudeHarnessConnectionOptions): Promise<HarnessHandle> {
   const { request } = options;
+  const documents = claudeDocuments.get(options.context);
+  let finalText = '';
   // Native continuation has no verified resume-specific isolation or managed source
   // handoff yet. Never silently start a new process for a selected source.
   if (request.recovery.mode !== 'new' && request.recovery.source !== undefined) {
@@ -51,12 +54,13 @@ export async function createClaudeHarnessConnection(options: ClaudeHarnessConnec
   const launchOnce = (): Promise<ClaudeProcess> => launched ??= Promise.resolve().then(async () => {
     if (cancelled) throw failure('claude_cancelled');
     const started = await options.launch.start({ context: options.context, deadline: options.deadline, commandTimeoutMs: request.limits.timeoutMs,
-      maxOutputBytes: request.limits.maxOutputBytes, stdin: Buffer.from(options.context.prompt), signal: options.signal,
+      maxOutputBytes: request.limits.maxOutputBytes, stdin: Buffer.from(options.context.prompt + (documents?.suffix ?? '')), signal: options.signal,
       onOutput: async output => {
         if (output.stream === 'stderr') return;
         try {
           for (const record of decoder.push(output.bytes)) {
             const mapped = mapper.accept(record); for (const event of mapped.events) emit(event);
+            if (documents && mapped.result) finalText = (record as { result: string }).result;
           }
         } catch (cause) {
           if (protocolFailure === null) protocolFailure = cause instanceof RuntimeError ? cause : failure('claude_protocol_failed', 'protocol');
@@ -73,6 +77,10 @@ export async function createClaudeHarnessConnection(options: ClaudeHarnessConnec
     if (protocolFailure !== null || mapper.failure !== null || outputFacts.reason !== null) await stopProcess(started);
     resolveStopped({ schemaVersion: 1, confirmed: stopFacts.confirmed, checkedAtUtc: new Date().toISOString(), detail: stopFacts.confirmed ? null : 'claude_process_stop_unconfirmed' });
     const native = protocolFailure === null && mapper.failure === null ? mapper.finish() : null;
+    if (documents && native?.terminal === 'completed' && facts.exitCode === 0 && !cancelled && !outputFacts.reason && !facts.reason) {
+      for (const item of await documents.evidence(options.context.cwd, finalText)) emit(mapper.documentEvidence(item));
+      finalText = '';
+    }
     const normalized = await normalizeClaudeResult({ sessionId: request.sessionId,
       native: native ? { sessionId: native.providerSessionId ?? request.sessionId, terminal: native.terminal, reason: native.reason, text: null, usage: native.usage, exitCode: native.exitCode, signal: native.signal, durationMs: native.durationMs } : null,
       process: { exitCode: facts.exitCode, signal: facts.signal, durationMs: null, timedOut: facts.reason === 'timed_out', cancelRequested: cancelled },

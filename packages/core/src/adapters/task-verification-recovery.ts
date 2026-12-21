@@ -50,13 +50,20 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
     const resources = deps.resources.readForRecovery(identity);
     const stop = resources.leases.length === 3 && await deps.stopVerifier.verify(resources, 'observe');
     if (!stop) fail('verification_stop_unconfirmed');
-    const batch = verification.getVerificationBatch(projectId, saved.batchId);
-    if (!settled) assertVerificationReuseIdentity(batch, batch.codeDigest);
+    const prior = saved.batchId ? verification.getVerificationBatch(projectId, saved.batchId) : undefined;
+    if (!settled && prior) assertVerificationReuseIdentity(prior, prior.codeDigest, true);
     // Settled recovery executes the frozen checks again in the current trusted
     // Host environment; the old batch environment is historical evidence and
     // must not block an explicitly authorized repair.
     const read = async (ref: string) => JSON.parse(Buffer.from((await artifacts.readVerifiedContent(projectId, ref)).content).toString('utf8'));
     const snapshot = await read(attempt.inputSnapshot.group.snapshot.artifactId);
+    const designItems = (snapshot.task?.acceptance?.criteria ?? []).filter((item: string) => item.startsWith('[design:'));
+    if (!prior && !designItems.length) return fail('design_snapshot_missing');
+    // A pre-batch interruption cannot prove coverage. The recovery batch can
+    // settle the original Attempt for rework, never authorize a commit.
+    const batch = prior ?? { policyDigest: savedApproval.checkPolicyDigest, codeDigest: null,
+      environmentSummary: { runner: 'node', nodeVersion: process.version, platform: process.platform,
+        designFailures: designItems.map((_: string, index: number) => index + 1), designCriteriaCount: designItems.length } };
     const runtime = await read(attempt.diagnosticRef!);
     if (snapshot.projectId !== projectId || snapshot.taskId !== attempt.taskId
       || snapshot.checkPolicy?.digest !== batch.policyDigest
@@ -79,7 +86,9 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       branch: String(workspace!.branch), baseCommit: String(workspace!.base_commit) };
     const inspector = await deps.inspectorFor(projectId);
     const before = verificationCodeIdentity(await inspector.inspect(baseline), { executionDigest: batch.policyDigest });
-    if (before.codeDigest !== batch.codeDigest && !settled) {
+    if (prior && before.codeDigest !== batch.codeDigest && designItems.length)
+      fail('design_review_source_changed');
+    if (prior && before.codeDigest !== batch.codeDigest && !settled) {
       fail('verification_source_changed');
     }
     // An explicitly recovered, stopped verification Attempt may have a new
@@ -97,7 +106,8 @@ export function createTaskVerificationRecovery(deps: Parameters<typeof createTas
       const current = attempts.getAttempt(projectId, attempt.id);
       const approval = verifyFeaturePlanApprovalInTransaction(tx, projectId, attempt.featureId);
       if (tx.getProject(projectId).status !== 'active' || run.status !== 'paused' || run.revision !== expectedRevision
-        || ![settled ? 'infrastructure_error' : 'task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '')
+        || ![settled ? 'infrastructure_error' : 'task_verification_failed', 'verification_infrastructure_error',
+          'design_read_evidence_missing', 'design_review_evidence_missing'].includes(run.reason ?? '')
         || run.pauseRequestedAtUtcMs !== null
         || !['queued', 'running'].includes(parent.status) || parent.pauseRequestedAtUtcMs !== null
         || task.status !== (settled ? 'pending' : 'running') || task.manual_block !== 0 || task.execution_version !== attempt.executionVersion

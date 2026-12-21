@@ -1262,6 +1262,8 @@ export const runs = sqliteTable('runs', {
   dispatchOrdinal: integer('dispatch_ordinal').notNull().default(1),
   /** Run 尝试上限（派发时从预算契约冻结；≥1）。 */
   maxAttemptsPerRun: integer('max_attempts_per_run').notNull(),
+  activeSince: integer('active_since'),
+  activeTimeMs: integer('active_time_ms'),
   /** Run 时间上限毫秒（派发时冻结；≥1）。 */
   runTimeLimitMs: integer('run_time_limit_ms').notNull(),
   /** 累计创建 Attempt 数（非负）。 */
@@ -3064,6 +3066,7 @@ export const notificationDeliveries = sqliteTable('notification_deliveries', {
   claimOwner: text('claim_owner'),
   claimUntilAt: integer('claim_until_at'),
   lastReceipt: text('last_receipt'),
+  destinationProgress: text('destination_progress'),
 }, table => [
   foreignKey({ name: 'notification_deliveries_project_fk', columns: [table.projectId], foreignColumns: [projects.id] }).onDelete('restrict'),
   foreignKey({ name: 'notification_deliveries_event_fk', columns: [table.eventId], foreignColumns: [stateEvents.id] }).onDelete('restrict'),
@@ -3171,6 +3174,16 @@ export const gitPushes = sqliteTable('git_pushes', {
   boundary: text('boundary').notNull(), remote: text('remote').notNull(), remoteDigest: text('remote_digest').notNull(), branch: text('branch').notNull(),
   commitSha: text('commit_sha').notNull(), status: text('status').notNull(), createdAt: integer('created_at').notNull(), updatedAt: integer('updated_at').notNull(),
 }, table => [foreignKey({ columns: [table.projectId, table.runId], foreignColumns: [runs.projectId, runs.id] }).onDelete('restrict')]);
+
+export const documentDecisions = sqliteTable('document_decisions', {
+  id: text('id').primaryKey(), projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
+  featureId: text('feature_id').notNull(), planDigest: text('plan_digest').notNull(), snapshotDigest: text('snapshot_digest').notNull(),
+  principalId: text('principal_id').notNull(), createdAt: integer('created_at').notNull(),
+});
+export const documentCatalogs = sqliteTable('document_catalogs', {
+  id: text('id').primaryKey(), projectId: text('project_id').notNull().references(() => projects.id, { onDelete: 'restrict' }),
+  pathsJson: text('paths_json').notNull(),
+});
 
 export const managedDocumentSources = sqliteTable('managed_document_sources', {
   id: text('id').notNull().unique().default(sql`(lower(hex(randomblob(16))))`),

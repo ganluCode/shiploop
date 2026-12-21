@@ -11,12 +11,21 @@ import type { WorkspaceBaseline } from '../ports/workspace.js';
 import type { WorkspaceInspection } from '../ports/workspace-inspector.js';
 
 export async function assertNoPiWriters(): Promise<void> {
+  for (const delay of [0, 100, 250, 500]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (await writerCensusClear()) return;
+  }
+  throw new PublicError('conflict', 'planning.retire', undefined, { details: { reason: 'planning_retirement_process_unconfirmed' } });
+}
+
+async function writerCensusClear(): Promise<boolean> {
   const output = await new Promise<string>((resolve, reject) => execFile('/bin/ps', ['-axo', 'pid=,command='],
     { env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' }, timeout: 2000, maxBuffer: 2_097_152 },
     (error, stdout) => error ? reject(error) : resolve(stdout)));
   if (!output.trim() || output.split('\n').some(line => /^\s*\d+\s+\S*node(?:\s+--\S+)*\s+\S*\/(?:command-supervisor|production-pi-runner)\.(?:js|ts)(?:\s|$)/.test(line))) {
-    throw new PublicError('conflict', 'planning.retire', undefined, { details: { reason: 'planning_retirement_process_unconfirmed' } });
+    return false;
   }
+  return true;
 }
 
 function bootstrapWitness(root: string, invocationId: string, cwd: string, endedAt: number, projectId: string,

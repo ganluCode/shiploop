@@ -52,6 +52,8 @@ const SCHEMA_TABLES = [
   ['capability_modules', schema.capabilityModules],
   // P06-2 / F-001：项目隔离文档、不可变文档版本与轻量记忆（迁移 v49）。
   ['documents', schema.documents],
+  ['document_catalogs', schema.documentCatalogs],
+  ['document_decisions', schema.documentDecisions],
   ['managed_document_sources', schema.managedDocumentSources],
   ['feature_document_sources', schema.featureDocumentSources],
   ['document_versions', schema.documentVersions],
@@ -634,6 +636,8 @@ describe('F-003 migrated DDL matches the Drizzle schema', () => {
         'capability_modules:(project_id)->projects.(id)',
         'documents:(project_id)->projects.(id)',
         'managed_document_sources:(project_id)->projects.(id)',
+        'document_catalogs:(project_id)->projects.(id)',
+        'document_decisions:(project_id)->projects.(id)',
         'managed_document_sources:(project_id,document_id)->documents.(project_id,id)',
         'feature_document_sources:(project_id,feature_id)->features.(project_id,id)',
         'feature_document_sources:(project_id,path)->managed_document_sources.(project_id,path)',

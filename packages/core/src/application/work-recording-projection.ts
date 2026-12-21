@@ -62,7 +62,11 @@ export function createWorkRecordingProjection(deps: WorkRecordingProjectionDeps,
           }
         }
         const tool = payload.kind === 'tool_started' || payload.kind === 'tool_finished';
-        const kind = tool ? payload.kind : payload.kind === 'diagnostic' || payload.kind === 'warning' ? 'error' : 'message';
+        const documentRead = payload.kind === 'diagnostic' && ['pi.document.read', 'native.document.read', 'native.document.delivered'].includes(payload.code)
+          && /^[a-f0-9]{64}:[a-f0-9]{64}$/.test(payload.message) ? payload.message : undefined;
+        const designReview = payload.kind === 'diagnostic' && (payload.code === 'pi.design.review' || payload.code === 'native.design.review')
+          && /^[a-f0-9]{64}:(?:missing|(?:pass|mismatch):[a-f0-9]{64})$/.test(payload.message) ? payload.message : undefined;
+        const kind = tool ? payload.kind : documentRead || designReview ? 'message' : payload.kind === 'diagnostic' || payload.kind === 'warning' ? 'error' : 'message';
         const role = tool ? 'tool' : payload.kind === 'message' ? payload.role : kind === 'error' ? 'error' : 'system';
         const content = Buffer.from(JSON.stringify(payload), 'utf8');
         const body = await deps.publisher.publishBody({ projectId: request.projectId, kind: kind === 'message' ? 'message' : kind,
@@ -83,7 +87,10 @@ export function createWorkRecordingProjection(deps: WorkRecordingProjectionDeps,
           sequence: event.sequence, eventId: event.eventId, messageKey: event.eventId, kind, role,
           contentRef: body.ref, providerMessageId: payload.kind === 'message' ? payload.messageId : null,
           toolCallId: tool ? payload.toolCallId : null, parentToolCallId: tool ? payload.parentToolCallId ?? null : null,
-          source: 'live', sourceRefs: [event.eventId], attachments: [], truncated: body.truncated, redacted: body.redacted || entry.redacted }));
+          source: 'live', sourceRefs: documentRead ? [event.eventId,
+            (payload.kind === 'diagnostic' && payload.code === 'native.document.delivered' ? 'delivered:' : 'document:') + documentRead]
+            : designReview ? [event.eventId, 'review:' + designReview] : [event.eventId],
+          attachments: [], truncated: body.truncated, redacted: body.redacted || entry.redacted }));
       }
       signal?.throwIfAborted();
       pending = batch;

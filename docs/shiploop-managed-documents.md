@@ -1,5 +1,7 @@
 # 项目文档与自动规划
 
+桌面端接入请参阅 [Feature 关联文档、阅读证据与变更确认](engineering/desktop-document-integration.md)。
+
 PRD、产品说明、架构和 Feature 设计默认放在 ShipLoop 项目数据目录，独立于代码仓库、分支和 worktree。
 
 ```bash

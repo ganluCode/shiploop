@@ -17,6 +17,17 @@ function runReport(report: object, status: number) {
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
+it('only attributes one design criterion per executed passing test', () => {
+  const result = runReport({ success: true, numTotalTests: 3, numPassedTests: 2, numFailedTests: 0,
+    testResults: [{ assertionResults: [
+      { status: 'passed', fullName: '[design:aaaaaaaaaaaaaaaa] valid' },
+      { status: 'pending', fullName: '[design:bbbbbbbbbbbbbbbb] skipped' },
+      { status: 'passed', fullName: '[design:cccccccccccccccc] [design:dddddddddddddddd]' },
+    ] }] }, 0);
+  expect(result.stdout).toContain('design:aaaaaaaaaaaaaaaa');
+  expect(result.stdout).not.toMatch(/design:[bcd]/);
+});
+
 it('reports collected assertions when all tests fail and includes their diagnostics', () => {
   const result = runReport({ success: false, numTotalTests: 1, numPassedTests: 0, numFailedTests: 1,
     numRuntimeErrorTestSuites: 0, testResults: [{ assertionResults: [

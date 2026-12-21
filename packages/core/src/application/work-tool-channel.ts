@@ -1,5 +1,7 @@
 /** Core-owned Work tool bridge. Never pass these dependencies or bind/revoke to a Runner. */
 import { createHash, randomBytes } from 'node:crypto';
+import { checkFrozenDependencies } from './managed-document-dependencies.js';
+import { bindDesignCriteria, normalizeDesignCriterion } from './design-bindings.js';
 import { assertTrustedPrincipal, requireCapability, requireProjectVisible } from '../ports/authorization.js';
 import {
   PublicError, WORK_TOOL_OPERATION_SPECS, validateCommandEnvelopeFields, evaluateCommandTiming,
@@ -51,19 +53,69 @@ export const WORK_TOOL_PLANNING_MAX_INFLIGHT_SUBMITS = 64;
 
 const candidateBodyEncoder = new TextEncoder();
 
+/** Freeze only required and selected entries for downstream execution. */
+async function selectPlanningDocuments(deps: WorkToolChannelDeps, candidate: ValidatedPlanningCandidate,
+  ref: { artifactId: string; contentHash?: string }, invocationId: string) {
+  const { projectId, featureId } = candidate;
+  const artifact = await deps.verifier.readVerifiedContent(projectId, ref.artifactId);
+  const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(artifact.content));
+  if (artifact.contentHash !== ref.contentHash || data.featureId !== featureId || data.source !== 'managed-project-documents')
+    throw new Error('managed_document_identity');
+  const criteria = candidate.plan.tasks.flatMap(task => task.acceptance.criteria).filter(item => item.startsWith('[design:'));
+  const docs: { path: string; role: string; required: boolean; content: string; sha256: string }[] = data.documents;
+  const invocationArtifact = deps.planning?.invocationDocuments?.();
+  if (invocationArtifact) {
+    const context = await deps.verifier.readVerifiedContent(projectId, invocationArtifact);
+    const runtime = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(context.content));
+    if (runtime.projectId !== projectId || runtime.featureId !== featureId || runtime.invocationId !== invocationId
+      || runtime.sourceArtifact?.artifactId !== ref.artifactId || runtime.sourceArtifact.contentHash !== ref.contentHash)
+      throw new Error('managed_document_identity');
+    for (const doc of runtime.documents.documents) {
+      if (doc.path.startsWith('repository/') && !docs.some(item => item.path === doc.path)) {
+        docs.push({ ...doc, role: 'design' });
+        data.repositoryHead = runtime.documents.repositoryHead;
+      }
+    }
+  }
+  for (const doc of deps.planning?.opened?.values() ?? []) {
+    if (!docs.some(existing => existing.path === doc.path)) docs.push(doc);
+  }
+  const selected = docs.filter(doc => {
+    const prefix = '[design:' + doc.path + '] ';
+    const linked = criteria.some(item => item.startsWith(prefix) && item.slice(prefix.length).trim());
+    if (doc.required && doc.role === 'design' && !linked) throw new Error('design_criterion_missing');
+    return doc.required || linked;
+  });
+  if (criteria.some(item => !selected.some(doc => item.startsWith('[design:' + doc.path + '] '))))
+    throw new Error('design_document_unbound');
+  const { tasks, checks } = deps.atomicStore.transact('work.tools.designBindings', tx => checkPlanningTestBindings(tx, candidate));
+  const designBindings = bindDesignCriteria(selected, tasks, checks);
+  const content = Buffer.from(JSON.stringify({ ...data, ...(designBindings.length ? { designBindings } : {}),
+    documents: selected.map(doc => ({ ...doc, required: true })) }));
+  await checkFrozenDependencies(content.toString('utf8'));
+  if (content.length > 1048576) throw new Error('managed_document_context_limit');
+  if (content.equals(Buffer.from(artifact.content))) return ref;
+  const contentHash = createHash('sha256').update(content).digest('hex');
+  const output = await deps.planning!.publisher.publishArtifact({ projectId, kind: 'managed-document-context',
+    mediaType: 'application/json', expectedHash: contentHash, locator: `managed-documents/contexts/${featureId}/${contentHash}`,
+    content: [content] });
+  return { artifactId: output.artifact.id, contentHash };
+}
+
 /** Preview registration without writing settings; approval performs the real atomic registration. */
-export function checkPlanningTestBindings(tx: CommandTransaction, candidate: ValidatedPlanningCandidate): void {
+export function checkPlanningTestBindings(tx: CommandTransaction, candidate: ValidatedPlanningCandidate) {
   const global = tx.getGlobalSettingsOrNull();
   const project = tx.getProjectSettingsOrNull(candidate.projectId);
   const policy = mergeEffectiveSettings({
     global: global && { scopeRevision: global.revision, payload: global.payload },
     project: project && { scopeRevision: project.revision, payload: project.payload },
   }).policies.verification?.value ?? {};
-  const { mapping } = bindPlanningTaskIdentities(tx, candidate.projectId, candidate.featureId, candidate.plan);
+  const { mapping, plan } = bindPlanningTaskIdentities(tx, candidate.projectId, candidate.featureId, candidate.plan);
   const registered = registerPlanningTests(policy, candidate.featureId, candidate.taskVerification, mapping);
   if (!project && JSON.stringify(registered) !== JSON.stringify(policy)) {
     throw new PlanningTestRegistrationError('planning_test_runner_not_configured', candidate.plan.tasks[0]!.id);
   }
+  return { tasks: plan.tasks, checks: registered.taskChecksByFeature?.[candidate.featureId] ?? {} };
 }
 
 export interface WorkToolChannelDeps {
@@ -82,7 +134,8 @@ export interface WorkToolChannelDeps {
    * planning.candidate.submit 拒绝（fail-closed），其余操作不受影响；
    * 规划上下文的读取/发布绑定经 CommandTransaction 原语在同一短事务内完成。
    */
-  readonly planning?: { readonly publisher: Pick<ArtifactPublisher, 'publishArtifact'> };
+  readonly planning?: { readonly publisher: Pick<ArtifactPublisher, 'publishArtifact'>; readonly invocationDocuments?: () => string | undefined;
+    readonly opened?: ReadonlyMap<string, { path: string; role: string; required: boolean; content: string; sha256: string; sizeBytes: number }> };
 }
 
 export interface WorkTaskResult {
@@ -90,6 +143,7 @@ export interface WorkTaskResult {
   readonly task: { readonly id: string; readonly title: string; readonly status: string; readonly acceptance: unknown };
 }
 export interface WorkToolBridge {
+  documents?(input: unknown): Promise<unknown>;
   invoke(request: unknown): Promise<CommandReceipt | WorkTaskResult>;
   /** Host/Core only; in-flight operations recheck before persisting. */
   revoke(): void;
@@ -327,14 +381,25 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
             knownModules: new Set(catalog.modules),
           }) };
           try {
-            let validated = validatePlanningCandidatePayload(parsed, validation);
             const managedRefs = deps.atomicStore.transact('work.tools.managedDocuments', tx =>
               tx.getTask(context.projectId, snapshot.planningTaskId).requirementsRefs.filter(ref => tx.getArtifactInputRef(context.projectId, ref.artifactId)
                 .locator.startsWith('managed-documents/contexts/')));
             if (managedRefs.length) {
+              const tasks = (parsed as { plan?: { tasks?: { acceptance?: { criteria?: unknown[] } }[] } })?.plan?.tasks;
+              if (Array.isArray(tasks)) for (const task of tasks) {
+                if (Array.isArray(task?.acceptance?.criteria)) task.acceptance.criteria = task.acceptance.criteria.map(normalizeDesignCriterion);
+              }
+            }
+            let validated = validatePlanningCandidatePayload(parsed, validation);
+            if (managedRefs.length) {
               const payload = parsed as { plan: { feature: { sourceRefs?: unknown[] }; tasks: unknown[] } };
               const sources = new Map(validated.plan.feature.sourceRefs.map(ref => [ref.artifactId, ref]));
-              for (const ref of managedRefs) sources.set(ref.artifactId, ref);
+              if (validated.projectId !== context.projectId || validated.featureId !== snapshot.featureId || managedRefs.length !== 1)
+                throw new Error('managed_document_identity');
+              const ref = managedRefs[0]!;
+              const selected = await selectPlanningDocuments(deps, validated, ref, context.invocationId);
+              sources.delete(ref.artifactId);
+              sources.set(selected.artifactId, selected);
               const normalized = { ...payload, plan: { ...payload.plan, feature: { ...payload.plan.feature, sourceRefs: [...sources.values()] } } };
               validated = validatePlanningCandidatePayload(normalized, validation);
               text = JSON.stringify(normalized);
@@ -350,6 +415,8 @@ export function createWorkToolChannel(deps: WorkToolChannelDeps) {
             if (error instanceof PlanningTestRegistrationError) {
               bindingFailure = error;
               rejection = error.reason;
+            } else if (error instanceof PublicError && error.operation === 'ManagedDocuments.capture') {
+              rejection = String(error.details?.reason ?? 'managed_document_dependency_invalid');
             } else rejection = `candidate_invalid${candidateFieldLocator(error)}`;
           }
         }

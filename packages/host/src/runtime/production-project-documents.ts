@@ -23,6 +23,7 @@ export interface ProjectDocumentSnapshot {
   featureMapped: boolean;
   repositoryHead: string | null;
   source?: 'managed-project-documents';
+  discoveryTruncated?: boolean;
 }
 const hash = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
 const validPath = (path: unknown): path is string => typeof path === 'string' && path.length <= 512
@@ -142,7 +143,11 @@ export async function discoverProjectDocuments(cwd: string): Promise<ProjectDocu
 
 export function parseProjectDocumentSnapshot(text: string, featureId: string): ProjectDocumentSnapshot {
   if (Buffer.byteLength(text) > 2097152) throw new Error('project_document_snapshot_limit');
-  const raw = object(JSON.parse(text), ['schemaVersion', 'featureId', 'documents', 'missing', 'omissions', 'mapping', 'featureMapped', 'repositoryHead', 'source']);
+  const raw = object(JSON.parse(text), ['schemaVersion', 'featureId', 'documents', 'missing', 'omissions', 'mapping', 'featureMapped', 'repositoryHead', 'source', 'discoveryTruncated', 'catalogHashes', 'catalogId', 'designBindings']);
+  if (raw.catalogId !== undefined && (typeof raw.catalogId !== 'string' || !/^[a-f0-9]{64}$/.test(raw.catalogId))) throw new Error('project_document_snapshot_invalid');
+  if (raw.catalogHashes !== undefined && (!Array.isArray(raw.catalogHashes) || raw.catalogHashes.length > 512
+    || raw.catalogHashes.some(item => typeof item !== 'string' || !/^[a-f0-9]{64}$/.test(item)))) throw new Error('project_document_snapshot_invalid');
+  if (raw.discoveryTruncated !== undefined && raw.discoveryTruncated !== true) throw new Error('project_document_snapshot_invalid');
   if (raw.source !== undefined && raw.source !== 'managed-project-documents') throw new Error('project_document_snapshot_invalid');
   if (raw.schemaVersion !== 1 || raw.featureId !== featureId || !Array.isArray(raw.documents) || raw.documents.length > 128
     || typeof raw.featureMapped !== 'boolean' || !Array.isArray(raw.missing) || !Array.isArray(raw.omissions)
@@ -153,7 +158,9 @@ export function parseProjectDocumentSnapshot(text: string, featureId: string): P
   const paths = new Set<string>();
   let totalBytes = 0;
   for (const value of raw.documents) {
-    const doc = object(value, ['path', 'role', 'required', 'content', 'sizeBytes', 'sha256', 'documentId', 'version']);
+    const doc = object(value, ['path', 'role', 'required', 'content', 'sizeBytes', 'sha256', 'documentId', 'version', 'referencedBy']);
+    if (doc.referencedBy !== undefined && (raw.source !== 'managed-project-documents'
+      || typeof doc.referencedBy !== 'string' || !paths.has(doc.referencedBy))) throw new Error('project_document_snapshot_invalid');
     entries([{ path: doc.path, role: doc.role, required: doc.required }]);
     if (paths.has(doc.path as string) || typeof doc.content !== 'string' || doc.sizeBytes !== Buffer.byteLength(doc.content)
       || Number(doc.sizeBytes) > 262144 || doc.sha256 !== hash(doc.content)) throw new Error('project_document_snapshot_invalid');
@@ -178,13 +185,24 @@ export function parseProjectDocumentSnapshot(text: string, featureId: string): P
   return raw as unknown as ProjectDocumentSnapshot;
 }
 
-export function createProjectDocumentTool(snapshot: ProjectDocumentSnapshot, templates: PromptTemplateCatalog): PiSubmissionToolDefinition {
+export function createProjectDocumentTool(snapshot: ProjectDocumentSnapshot, templates: PromptTemplateCatalog,
+  lookup?: (input: unknown) => Promise<unknown>): PiSubmissionToolDefinition {
   return { name: 'read_project_document', label: 'read_project_document', executionMode: 'sequential',
     description: templates.render('runtime/tools/read_project_document.md'),
     parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
     async execute(_id, params, signal) {
       signal?.throwIfAborted();
-      const doc = snapshot.documents.find(doc => doc.path === (params as { path?: unknown }).path);
+      const path = (params as { path?: unknown }).path;
+      let doc = snapshot.documents.find(doc => doc.path === path);
+      if (!doc && lookup && validPath(path)) {
+        const found = await lookup({ path }) as ProjectDocument;
+        signal?.throwIfAborted();
+        if (!found || found.path !== path || found.required !== false || found.role !== 'design'
+          || typeof found.content !== 'string' || Buffer.byteLength(found.content) !== found.sizeBytes
+          || found.sizeBytes > 262144 || hash(found.content) !== found.sha256) throw new Error('project_document_integrity');
+        doc = found;
+        snapshot.documents.push(found);
+      }
       if (!doc) {
         throw new Error(`project_document_not_bound: ${templates.render('runtime/tools/read_project_document.md')}`);
       }

@@ -56,19 +56,24 @@ export function aggregateStoredVerification(
       evidence[check.checkKey] = { status: 'incomplete' };
     }
   }
+  const designFailed = batch.status === 'failed' && Array.isArray(batch.environmentSummary.designFailures)
+    && (batch.environmentSummary.designFailures.length > 0
+      || (Array.isArray(batch.environmentSummary.designTestIds) && batch.environmentSummary.designTestIds.length > 0));
   const plan = {
-    status: batch.status === 'passed' ? 'ready' as const : 'inconclusive' as const,
+    status: batch.status === 'passed' || designFailed ? 'ready' as const : 'inconclusive' as const,
     selectedChecks: batch.checkSnapshot
       .filter((check) => batch.selection.selectedCheckKeys.includes(check.checkKey))
       .map((check) => ({ checkKey: check.checkKey, required: check.required })),
     requiredCheckKeys: batch.checkSnapshot.filter((check) => check.required).map((check) => check.checkKey),
   };
-  return aggregateMachineVerification({
+  const result = aggregateMachineVerification({
     ...input,
     expectedCodeDigest: batch.codeDigest,
     expectedExecutionDigest: batch.policyDigest,
     plan, results, evidence,
   });
+  return designFailed && result.machinePassed ? { ...result, machinePassed: false, status: 'failed',
+    category: 'check_not_passed', reason: 'design_review_failed' } : result;
 }
 
 export { aggregateMachineVerification };

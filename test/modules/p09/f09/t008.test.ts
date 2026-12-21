@@ -10,10 +10,10 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const ref = (purpose: string, body = '') => ({ projectId: 'project', artifactId: purpose, kind: 'execution-input', purpose,
   version: 1, contentHash: hash(body), sizeBytes: Buffer.byteLength(body), locator: purpose, mediaType: 'text/plain', origin: { kind: 'artifact' as const } });
 
-function fixture() {
+function fixture(manifest = '{}') {
   const request = validateRuntimeExecutionRequest({ schemaVersion: 1, projectId: 'project', featureId: 'feature', sessionId: 'session', executionVersion: 1,
     owner: { principalId: 'owner', hostInstanceId: 'host' }, identity: { purpose: 'work', runId: 'run', taskId: 'task', attemptId: 'attempt' },
-    invocationId: 'invocation', strategy: { runtime: 'codex', provider: 'provider', model: 'model' }, prompt: ref('prompt', 'hello'), inputManifest: ref('manifest', '{}'),
+    invocationId: 'invocation', strategy: { runtime: 'codex', provider: 'provider', model: 'model' }, prompt: ref('prompt', 'hello'), inputManifest: ref('manifest', manifest),
     cwd: { root: 'managed-work', relativePath: 'attempt' }, permissions: { grants: [], isolation: 'trusted_project' },
     limits: { timeoutMs: 1_000, maxEvents: 16, maxOutputBytes: 4_096 }, recovery: { mode: 'new' },
     workAccess: { schemaVersion: 1, projectId: 'project', runId: 'run', taskId: 'task', attemptId: 'attempt', invocationId: 'invocation', executionVersion: 1,
@@ -33,7 +33,7 @@ function fixture() {
       expectedBranch: 'approved', inspect: async () => ({ canonicalPath: '/work/attempt', gitCommonDir: '/repo/.git', repoIdentity: 'repo', branch: 'approved', directoryIdentity: { device: '1', inode: '2', birthtimeNs: '3' } }),
       currentRequest: async () => request },
     environmentPolicy: { bindings: [], authorize: async () => ({ state: 'ready', environmentRefs: [], authentication: { kind: 'local_login', sourceRef: 'auth', pluginId: null, environmentRefs: [] } }), resolve: async () => '/tmp' },
-    resolve: async () => ({ request, cwd: '/work/attempt', prompt: 'hello', inputManifest: '{}', environment: {} }),
+    resolve: async () => ({ request, cwd: '/work/attempt', prompt: 'hello', inputManifest: manifest, environment: {} }),
     native: { capabilities: { versionVerified: true, sandbox: true, commandInterception: true, trustedHook: true, allowedCommands: false }, allowedCommands: [], controller: { authorize: async () => { throw Error('unused'); }, execute: async () => { throw Error('unused'); }, executeProcess: async () => { throw Error('unused'); } } },
     verifyNative: async binding => ({ binding, hookLoaded: true, configurationIsolated: true, authenticationBound: true }),
   };
@@ -54,6 +54,36 @@ function processPort(): { port: CommandProcessPort; starts: ReturnType<typeof vi
 }
 
 describe('P09-F008 Codex independent static assembly and offline contract smoke', () => {
+  it.each([true, false])('delivers only verified mandatory inputs before the Codex command, valid=%s', async valid => {
+    const manifest = JSON.stringify({ projectId: 'project', featureId: 'feature', taskId: 'task' });
+    const f = fixture(manifest);
+    const transport = processPort();
+    const doc = (content: string, required: boolean) => ({ path: content + '.md', role: required ? 'prd' : 'design',
+      required, content, sizeBytes: content.length, sha256: hash(content) });
+    const snapshot = JSON.stringify({ schemaVersion: 1, source: 'managed-project-documents', featureId: 'feature',
+      featureMapped: true, missing: [], omissions: [], repositoryHead: null, mapping: null,
+      documents: [doc('FROZEN', true), doc('EXCLUDED', false)] });
+    const reference = { ...ref('requirements', snapshot), locator: 'managed-documents/contexts/feature/hash' };
+    const adapter = createCodexAdapter({ preparation: () => f.options, process: transport.port,
+      confirm: async identity => ({ launchId: identity.launchId }), inspectExecutable: async path => ({ path, identity: 'file:verified' }),
+      maxExecutions: 2, documentReader: () => ({ list: () => [reference, f.request.inputManifest],
+        read: async purpose => purpose === 'requirements' ? { ...reference, content: Buffer.from(valid ? snapshot : 'tampered') }
+          : { ...f.request.inputManifest, content: Buffer.from(manifest) } }) });
+    if (!valid) {
+      await expect(adapter.prepare(f.request)).rejects.toMatchObject({ reason: 'native_document_integrity' });
+      expect(transport.starts).not.toHaveBeenCalled();
+      return;
+    }
+    const handle = await adapter.start(await adapter.prepare(f.request));
+    await handle.send();
+    const events = [];
+    for await (const event of handle.events) events.push(event);
+    expect(transport.stdin[0]).toContain('FROZEN');
+    expect(transport.stdin[0]).not.toContain('EXCLUDED');
+    expect(JSON.stringify(events)).toContain('native.document.delivered');
+    expect(JSON.stringify(events)).not.toContain('FROZEN');
+    expect(await handle.result).toMatchObject({ terminal: 'completed', lastEventSequence: events.length });
+  });
   it('exports a Host factory that registers Codex without loading Pi or starting a process', async () => {
     const f = fixture(); const transport = processPort(); const factory = createCodexWorkRuntimeFactory({
       descriptor: { schemaVersion: 1, runtimeId: 'codex', contractVersion: 2, adapterVersion: '1.0.0', sdkVersion: '0.155.1', providers: [{ providerId: 'provider', models: ['model'] }], permissionGrants: [], isolationModes: ['trusted_project'] },

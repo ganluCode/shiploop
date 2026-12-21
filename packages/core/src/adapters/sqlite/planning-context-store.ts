@@ -742,7 +742,9 @@ export function createSqlitePlanningContextStore(
     const run = db.prepare<[string, string, string], { status: string; purpose: string; reason: string | null }>(
       'SELECT status,purpose,reason FROM runs WHERE project_id=? AND feature_id=? AND id=?').get(input.projectId, input.featureId, input.runId);
     const recordingFailedPausedRun = run?.purpose === 'plan' && run.status === 'paused' && run.reason === 'recording_failed';
-    if (!run || run.purpose !== 'plan' || (!['failed', 'cancelled'].includes(run.status) && !recordingFailedPausedRun)) {
+    const exhausted = run?.status === 'paused' && existing.status === 'open'
+      && ['budget_exhausted', 'planning_attempts_exhausted'].includes(run.reason ?? '');
+    if (!run || run.purpose !== 'plan' || (!['failed', 'cancelled'].includes(run.status) && !recordingFailedPausedRun && !exhausted)) {
       refuse('planning_run_not_terminal');
     }
     const attempts = db.prepare<[string], { id: string; project_id: string; feature_id: string; run_id: string;
@@ -752,6 +754,8 @@ export function createSqlitePlanningContextStore(
     const allowedRecordingFailureGap = (value: string): boolean =>
       value === 'recording_partial' || value === 'evidence_unrecoverable'
       || value === 'publication_timeout' || value === 'event_publish_failed'
+      || value === 'recording_required' || value === 'terminal_watermark_unknown'
+      || /^final_sequence_mismatch:result[=_]\d+[, _]+recorded[=_]\d+$/.test(value)
       || value.startsWith('recording_failed:');
     // Interrupted history can outlive a cancelled Run. Only a stopped Session with
     // fully settled occupancy may be excluded; recording completeness is separate.

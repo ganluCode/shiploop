@@ -153,6 +153,8 @@ export async function openPreviewFixture(pageSize = 5_000, options: { readonly p
       // 认领产生的 preparing Attempt 与 held 租约/派发/槽位一并收尾（终态事实）。
       session.database.prepare('UPDATE attempts SET status = ? WHERE project_id = ?').run('cancelled', projectId);
       session.database.prepare('DELETE FROM workspace_leases WHERE project_id = ?').run(projectId);
+      session.database.prepare("UPDATE feature_resource_leases SET state='released', released_at=?, revision=revision+1, updated_at=? WHERE project_id=? AND state='held'")
+        .run(NOW, NOW, projectId);
       session.database.prepare("UPDATE execution_slot_claims SET state = 'released', released_at = ? WHERE project_id = ? AND state = 'held'").run(NOW, projectId);
       session.database.prepare("UPDATE run_dispatch_claims SET state = 'released', settled_at = ? WHERE project_id = ? AND state = 'held'").run(NOW, projectId);
     });

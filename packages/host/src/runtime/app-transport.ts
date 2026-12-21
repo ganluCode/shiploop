@@ -779,6 +779,7 @@ export function resolveAppRoute(path: string): ResolvedAppRoute | undefined {
     switch (sub) {
       case 'documents': return { operation: 'documents.locations', method: 'GET', pathParam: { name: 'projectId', value: projectId } };
       case 'documents/write': return { operation: 'documents.write', method: 'POST', pathParam: { name: 'projectId', value: projectId } };
+      case 'documents/keep-frozen': return { operation: 'documents.write', method: 'POST', pathParam: { name: 'projectId', value: projectId } };
       case '':
         return {
           operation: 'projects.get',
@@ -942,7 +943,7 @@ interface QuerySpec {
 }
 
 const QUERY_SPECS: Readonly<Partial<Record<ApplicationOperation, QuerySpec>>> = Object.freeze({
-  'documents.locations': { allowed: ['featureId'], repeatable: [] },
+  'documents.locations': { allowed: ['featureId', 'includeSnapshots'], repeatable: [] },
   'knowledge.search': { allowed: ['documentId', 'version', 'keyword', 'title', 'path', 'limit', 'snippetMaxChars', 'maxReadBytes', 'maxCandidates'], repeatable: [] },
   'knowledge.read': { allowed: ['documentId', 'version', 'maxReadBytes'], repeatable: [] },
   'memory.search': { allowed: ['keyword', 'recordKey', 'scope', 'version', 'limit', 'snippetMaxChars', 'maxReadBytes', 'maxCandidates'], repeatable: [] },
@@ -1502,7 +1503,10 @@ async function handleQuery(input: ApplicationRequestInput): Promise<void> {
     }
     case 'documents.locations':
       if (!app.managedDocuments) reject(501, 'unsupported', operation, 'Managed documents unavailable');
-      result = await app.managedDocuments.locations(app.principal, pathParam!.value, params.get('featureId') ?? undefined);
+      if (params.has('includeSnapshots') && (params.get('includeSnapshots') !== 'true' || !params.get('featureId')))
+        reject(400, 'invalid_input', operation, '查询文档快照需要指定 Feature');
+      result = await app.managedDocuments.locations(app.principal, pathParam!.value, params.get('featureId') ?? undefined,
+        params.has('includeSnapshots'));
       break;
     case 'knowledge.search':
     case 'knowledge.read':
@@ -2162,7 +2166,10 @@ export async function handleApplicationRequest(input: ApplicationRequestInput): 
       if (input.app.getLifecycleState() !== 'ready') reject(503, 'not_ready', operation, 'Host unavailable');
       if (!input.app.managedDocuments) reject(501, 'unsupported', operation, 'Managed documents unavailable');
       try {
-        const result = await input.app.managedDocuments.writeDraft(input.app.principal, route.pathParam!.value,
+        const result = request.url?.endsWith('/documents/keep-frozen')
+          ? await input.app.managedDocuments.keepFrozen(input.app.principal, route.pathParam!.value,
+            (parsedBody as {featureId:string}).featureId, (parsedBody as {decisionDigest:string}).decisionDigest)
+          : await input.app.managedDocuments.writeDraft(input.app.principal, route.pathParam!.value,
           parsedBody as { path: string; content: string; expectedHash?: string });
         sendBoundedJson(response, 200, result, MAX_APP_BODY_BYTES, operation);
       } catch (error) {

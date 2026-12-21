@@ -47,7 +47,8 @@ it.each([['stopped',true],['ended',false]] as const)(
     const f=await openF007Fixture({prefix:'planning-retire-history-',skipSeedWorkspace:true});
     try {
       await f.core.workExecution.scan();
-      await expect.poll(()=>f.query('SELECT status FROM runs WHERE id=?',f.planningRunId).status,{timeout:15000}).toBe('failed');
+      await expect.poll(()=>f.query('SELECT status,reason FROM runs WHERE id=?',f.planningRunId),{timeout:15000})
+        .toMatchObject({status:'paused',reason:'budget_exhausted'});
       await expect.poll(()=>f.query('SELECT COUNT(*) AS n FROM workspace_leases').n,{timeout:15000}).toBe(0);
       const db=f.session.database;
       const runId=randomUUID(),attemptId=randomUUID(),sessionId=randomUUID();
@@ -179,19 +180,22 @@ it('refuses a failed startup with absent process identity and incomplete recordi
   } finally {await f.close();}
 },60000);
 
-it('retires a stopped failed execution while preserving Attempt, Session, candidate and budget history', async () => {
+it('retires an exhausted planning Run while preserving Attempt, Session, candidate and budget history', async () => {
   const f=await openF007Fixture({prefix:'planning-retire-stopped-',skipSeedWorkspace:true});
   try {
     await f.core.workExecution.scan();
-    await expect.poll(()=>f.query('SELECT status FROM runs WHERE id=?',f.planningRunId).status,{timeout:15000}).toBe('failed');
+    await expect.poll(()=>f.query('SELECT status,reason FROM runs WHERE id=?',f.planningRunId),{timeout:15000})
+      .toMatchObject({status:'paused',reason:'budget_exhausted'});
     await expect.poll(()=>f.query('SELECT COUNT(*) AS n FROM workspace_leases').n,{timeout:15000}).toBe(0);
     const db=f.session.database;
-    const snapshot=()=>['runs','execution_batches','attempts','sessions','batch_budget_revisions'].map(table=>db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+    const snapshot=()=>['attempts','sessions','batch_budget_revisions'].map(table=>db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
     const before=snapshot();
     const candidate=db.prepare('SELECT candidate_id,candidate_artifact_id,input_digest FROM planning_contexts').get();
     const e=retirement(f);
     expect((await f.core.commandService.submit(f.box.localOwner(),e)).status).toBe('completed');
     expect(snapshot()).toEqual(before);
+    expect(f.query('SELECT status,reason FROM runs WHERE id=?',f.planningRunId)).toMatchObject({ status:'failed', reason:'budget_exhausted' });
+    expect(f.query('SELECT attempts_created,runtime_starts FROM execution_batches')).toMatchObject({ attempts_created:1,runtime_starts:1 });
     expect(db.prepare('SELECT candidate_id,candidate_artifact_id,input_digest FROM planning_contexts').get()).toEqual(candidate);
     expect((await f.core.commandService.submit(f.box.localOwner(),e)).replayed).toBe(true);
     expect(f.runtimeStarts()).toBe(1);
@@ -201,11 +205,11 @@ it('retires a stopped failed execution while preserving Attempt, Session, candid
 it.each([
   ['active Attempt',"UPDATE attempts SET status='executing' WHERE task_id=?",'planning_retirement_active_attempt'],
   ['recording gap',"UPDATE sessions SET recording_gaps='[\"stop_unconfirmed\"]' WHERE attempt_id IN (SELECT id FROM attempts WHERE task_id=?)",'planning_retirement_stop_unconfirmed'],
-])('refuses %s even when the Run is failed',async (_label,sql,reason)=>{
+])('refuses %s even when the Run is exhausted',async (_label,sql,reason)=>{
   const f=await openF007Fixture({prefix:'planning-retire-evidence-',skipSeedWorkspace:true});
   try {
     await f.core.workExecution.scan();
-    await expect.poll(()=>f.query('SELECT status FROM runs WHERE id=?',f.planningRunId).status,{timeout:15000}).toBe('failed');
+    await expect.poll(()=>f.query('SELECT status FROM runs WHERE id=?',f.planningRunId).status,{timeout:15000}).toBe('paused');
     await expect.poll(()=>f.query('SELECT COUNT(*) AS n FROM workspace_leases').n,{timeout:15000}).toBe(0);
     f.session.database.prepare(sql).run(f.planningTaskId);
     await expect(f.core.commandService.submit(f.box.localOwner(),retirement(f))).rejects.toMatchObject({details:{reason}});

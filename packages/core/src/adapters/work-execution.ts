@@ -1,6 +1,7 @@
 /** Trusted Work composition. No adapter discovery, module loading, environment or SDK. */
 import { createHash, randomUUID } from 'node:crypto';
 import { loadBuiltinPromptTemplates } from './fs/prompt-templates.js';
+import { createPlanningDocumentSearch } from './fs/planning-document-search.js';
 import type { CoreApplication } from './composition.js';
 import type { SqliteStorageSession } from './sqlite/session.js';
 import { createSqliteSchedulerStore } from './sqlite/scheduler-store.js';
@@ -229,6 +230,7 @@ export function assembleWorkExecution(options: {
     limits: { maxReadBytes: 16_000_000 } });
   const workspaceRoots = { 'managed-work': app.dataRoot };
   const readers = new Map<string, BoundExecutionInputReader>();
+  const planningDocuments = new Map<string, string>();
   let execution: ExecutionService;
   const resources = createSqliteWorkResourceAccess(session, { workspaceAuthority: app.workWorkspaceAuthority,
     stopVerifier: { inspect: token => execution.stopVerifier.inspect(token) }, nowUtcMs: now });
@@ -375,7 +377,11 @@ export function assembleWorkExecution(options: {
   }
   const runtimeAssembly = options.runtimeFactory?.({ capabilityCatalog: options.capabilityCatalog, workspaceRoots, reader: request => readers.get(request.invocationId),
     nowUtcMs: now,
-    publishDocumentContext: (request, content) => publishRuntimeDocumentContext(publisher, request, content),
+    async publishDocumentContext(request, content) {
+      const ref = await publishRuntimeDocumentContext(publisher, request, content);
+      if (request.prompt.kind === 'planning-prompt') planningDocuments.set(request.invocationId, ref.artifactId);
+      return ref;
+    },
     projectResourceSelection: projectId => app.projectResourceService.snapshotForAttempt(createLocalOwnerPrincipal(), projectId),
     loadSelectedSkills: projectId => app.projectResourceService.loadSelectedSkills(createLocalOwnerPrincipal(), projectId),
     executionConfiguration(request) {
@@ -426,14 +432,16 @@ export function assembleWorkExecution(options: {
       };
       const initial = binding(false);
       if (!initial) throw new PublicError('forbidden', 'planning.candidate.submit');
+      const search = readers.get(request.invocationId)?.list().some(ref => ref.locator.startsWith('managed-documents/contexts/'))
+        ? createPlanningDocumentSearch(app.dataRoot, request.projectId, request.featureId) : undefined;
       const channel = createWorkToolChannel({ atomicStore: createSqliteAtomicCommandStore(session, { nowUtcMs: now }), attempts, dag,
         verifier,
         candidates: { async validateCandidates() { throw new PublicError('forbidden', 'planning.candidate.submit'); } },
         currentBinding: () => binding(),
         candidateContext() { throw new PublicError('forbidden', 'planning.candidate.submit'); },
-        planning: { publisher },
+        planning: { publisher, invocationDocuments: () => planningDocuments.get(request.invocationId), opened: search?.opened },
       });
-      const declaration = { schemaVersion: 1, runtime: 'pi', provider: request.strategy.provider, model: request.strategy.model,
+      const declaration = { schemaVersion: 1, runtime: request.strategy.runtime, provider: request.strategy.provider, model: request.strategy.model,
         context: { grantId: randomUUID(), principalId: principal.principalId, projectId: request.projectId,
           hostInstanceId: initial.hostInstanceId, identity, invocationId: request.invocationId,
           executionVersion: request.executionVersion, issuedAtUtcMs: issuedAt, expiresAtUtcMs: issuedAt + request.limits.timeoutMs,
@@ -445,6 +453,12 @@ export function assembleWorkExecution(options: {
       let revoked = false;
       return {
         revoke() { revoked = true; activeBridge?.revoke(); },
+        async documents(input: unknown) {
+          if (!search || revoked || !binding()) throw new PublicError('forbidden', 'work.tools.invoke');
+          const result = await search.request(input);
+          if (revoked || !binding()) throw new PublicError('forbidden', 'work.tools.invoke');
+          return result;
+        },
         async invoke(input) {
           if (revoked) throw new PublicError('forbidden', 'planning.candidate.submit');
           if (!activeBridge) {
@@ -935,6 +949,7 @@ export function assembleWorkExecution(options: {
         runtimeCompletions.delete(attempt.id);
         if (result.shutdownSafe === true || (result.stopConfirmed && result.persisted && result.error === null)) active.delete(attempt.id);
         readers.delete(started.context.request.invocationId);
+        planningDocuments.delete(started.context.request.invocationId);
         dispatches.delete(attempt.id);
         // 完成/失败/取消共用同一结算入口：释放与否由持久事实决定。
         settleRun(attempt.projectId, attempt.runId, fence);
@@ -961,8 +976,11 @@ export function assembleWorkExecution(options: {
   const finalization = options.finalizationFactory?.({ ownerId: owner, hostInstanceId });
   const finalizationExecution = options.finalizationExecution ?? finalization?.execution;
   const finalizationCompletion = options.finalizationCompletion ?? finalization?.completion;
+  // Only unrelated workspace reconciliation can coexist with isolated planning.
+  const scanBlocked = () => options.startupRecovery.blocked()
+    && options.startupRecovery.state().reason !== 'workspace_reconciliation_required';
   const scheduler = createWorkScheduler({ store, featureDag, shouldScheduleRun: run =>
-      !quiescing && (!options.startupRecovery.blocked() || run.purpose === 'plan'),
+      !quiescing && !scanBlocked() && (!options.startupRecovery.blocked() || run.purpose === 'plan'),
     dag: { evaluate: (projectId, runId) => evaluateTaskDag(dag.readTaskDagView(projectId, runId), now()) },
     ...(options.integration?.consumeRepairForRun === undefined ? {} : { integrationRepair: { consume: (ref: {projectId:string;runId:string}) => options.integration!.consumeRepairForRun!(ref.projectId,ref.runId) } }),
     ...(featureCloseout === undefined ? {} : { onHandoff: async (handoff: { projectId: string; runId: string }) => {
@@ -1079,6 +1097,9 @@ export function assembleWorkExecution(options: {
           attemptId = randomUUID();
           const evidenceIds = new Set<string>();
           if (previous.diagnosticRef !== null) evidenceIds.add(previous.diagnosticRef);
+          if (previous.codeRef && verification.listAttemptVerificationBatches(projectId, previous.id)
+            .some(batch => batch.status === 'failed' && Array.isArray(batch.environmentSummary.designFailures)))
+            evidenceIds.add(previous.codeRef);
           for (const batch of verification.listAttemptVerificationBatches(projectId, previous.id)) {
             for (const check of verification.listCheckResults(projectId, batch.id)) {
               if (check.outputArtifactId !== null) evidenceIds.add(check.outputArtifactId);
@@ -1322,6 +1343,7 @@ export function assembleWorkExecution(options: {
     for (const row of rows) settleRun(row.project_id, row.run_id);
   }
   const scan = () => {
+    if (scanBlocked()) return Promise.resolve({ closed, pages: 0, bounded: true, runs: [] });
     if (!options.startupRecovery.blocked()) settleClaimedRuns();
     return scheduler.scan();
   };
@@ -1335,12 +1357,12 @@ export function assembleWorkExecution(options: {
     recover: async () => { await options.integration?.recover?.(); return options.startupRecovery.recover(); },
     recoveryState: () => options.startupRecovery.state(),
     start() {
-      if (!options.runtimeFactory) return;
+      if (!options.runtimeFactory || scanBlocked()) return;
       if (options.startupRecovery.blocked()) scheduler.startPlanning();
       else scheduler.start();
     },
     signalRunDispatched(input: { projectId: string; runId: string }) {
-      if (quiescing) return;
+      if (quiescing || scanBlocked()) return;
       const purpose = (session.database.prepare('SELECT purpose FROM runs WHERE project_id=? AND id=?').get(input.projectId, input.runId) as { purpose?: string } | undefined)?.purpose;
       if (options.startupRecovery.blocked() && purpose !== 'plan') return;
       if (!options.runtimeFactory) { store.recordRunReason(input.projectId, input.runId, 'runtime_not_found'); return; }

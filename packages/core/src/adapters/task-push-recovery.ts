@@ -127,7 +127,7 @@ export function createTaskPushRecovery(deps: {
       const checked = await executor.start({ projectId, featureId: attempt.featureId, runId, taskId: attempt.taskId,
         attemptId: attempt.id, executionVersion: attempt.executionVersion, batchId: randomUUID(),
         operation: 'TaskPush.revalidate', evidenceOperationId: randomUUID(), codeDigest: verificationCodeIdentity(current).codeDigest,
-        policyDigest: batch.policyDigest, environmentSummary: { runner: 'node', nodeVersion: process.version, platform: process.platform },
+        policyDigest: batch.policyDigest, environmentSummary: { ...batch.environmentSummary, runner: 'node', nodeVersion: process.version, platform: process.platform },
         deadlineUtcMs: deadline, plan: { status: 'ready', selectedChecks: checks }, targets: checks.map(check => check.checkKey),
         assertCurrentIdentity: async () => {
           assertCurrent();

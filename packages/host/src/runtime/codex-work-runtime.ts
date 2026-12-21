@@ -2,6 +2,7 @@ import { createStaticRuntimeRegistry, RuntimeError } from 'shiploop-core';
 import type { HarnessAdapter, HarnessCapabilities, RuntimeAdapterDescriptor, RuntimeExecutionRequest, HarnessPreparedExecution } from 'shiploop-core';
 import type { WorkRuntimeFactory } from 'shiploop-core/assembly';
 import { createCodexAdapter } from './codex-adapter.js';
+import { prepareNativeDocuments, type NativePlanningTools } from './native-documents.js';
 import type { CodexAdapterOptions } from './codex-adapter.js';
 import type { CodexPreparationOptions } from './codex-preparation.js';
 
@@ -16,7 +17,7 @@ export interface CodexWorkRuntimeFactoryOptions {
   readonly descriptor: RuntimeAdapterDescriptor;
   readonly capabilities: HarnessCapabilities;
   /** Host closure binds P09-7 input and P09-8 security/process services for one request. */
-  readonly forRequest: (request: RuntimeExecutionRequest) => Promise<CodexTrustedRegistration>;
+  readonly forRequest: (request: RuntimeExecutionRequest, tools?: NativePlanningTools) => Promise<CodexTrustedRegistration>;
 }
 
 function reject(reason: string): never {
@@ -40,14 +41,15 @@ export function createCodexWorkRuntimeFactory(options: CodexWorkRuntimeFactoryOp
       async prepare(request: RuntimeExecutionRequest) {
         let adapter = byInvocation.get(request.invocationId);
         if (!adapter) {
-          const registration = await options.forRequest(request);
+          const documents = await prepareNativeDocuments(request, context.reader(request), context.bindPlanningTool);
+          const registration = await options.forRequest(request, documents?.tools);
           const configured = registration.preparation;
           const preparation = typeof configured === 'function' ? configured
             : (value: RuntimeExecutionRequest) => {
               const bound = configured ?? registration as CodexPreparationOptions;
               return { ...bound, workspace: { ...bound.workspace, request: value } };
             };
-          adapter = createCodexAdapter({ ...registration, preparation });
+          adapter = createCodexAdapter({ ...registration, preparation, documents });
           byInvocation.set(request.invocationId, adapter);
         }
         const prepared = await adapter.prepare(request);

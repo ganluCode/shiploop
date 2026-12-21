@@ -526,13 +526,15 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
         attemptKey: valid.attemptId, reason: `planning_failed:${targetStatus}` });
     }
     const startupFailure = !success && targetStatus === 'interrupted' && runtime.result === null
-      && runtime.failure !== null && runtime.control?.reason === 'runtime_failed';
+      && runtime.failure !== null && (runtime.control?.reason === 'runtime_failed'
+        || (runtime.control?.reason === 'stop_unconfirmed' && runtime.failure.reason === 'runner_start_failed'
+          && runtime.recording.gaps?.includes('recovery:adapter_handoff_failed')));
     const finalStatus: 'succeeded' | 'failed' | 'cancelled' | 'interrupted' = success ? 'succeeded'
       : startupFailure ? 'failed'
       : controlWon && targetStatus === 'verifying' ? 'cancelled'
       : targetStatus === 'verifying' ? 'failed'
       : targetStatus === 'cancelled' ? 'cancelled' : 'interrupted';
-    const failureReason = success ? null
+    const failureReason = success ? null : startupFailure ? 'runtime_failed'
       : targetStatus === 'verifying' ? (!contextBound ? 'planning_candidate_missing' : !recordingOk ? 'recording_required' : 'stop_unconfirmed')
       : runtime.control?.reason ?? runtime.failure?.reason ?? `runtime_${targetStatus}`;
     const errorKind = success ? null
@@ -653,7 +655,7 @@ export function createSqliteAttemptLifecycleStore(session: SqliteStorageSession,
     if (!settledRecovery && (attempt.status !== 'verifying' || attempt.execution_stage !== 'verification' || task.status !== 'running'
       || !['queued', 'running', 'pausing', 'paused'].includes(run.status)
       || (run.status === 'paused' && !['approval', 'verification_not_assembled', 'user_pause'].includes(run.reason ?? '')
-        && !(['task_verification_failed', 'verification_infrastructure_error'].includes(run.reason ?? '') && db.prepare(`SELECT b.id FROM verification_batches b
+        && !(['task_verification_failed', 'verification_infrastructure_error','design_read_evidence_missing','design_review_evidence_missing'].includes(run.reason ?? '') && db.prepare(`SELECT b.id FROM verification_batches b
           JOIN execution_batches p ON p.id=? AND p.project_id=b.project_id
           JOIN runs r ON r.id=b.run_id AND r.project_id=b.project_id
           WHERE b.project_id=? AND b.id=? AND b.attempt_id=? AND b.run_id=?

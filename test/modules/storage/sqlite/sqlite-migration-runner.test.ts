@@ -203,6 +203,8 @@ describe('F-005 迁移执行与记录', () => {
           'capability_modules',
           'check_results',
           'command_receipts',
+          'document_catalogs',
+          'document_decisions',
           'document_versions',
           'documents',
           'entity_display_codes',

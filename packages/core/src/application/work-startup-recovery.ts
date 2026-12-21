@@ -90,7 +90,7 @@ export function createWorkStartupRecovery(options: WorkStartupRecoveryOptions) {
       /* P05-1 / F-010：先 fence 撤销旧写入资格，再执行规划窗口恢复（受信制品
        * 核验 + 幂等补完），随后重新 fence 取得补完后的干净扫描；被补完的
        * planning Attempt 不再进入通用逐个核对（planningCompletionFinalized）。 */
-      let scan = options.store.fence({ recoverUnstartedPlannerStops });
+      let scan = options.store.fence({ recoverUnstartedPlannerStops, ...(options.isolatedRestore ? { isolatedRestore: true } : {}) });
       if (options.isolatedRestore === true) {
         // Cross-root restore preserves historical evidence as audit only. Do not
         // signal source processes, complete planning, settle Git or release leases.

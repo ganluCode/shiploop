@@ -22,6 +22,7 @@ import { createProductionPiGitAgentDriver } from './production-pi-git-agent.js';
 import { productionExecutionReadiness } from './production-execution-readiness.js';
 import { createPiGitAgentRuntimeAdapter } from './pi-git-agent-adapter.js';
 import {captureRequiredInputs} from './production-required-inputs.js';
+import { designReviewInput } from './design-review.js';
 
 export interface ProductionPiBootstrap {
   readonly config: ProductionPiConfig;
@@ -34,6 +35,7 @@ export interface ProductionPiBootstrap {
   readonly planningBridge?: { readonly port: number; readonly token: string };
   readonly projectSkills?: Awaited<ReturnType<NonNullable<Parameters<WorkRuntimeFactory>[0]['loadSelectedSkills']>>>;
   readonly projectDocuments?: RuntimeExecutionRequest['inputManifest'];
+  readonly review?: ReturnType<typeof designReviewInput>;
   readonly requiredInputs?: readonly RuntimeExecutionRequest['inputManifest'][];
   readonly bodies: readonly { readonly ref: RuntimeExecutionRequest['prompt']; readonly base64: string }[];
 }
@@ -95,9 +97,8 @@ export async function productionPiOptions(dataRoot: string, commandProcessBacken
           const manifest = JSON.parse(Buffer.from(bodies[1]!.base64,'base64').toString('utf8'));
           // Coding manifests describe sources; full required-input refs live in the verified snapshot.
           const snapshot = reader.list().find(ref => ref.purpose === 'snapshot');
-          const requiredRefs = snapshot
-            ? JSON.parse(Buffer.from((await reader.read(snapshot.purpose)).content).toString('utf8')).requiredInputs
-            : manifest.requiredInputs ?? [];
+          const frozen = snapshot ? JSON.parse(Buffer.from((await reader.read(snapshot.purpose)).content).toString('utf8')) : manifest;
+          const requiredRefs = frozen.requiredInputs ?? [];
           const requiredInputs = await captureRequiredInputs(reader, requiredRefs, request.projectId);
           bodies.push(...requiredInputs);
           const gitAgent = request.prompt.kind === 'git-agent-repair-prompt'
@@ -117,6 +118,25 @@ export async function productionPiOptions(dataRoot: string, commandProcessBacken
           const documents = gitAgent ? { documents: [], mapping: null } : managed.length ? parseProjectDocumentSnapshot(
             new TextDecoder('utf-8', { fatal: true }).decode((await reader.read(managed[0]!.purpose)).content), request.featureId)
             : await captureProjectDocuments(cwd, request.featureId);
+          if (managed.length && request.prompt.kind === 'planning-prompt' && 'schemaVersion' in documents) {
+            const repo = await captureProjectDocuments(cwd, request.featureId);
+            documents.repositoryHead = repo.repositoryHead;
+            if (repo.omissions.length) documents.discoveryTruncated = true;
+            let bytes = documents.documents.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+            let optional = 0;
+            for (const doc of [...repo.documents].sort((a,b) => Number(b.required) - Number(a.required))) {
+              const path = 'repository/' + doc.path;
+              const required = Boolean(repo.mapping && doc.required);
+              if ((!required && ++optional > 20) || documents.documents.length >= 128 || bytes + doc.sizeBytes > 1048576 || path.length > 512
+                || documents.documents.some(entry => entry.path === path)) {
+                if (required) throw new Error('required_repository_document_unavailable');
+                documents.discoveryTruncated = true;
+                continue;
+              }
+              bytes += doc.sizeBytes;
+              documents.documents.push({ ...doc, role: 'design', path, required });
+            }
+          }
           let projectDocuments: RuntimeExecutionRequest['inputManifest'] | undefined;
           if (context.publishDocumentContext) {
             const content = Buffer.from(JSON.stringify({ schemaVersion: 1, projectId: request.projectId,
@@ -164,6 +184,7 @@ export async function productionPiOptions(dataRoot: string, commandProcessBacken
             pi_agent: { ...config.pi_agent, ...piAgent }, execution: { ...execution, ...(gitAgent ? { codemode: false } : {}) } });
           const bootstrap: ProductionPiBootstrap = { config: invocationConfig, dataRoot, cwd, invocationId: request.invocationId, bodies, projectSkills,
             requiredInputs: requiredInputs.map(body => body.ref),
+            ...(frozen.task ? { review: designReviewInput(frozen, request.featureId) } : {}),
             ...(projectDocuments ? { projectDocuments } : {}),
             hostTimeUtcMs: context.nowUtcMs?.() ?? Date.now(),
             rgPath: gitAgent ? undefined : resolveProductionRg(), ...(planningBridge ? { planningBridge: { port: planningBridge.port, token: planningBridge.token } } : {}) };

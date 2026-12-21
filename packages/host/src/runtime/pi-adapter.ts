@@ -151,6 +151,7 @@ export interface PiTrustedAssembly {
   readonly recoverySourceManager?: PiRecoverySourceManager;
   /** Current authorized reasoning configuration; omission resets inherited reasoning to off. */
   readonly resolveThinkingLevel?: (request: RuntimeExecutionRequest) => NonNullable<CreateAgentSessionOptions['thinkingLevel']>;
+  readonly documentGate?: ReturnType<typeof import('./project-document-gate.js').createProjectDocumentGate>;
   /**
    * P05-1 / F-006：按请求解析受限提交自定义工具（如规划候选提交桥）；仅可信
    * 装配提供，不从请求字段/模型输出/全局发现推导。返回空数组 = 本次无工具。
@@ -755,7 +756,10 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
             return tool.execute(id, params, toolSignal);
           } }));
         for (const tool of mcpTools) mcpToolNames.add(tool.name);
-        const customTools = validatePiSubmissionTools([...submissionTools, ...mcpTools]);
+        const gate = options.assembly.documentGate;
+        if (gate && builtInTools.length) throw startupError('unguarded_document_tools', 'builtInTools');
+        const customTools = validatePiSubmissionTools([...submissionTools, ...mcpTools].map(tool =>
+          gate ? gate.wrap(tool, message => emitMcp({ kind: 'diagnostic', code: 'pi.document.read', message })) : tool));
         try {
           prompt = await options.assembly.inputReader.read(request.prompt);
           await options.assembly.inputReader.read(request.inputManifest);
@@ -1130,6 +1134,9 @@ export function createPiRuntimeAdapter(options: PiRuntimeAdapterOptions): PiRunt
           clearTimeout(stopTimer);
           // Preserve the last partial response and reported usage before closing the stream.
           for (const key of pendingMessages.keys()) flushMessage(key);
+          if (terminal === 'completed') {
+            for (const item of options.assembly.documentGate?.review?.evidence() ?? []) diagnostic('pi.design.review', item);
+          }
           finalized = true;
           retryAbort.abort();
           // An unconfirmed Runner must keep the aborted gate on any late SDK

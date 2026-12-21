@@ -1,6 +1,7 @@
 import { runDeadlineUtcMs } from '../ports/execution-time-limits.js';
 import { classifyCheckFailures } from '../application/code-attempt-budget.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { criterionId, type DesignBinding } from '../application/design-bindings.js';
 import { createWorkTaskVerificationConsumer } from '../application/work-task-verification.js';
 import { createNodeTaskVerificationExecutor } from '../application/node-task-verification.js';
 import type { TaskVerificationCompletionService } from '../application/task-verification-completion.js';
@@ -113,6 +114,48 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const snapshot = JSON.parse(Buffer.from(body.content).toString('utf8'));
       if (snapshot.projectId !== projectId || snapshot.taskId !== attempt.taskId) fail('verification_snapshot_identity');
       const checks = selectFrozenTaskChecks(snapshot.checkPolicy?.copy, attempt.taskId, attempt.featureId);
+      const criteria: string[] = snapshot.task?.acceptance?.criteria ?? [];
+      const constraints = criteria.filter(item => item.startsWith('[design:'));
+      const designFailures: number[] = [];
+      const designTestIds: string[] = [], missingReads: number[] = [], missingReviews: number[] = [];
+      if (constraints.length) {
+        const ref = attempt.inputSnapshot.requiredInputs.find(item => item.locator.startsWith('managed-documents/contexts/'));
+        if (!ref) return fail('design_snapshot_missing');
+        const context = await verifier.readVerifiedContent(projectId, ref.artifactId);
+        const data = JSON.parse(Buffer.from(context.content).toString('utf8'));
+        if (context.contentHash !== ref.contentHash || data.featureId !== attempt.featureId
+          || data.source !== 'managed-project-documents') return fail('design_snapshot_identity');
+        const evidence = session.database.prepare(`SELECT 1 FROM session_messages WHERE project_id=? AND run_id=?
+          AND attempt_id=? AND session_id=? AND invocation_id=? AND source='live' AND kind='message'
+          AND json_extract(source_refs,'$[1]') IN (?,?) LIMIT 1`);
+        const reviews = session.database.prepare(`SELECT json_extract(source_refs,'$[1]') AS review FROM session_messages
+          WHERE project_id=? AND run_id=? AND attempt_id=? AND session_id=? AND invocation_id=? AND source='live'
+          AND kind='message' AND json_extract(source_refs,'$[1]') LIKE 'review:%' ORDER BY sequence`)
+          .all(projectId, attempt.runId, attempt.id, attempt.sessionId, attempt.invocationId) as { review: string }[];
+        const seen = new Set<string>();
+        for (const [index, item] of constraints.entries()) {
+          const doc = data.documents.find((d: { path: string }) => item.startsWith('[design:' + d.path + '] '));
+          if (!doc) return fail('design_document_unbound');
+          const key = 'document:' + createHash('sha256').update(doc.path).digest('hex') + ':' + doc.sha256;
+          if (data.designBindings) {
+            const binding = data.designBindings.find((entry: DesignBinding) => entry.taskId === attempt.taskId
+              && entry.criterion === item && entry.documentHash === doc.sha256 && entry.path === doc.path
+              && entry.criterionId === criterionId(item));
+            if (!binding?.checkKeys.some((id: string) => checks.some(check => check.required && check.checkKey === id)))
+              return fail('design_binding_changed');
+            designTestIds.push(binding.criterionId);
+          }
+          if (!evidence.get(projectId, attempt.runId, attempt.id, attempt.sessionId, attempt.invocationId,
+            key, key.replace('document:', 'delivered:'))) missingReads.push(index + 1);
+          const prefix = 'review:' + createHash('sha256').update(item).digest('hex') + ':';
+          const matches = reviews.filter(row => row.review.startsWith(prefix));
+          const proof = matches.length === 1 ? matches[0]!.review.slice(prefix.length) : '';
+          if (!proof || proof === 'missing') missingReviews.push(index + 1);
+          if (missingReads.includes(index + 1) || !/^pass:[a-f0-9]{64}$/.test(proof) || seen.has(proof))
+            designFailures.push(index + 1);
+          seen.add(proof);
+        }
+      }
       debugEvent('verification.selected', { projectId, runId: attempt.runId, taskId: attempt.taskId, attemptId: attempt.id,
         checks, policyDigest: snapshot.checkPolicy.digest });
       if (!attempt.diagnosticRef) fail('runtime_evidence_missing');
@@ -163,7 +206,8 @@ export function assembleWorkTaskVerification(options: Dependencies & {
       const checked = await executor.start({ projectId, featureId: attempt.featureId, runId: attempt.runId, signal: shutdown.signal,
         taskId: attempt.taskId, attemptId: attempt.id, executionVersion: attempt.executionVersion,
         batchId: randomUUID(), operation: 'TaskVerification.local', evidenceOperationId: randomUUID(), codeDigest: before.codeDigest,
-        policyDigest: snapshot.checkPolicy.digest, environmentSummary: { runner: 'node', nodeVersion: process.version, platform: process.platform }, deadlineUtcMs: deadline,
+        policyDigest: snapshot.checkPolicy.digest, environmentSummary: { runner: 'node', nodeVersion: process.version, platform: process.platform,
+          ...(constraints.length ? { designFailures, designCriteriaCount: constraints.length, designTestIds, missingReads, missingReviews } : {}) }, deadlineUtcMs: deadline,
         plan: { status: 'ready', selectedChecks: checks }, targets: checks.map(check => check.checkKey),
         assertCurrentIdentity: async () => { assertCurrent();
           return verificationCodeIdentity(await inspector.inspect(baseline)).codeDigest === before.codeDigest; },

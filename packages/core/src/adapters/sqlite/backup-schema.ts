@@ -18,6 +18,8 @@ const BACKUP_READS: ReadonlyArray<readonly [string, number, readonly string[]]> 
   ['memory_records', 49, ['project_id', 'content_ref', 'source_refs']],
   ['feature_repair_attempts', 65, ['project_id', 'result_ref', 'process_identity', 'stop_confirmed']],
   ['git_pushes', 65, ['project_id', 'run_id', 'remote_digest', 'commit_sha', 'status']],
+  ['document_decisions', 90, ['id', 'project_id', 'feature_id', 'plan_digest', 'snapshot_digest', 'principal_id', 'created_at']],
+  ['document_catalogs', 90, ['id', 'project_id', 'paths_json']],
 ];
 
 export function assertBackupSchemaReadable(db: Database.Database): void {

@@ -50,9 +50,13 @@ export function runScopedUnitCheck(input: { cwd: string; checkKey: string; targe
       && report.numFailedTests === executed.filter(test => test.status === 'failed').length
       && (report.numRuntimeErrorTestSuites ?? 0) === 0
       && !suites.some(suite => suite.message && !(suite.assertionResults ?? []).length);
+    const coverage = executed.flatMap(test => {
+      const tags = test.fullName?.match(/\[design:[a-f0-9]{16}\]/g);
+      return test.status === 'passed' && tags?.length === 1 ? [tags[0]!.slice(1, -1)] : [];
+    });
     return { exitCode: result.error || result.signal || result.status !== 0 || !collected || report.success !== true ? 1 : 0,
       stdout: (result.stdout ?? '') + (collected ? '\nSHIPLOOP_NODE_CHECK_RESULT=' + JSON.stringify({ schemaVersion: 1,
-        protocol: 'shiploop.node-check', collected: true, testCount: count, targets: [input.checkKey] }) + '\n' : ''),
+        protocol: 'shiploop.node-check', collected: true, testCount: count, targets: [input.checkKey, ...new Set(coverage)] }) + '\n' : ''),
       stderr: (result.stderr ?? '') + (diagnostics ? '\n' + diagnostics.slice(0, 65536) + '\n' : '') };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }

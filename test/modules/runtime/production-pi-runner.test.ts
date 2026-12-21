@@ -89,6 +89,12 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
             ? { name: 'codemode', arguments: JSON.stringify({ code: (mode === 'required_inputs' ? 'try { await Promise.all([tools.search_files({path:"not-created/yet",pattern:"**/*"}),tools.search_files({path:".",pattern:"**/*"})]); } catch(error) { text(String(error)); } text(await tools.read_required_input({purpose:"requirements"}));' : '') + 'text(await tools.write_file({path:"probe.txt",content:"offline passed\\n"}));' }) }
             : { name: 'execute_command', arguments: JSON.stringify({ command: 'sleep 60 & echo $! > child.pid; wait' }) } }] }, null);
         chunk({}, 'tool_calls', { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
+      } else if (mode === 'documents' && requests === 3) {
+        expect(body.tools?.some(tool => tool.function.name === 'review_design')).toBe(true);
+        chunk({ role: 'assistant', tool_calls: [{ index: 0, id: 'call-review', type: 'function',
+          function: { name: 'review_design', arguments: JSON.stringify({ index: 1, status: 'pass', reason: 'matches expected output',
+            implementation: 'probe.txt', excerpt: 'offline passed', test: 'probe.test.ts', assertion: 'expect(value).toBe("offline passed")' }) } }] }, null);
+        chunk({}, 'tool_calls', { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 });
       } else {
         chunk({ role: 'assistant', content: '已写入文件。offline-key' }, null);
         chunk({}, 'stop', { prompt_tokens: 150, completion_tokens: 10, total_tokens: 160 });
@@ -105,6 +111,7 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
     mkdirSync(join(root, 'work'));
     mkdirSync(join(root, 'work/docs'));
     writeFileSync(join(root, 'work/docs/README.md'), 'PRIVATE_DOCUMENT_BODY');
+    writeFileSync(join(root, 'work/probe.test.ts'), 'expect(value).toBe("offline passed")');
     writeFileSync(join(root, 'pi/runtime.json'), JSON.stringify({ schemaVersion: 1, execution: { commandTimeoutMs: 1000,
       ...(mode === 'thinking_off' ? { thinkingLevel: 'off' } : mode === 'thinking_low' ? { thinkingLevel: 'low' } : {}),
       ...(mode === 'model_limits' ? { maxInputBytes: 1, maxOutputTokens: 1 } : {}) }, providers: [{ id: 'offline', models: ['test-model'],
@@ -114,12 +121,19 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
           thinkingLevelMap: { off: mode.startsWith('thinking_') ? 'none' : null } } } } }] }), { mode: 0o600 });
     writeFileSync(join(root, 'pi/auth.json'), JSON.stringify({ offline: { type: 'api_key', key: 'offline-key' } }), { mode: 0o600 });
     const bytes = Buffer.from('Write probe.txt using write_file, then finish.' + (mode === 'model_limits' ? 'x'.repeat(520000) : ''));
-    const requiredBody = Buffer.from('APPROVED_REQUIRED_BODY');
+    const requiredBody = mode === 'documents' ? Buffer.from(JSON.stringify({ schemaVersion: 1, source: 'managed-project-documents',
+      featureId: 'feature-1', featureMapped: true, missing: [], omissions: [], mapping: null, repositoryHead: null,
+      documents: [{ path: 'docs/README.md', role: 'prd', required: true, content: 'PRIVATE_DOCUMENT_BODY',
+        sha256: createHash('sha256').update('PRIVATE_DOCUMENT_BODY').digest('hex'), sizeBytes: Buffer.byteLength('PRIVATE_DOCUMENT_BODY') }] }))
+      : Buffer.from('APPROVED_REQUIRED_BODY');
     const requiredRef = { projectId: 'project-1', artifactId: 'artifact-requirements', purpose: 'requirements',
       kind: 'input', version: 1, contentHash: createHash('sha256').update(requiredBody).digest('hex'), sizeBytes: requiredBody.length,
-      locator: 'inputs/requirements', mediaType: 'text/plain', origin: { kind: 'artifact' as const } };
+      locator: mode === 'documents' ? 'managed-documents/contexts/feature-1/test' : 'inputs/requirements',
+      mediaType: 'text/plain', origin: { kind: 'artifact' as const } };
     const content = (purpose: string): Buffer => purpose === 'manifest'
-      ? Buffer.from(JSON.stringify(mode === 'legacy_zh' ? {} : { locale: 'en-US', sources: mode === 'required_inputs'
+      ? Buffer.from(JSON.stringify(mode === 'legacy_zh' ? {} : { locale: 'en-US',
+        ...(mode === 'documents' ? { task: { acceptance: { criteria: ['[design:docs/README.md] exact output'] } } } : {}),
+        sources: mode === 'required_inputs'
         ? [{ kind: 'required-input', identity: { artifactId: requiredRef.artifactId }, required: true }] : [] }))
       : purpose === 'snapshot' ? Buffer.from(JSON.stringify({ requiredInputs: [requiredRef] }))
       : purpose === 'requirements' ? requiredBody : bytes;
@@ -142,7 +156,7 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
         documentArtifacts.push({ ref, content: text });
         return ref;
       },
-      reader: () => ({ list: () => [request.prompt, request.inputManifest, ...(mode === 'required_inputs' ? [ref('snapshot'), requiredRef] : [])], read: async purpose => ({ purpose: String(purpose), artifactId: `artifact-${purpose}`,
+      reader: () => ({ list: () => [request.prompt, request.inputManifest, ...(mode === 'required_inputs' || mode === 'documents' ? [ref('snapshot'), requiredRef] : [])], read: async purpose => ({ purpose: String(purpose), artifactId: `artifact-${purpose}`,
         contentHash: ref(String(purpose)).contentHash, sizeBytes: content(String(purpose)).length, content: content(String(purpose)) }) }),
       commitCommandIdentity: async identity => ({ launchId: identity.launchId }) });
     handle = await runtime.entries[0].adapter.start(request);
@@ -175,16 +189,20 @@ it.each(['codemode', 'command_timeout', 'legacy_zh', 'documents', 'required_inpu
       }
     }
     expect(result.usage?.costUsdMicros).toBeNull();
-    expect(requests).toBe(mode === 'documents' ? 3 : 2);
+    if (mode === 'documents') {
+      expect(JSON.stringify(events)).toContain('pi.design.review');
+      expect(JSON.stringify(events)).toContain(':pass:');
+    }
+    expect(requests).toBe(mode === 'documents' ? 4 : 2);
     expect(JSON.stringify(events)).not.toContain('offline-key');
     expect(readFileSync(join(root, 'work/probe.txt'), 'utf8')).toBe('offline passed\n');
     expect(await runtime.entries[0].adapter.start(request)).toBe(handle);
-    expect(requests).toBe(mode === 'documents' ? 3 : 2);
+    expect(requests).toBe(mode === 'documents' ? 4 : 2);
     await expect(runtime.entries[0].adapter.start({ ...request, invocationId: 'invocation-2',
       strategy: { ...request.strategy, credentialRef: 'credential://wrong' } })).rejects.toThrow();
     await expect(runtime.entries[0].adapter.start({ ...request, invocationId: 'invocation-3',
       strategy: { ...request.strategy, endpointRef: 'endpoint://unknown' } })).rejects.toThrow();
-    expect(requests).toBe(mode === 'documents' ? 3 : 2);
+    expect(requests).toBe(mode === 'documents' ? 4 : 2);
   } finally {
     if (handle) { await handle.cancel(); await handle.stopped; }
     await drain;
