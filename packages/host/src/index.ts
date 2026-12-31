@@ -57,6 +57,9 @@ export * from './locking/index.js';
 export * from './runtime/index.js';
 export * from './client/index.js';
 export * from './launcher/index.js';
+export async function runDataMigration(input: import('./runtime/data-migration.js').MigrationInput) {
+  return (await import('./runtime/data-migration.js')).dataMigration(input);
+}
 export { DEFAULT_LOCALE, SUPPORTED_LOCALES, resolveWorkflowLocale, DEFAULT_TASK_MAX_CODE_ATTEMPTS } from 'shiploop-core';
 export type { WorkflowLocale } from 'shiploop-core';
 export { loginProductionProvider, logoutProductionProvider, providerAuthStatus, productionProviderModels } from './runtime/production-pi-auth.js';

@@ -15,6 +15,7 @@
 import { isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { deriveDefaultDataRoot } from 'shiploop-core';
+import { resolveMigratedRoot } from '../storage/migration-root.js';
 import { HostProtocolError, isHostProtocolError } from '../contract/index.js';
 import type { LifecycleState } from '../contract/index.js';
 import { startHost } from './host-startup.js';
@@ -170,7 +171,7 @@ export async function runHostStartEntry(
 
   try {
     const production = overrides?.startOptions?.capabilityCatalog === undefined
-      ? await productionHarnessOptions(parsed.dataRoot ?? deriveDefaultDataRoot(homedir()),
+      ? await productionHarnessOptions(resolveMigratedRoot(parsed.dataRoot ?? deriveDefaultDataRoot(homedir())),
         overrides?.harnessInstallation, overrides?.startOptions?.commandProcessBackend)
       : { capabilityCatalog: overrides.startOptions.capabilityCatalog };
     const startOptions: HostStartOptions = {

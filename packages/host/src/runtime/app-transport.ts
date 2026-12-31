@@ -273,6 +273,7 @@ export interface ResolvedAppRoute {
  * 本层不从请求数据取身份，不直接访问 SQLite。
  */
 export interface HostApplicationContext {
+  migrationActive?(): boolean;
   readonly managedDocuments?: import('shiploop-core/assembly').ManagedDocuments;
   /** Instance-local restricted credentials; never authenticate against the owner token. */
   readonly workTools?: HostWorkToolAuthentication;
@@ -1320,6 +1321,9 @@ async function handleCommandSubmit(
   } catch {
     envelopeOperation = undefined;
   }
+  if (envelopeOperation !== 'execution.pause' && app.migrationActive?.()) {
+    reject(503, 'not_ready', operation, '数据目录迁移中', { reason: 'data_migration_active' });
+  }
   const receipt =
     envelopeOperation === 'baseline.run'
       ? await app.baselineExecutionService.submit(app.principal, parsedBody)
@@ -2114,6 +2118,11 @@ export async function handleApplicationRequest(input: ApplicationRequestInput): 
       }
     }
 
+    if (route.method === 'POST' && operation !== 'commands.submit' && operation !== 'work.tools.invoke'
+        && input.app.migrationActive?.()) {
+      authenticateOrReject(request, input.authToken, operation);
+      reject(503, 'not_ready', operation, '数据目录迁移中', { reason: 'data_migration_active' });
+    }
     if (operation === 'work.tools.invoke') {
       const bridge = input.app.workTools?.authenticate(request);
       if (bridge === undefined || bridge === null) rejectUnauthorized(operation);

@@ -25,6 +25,7 @@ const EXIT_CODE_BLOCK = [
 const TOP_HELP = [
   'usage: shiploop --help',
   '       shiploop host <start|status|stop> [options]',
+  '       shiploop data <root|migrate-preview|migrate|migrate-status|migrate-cancel|migrate-resume|migrate-cleanup> [options]',
   '       shiploop provider <login|auth-status|logout|models> openai-codex [options]',
   '       shiploop feishu <list|set|remove> [options]',
   '       shiploop project documents --project <id> [--json]',

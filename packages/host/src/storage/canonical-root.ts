@@ -21,6 +21,7 @@
  */
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { resolveMigratedRoot } from './migration-root.js';
 import { computeDataRootIdentity, HostProtocolError } from '../contract/index.js';
 
 const OPERATION = 'host.discovery';
@@ -76,7 +77,7 @@ export function resolveCanonicalDataRoot(options: CanonicalDataRootOptions): Can
     });
   }
   const field = hasExplicit ? 'dataRoot' : 'defaultDataRoot';
-  const candidate = validateCandidate(hasExplicit ? options.dataRoot : options.defaultDataRoot, field);
+  const candidate = resolveMigratedRoot(validateCandidate(hasExplicit ? options.dataRoot : options.defaultDataRoot, field));
   const createIfMissing = options.createIfMissing === true;
 
   if (!existsSync(candidate)) {

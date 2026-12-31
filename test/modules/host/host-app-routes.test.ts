@@ -838,6 +838,7 @@ describe('F-011 传输纪律与版本门禁', () => {
         'planning.candidate.decide',
         'workspace.discard',
         'workspace.discard.preview',
+        'workspace.cleanup',
         'project.resource.import',
         'project.resource.enable',
         'project.resource.disable',

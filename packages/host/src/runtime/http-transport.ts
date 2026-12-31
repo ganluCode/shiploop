@@ -320,6 +320,11 @@ async function handleRequest(
       return;
     }
 
+    if (method === 'POST' && (operation.startsWith('host.feishu.') || operation.startsWith('host.debug.'))
+        && context.application?.migrationActive?.()) {
+      authenticate(request, context, operation);
+      throw new HostProtocolError('not_ready', operation, '数据目录迁移中');
+    }
     if (route.operation.startsWith('host.feishu.')) {
       authenticate(request, context, operation);
       if (!context.feishuBots) throw new HostProtocolError('unsupported', operation, 'Feishu configuration unavailable');

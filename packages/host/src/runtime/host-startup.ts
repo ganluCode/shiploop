@@ -48,6 +48,7 @@ import {
 } from '../contract/index.js';
 import type { LifecycleState } from '../contract/index.js';
 import { createHostFileStore, resolveCanonicalDataRoot } from '../storage/index.js';
+import { assertMigrationStartAllowed, migrationBlocksWrites, resolveMigratedRoot } from '../storage/migration-root.js';
 import { openLockedWriter } from '../locking/index.js';
 import type { WriterLockOptions } from '../locking/index.js';
 import { createHostLifecycleServer } from './http-transport.js';
@@ -427,8 +428,11 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     options.capabilityCatalog.resolve('pi') === undefined ? [] : [PI_RUNTIME_RECOVERY_DESCRIPTOR]
   );
   const hostInstanceId = randomUUID();
-  const locked = await openLockedWriter<CoreApplication>(lockOptions, () =>
-    openCoreApplication({
+  const locked = await openLockedWriter<CoreApplication>(lockOptions, () => {
+    // A queued launcher can acquire the old lock just after the switch.
+    if (resolveMigratedRoot(canonicalRoot) !== canonicalRoot) throw Error('data_root_changed');
+    assertMigrationStartAllowed(canonicalRoot);
+    return openCoreApplication({
       dataRoot: canonicalRoot,
       ...(options.runTraceSink === undefined ? {} : { runTraceSink: options.runTraceSink }),
       debugHostInstanceId: hostInstanceId,
@@ -461,8 +465,8 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
       ...(options.finalizationCompletion === undefined
         ? {}
         : { finalizationCompletion: options.finalizationCompletion }),
-    }),
-  );
+    });
+  });
 
   const hostLogger = locked.writer.logger.child({ stage: 'host', hostInstanceId });
   hostLogger.log('info', 'host.starting');
@@ -645,6 +649,7 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
         // P05-1 / F-012：规划上下文/候选只读查询接线（与握手能力清单一致；
         // 授权/可见性/候选正文完整性全部在 Core 复核）。
         planningQueryService: locked.writer.planningQueryService,
+        migrationActive: () => migrationBlocksWrites(canonicalRoot),
         getLifecycleState: () => lifecycle,
         eventStreams,
       },
@@ -678,13 +683,20 @@ export async function startHost(options: HostStartOptions): Promise<RunningHost>
     });
     lifecycle = 'ready';
     hostLogger.log('info', 'host.ready', { status: 'ready' });
-    locked.writer.executionProgress.start();
-    workspaceCleanup.start();
-    batchFinalization.start();
-    work.start();
-    // P07-4 / F-008：锁 + Schema + 恢复核对完成后启动本地通知服务（立即补扫
-    // 积压 + 周期持久补扫）；通知恢复不自动恢复业务 Task 或新建 Run/Attempt。
-    notifications.start();
+    // A candidate Host must not dispatch work before the migration is committed.
+    const startServices = () => {
+      if (lifecycle !== 'ready') return;
+      if (migrationBlocksWrites(canonicalRoot)) {
+        setTimeout(startServices, 250).unref();
+        return;
+      }
+      locked.writer.executionProgress.start();
+      workspaceCleanup.start();
+      batchFinalization.start();
+      work.start();
+      notifications.start();
+    };
+    startServices();
 
     const listeningServer = server;
     const port = address.port;

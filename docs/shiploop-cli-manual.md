@@ -356,6 +356,30 @@ shiploop git operations --project "$PROJECT_ID" --feature "$FEATURE_ID" --json
 
 注册成功不表示基线已运行或健康通过。knowledge 能否返回结果取决于知识源、授权和装配，不代表默认启用了 OpenViking。
 
+## 应用数据目录迁移
+
+运行 `shiploop data root --json` 查看当前目录。选择一个尚未创建的目标目录，父目录和备份目录需要已存在。目标、备份都应在原目录之外。建议先结束正在进行的工作。迁移会请求暂停活动 Run、优雅停止原 Host，并在目标目录启动新 Host。
+
+```bash
+shiploop data migrate-preview --to "/Volumes/MyData/shiploop-data" \
+  --backup-dir "/Volumes/MyData/archives" --json
+shiploop data migrate --to "/Volumes/MyData/shiploop-data" \
+  --backup-dir "/Volumes/MyData/archives" --preview-digest "$PREVIEW_DIGEST" --json
+shiploop data migrate-status --json
+```
+
+将预检返回的 `result.previewDigest` 填入第二条命令。迁移在后台执行，使用返回的 `result.id` 作为下列操作的 `MIGRATION_ID`。检查 `stage`、`error`、`pendingRuns`，后者列出仍需恢复的 Run。预检和执行均可加 `--data-root` 选择指定实例。
+
+- `shiploop data migrate-cancel --migration-id "$MIGRATION_ID" --json` 在切换前申请取消，当前步骤到达检查点后生效。
+- `shiploop data migrate-resume --migration-id "$MIGRATION_ID" --json` 在处理阻塞原因后重试。中断时先查询状态，再使用原 ID 继续。
+- `shiploop data migrate-cleanup --migration-id "$MIGRATION_ID" --json` 会删除旧数据。确认新 Host 和历史数据可用后再执行。清理会复核目录身份、原数据摘要、压缩包和目标运行情况。
+
+同时省略两条命令中的 `--backup-dir` 可跳过压缩并保留原目录，此时清理命令不可用。迁移压缩包包含私有配置和可能的凭据，请使用受保护的位置保存。它采用 tar.gz 文件归档格式，独立于 `restore` 使用的备份包。
+
+预检的 `worktreeCount` 表示需要更新 Git 登记的工作树数量。切换时会用 `git worktree repair` 重挂已核实的 planning、integrations 工作树。回滚时会修复指向原目录的登记。迁移过程中请暂停外部 Git 操作。迁移成功后仅在新目录使用这些工作树，保留的原始副本与压缩包仍引用同一个外部 Git 仓库。遇到未结算的 Git 操作、锁定或未识别的工作树，请先完成恢复并重新预检。
+
+当前用户的迁移记录及目录映射保存在 `~/.shiploop-migration/`。请保留该目录。目标磁盘离线或身份不匹配时，重新挂载原磁盘后再启动 Host。接入独立脚本时使用 `shiploop data root --json` 获取当前目录。
+
 ## 16. 备份与保留管理
 
 | 命令 | 用途 |

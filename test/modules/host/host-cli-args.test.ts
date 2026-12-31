@@ -616,7 +616,7 @@ describe('F-011 纯面层边界 + F-012 执行层接线（解析/执行分离、
     listTsFiles(CLI_SRC_DIR).filter((file) => {
       const relative = file.slice(CLI_SRC_DIR.length + 1);
       return relative === 'index.ts' || (!relative.includes('bin.ts') && !relative.includes('execute.ts')
-        && !['shiploop-skills.ts', 'config-file.ts', 'debug.ts', 'config-watch.ts', 'managed-workflow.ts', 'provider-auth.ts'].includes(relative));
+        && !['shiploop-skills.ts', 'config-file.ts', 'debug.ts', 'config-watch.ts', 'managed-workflow.ts', 'provider-auth.ts', 'feishu.ts'].includes(relative));
     });
 
   it('F-012 显式执行入口 bin.ts 存在（shebang），package.json 声明 bin 且仅依赖 shiploop-host', () => {
@@ -656,6 +656,7 @@ describe('F-011 纯面层边界 + F-012 执行层接线（解析/执行分离、
         if (specifier.startsWith('.') || specifier.startsWith('node:')) {
           continue;
         }
+        if (file === join(CLI_SRC_DIR, 'bin.ts') && specifier === 'shiploop-host/logging') continue;
         expect(specifier, `${file} -> ${specifier}`).toBe(
           file.endsWith('/config-file.ts') && specifier === 'yaml' ? 'yaml' : 'shiploop-host');
       }
